@@ -23,11 +23,13 @@ pub const NO_TIMER_SLOT: u32 = u32::MAX;
 
 /// Callback invoked when a software timer expires.
 ///
-/// The callback receives the timer's stable slot ID. It runs inside the
-/// kernel runtime critical section from the scheduling path, so it must be
-/// short and must not call kernel APIs (which would re-enter the runtime).
-/// Updating atomics or other urgent-safe state is the intended use.
-pub type TimerCallback = fn(TimerId);
+/// The callback receives the timer's stable slot ID (`u32`) and uses the C
+/// calling convention so the same callback type is usable from Rust and the C
+/// ABI. It runs inside the kernel runtime critical section from the scheduling
+/// path, so it must be short and must not call kernel APIs (which would
+/// re-enter the runtime). Updating atomics or other urgent-safe state is the
+/// intended use.
+pub type TimerCallback = extern "C" fn(u32);
 
 /// Internal scheduler slot for one software timer handle.
 #[derive(Clone, Copy)]

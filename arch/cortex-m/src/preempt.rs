@@ -1351,6 +1351,17 @@ impl Timer {
     }
 }
 
+/// Returns a read-only snapshot of a bound software timer slot by ID.
+///
+/// In urgent interrupt context this returns `None` without borrowing the
+/// runtime. Bound but stopped slots are still reported with `active == false`.
+pub fn timer_info_by_id(id: TimerId) -> Option<TimerInfo> {
+    if interrupt::in_urgent_interrupt() {
+        return None;
+    }
+    with_runtime(|runtime| runtime.scheduler.timer_info_by_id(id))
+}
+
 impl Default for Timer {
     fn default() -> Self {
         Self::new()

@@ -1051,6 +1051,13 @@ impl<const N: usize> PreemptScheduler<N> {
     /// handle.
     pub fn timer_info(&self, timer: &SoftwareTimer) -> Option<TimerInfo> {
         let index = timer.slot()?;
+        self.timer_info_by_id(TimerId::from_index(index))
+    }
+
+    /// Returns a read-only snapshot of a bound timer slot by ID, or `None` if
+    /// the slot is unbound or out of range.
+    pub fn timer_info_by_id(&self, id: TimerId) -> Option<TimerInfo> {
+        let index = id.index();
         let slot = self.timers.get(index)?;
         if !slot.bound {
             return None;
@@ -1113,7 +1120,7 @@ impl<const N: usize> PreemptScheduler<N> {
                 callback
             };
             if let Some(callback) = callback {
-                callback(TimerId::from_index(index));
+                callback(index as u32);
                 fired += 1;
             }
         }
@@ -2730,7 +2737,7 @@ mod tests {
     fn software_timers_fire_one_shot_and_periodic_and_can_stop() {
         use core::sync::atomic::{AtomicU32, Ordering};
         static FIRED: AtomicU32 = AtomicU32::new(0);
-        fn callback(_id: TimerId) {
+        extern "C" fn callback(_id: u32) {
             FIRED.fetch_add(1, Ordering::SeqCst);
         }
 
@@ -2800,7 +2807,7 @@ mod tests {
     fn software_timer_errors_capacity_and_context_rejection() {
         use core::sync::atomic::{AtomicU32, Ordering};
         static FIRED: AtomicU32 = AtomicU32::new(0);
-        fn callback(_id: TimerId) {
+        extern "C" fn callback(_id: u32) {
             FIRED.fetch_add(1, Ordering::SeqCst);
         }
 

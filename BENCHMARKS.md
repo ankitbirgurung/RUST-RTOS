@@ -21,7 +21,7 @@ images then present (`qemu-m3`, `qemu-preempt-yield`, `qemu-preempt-slice`,
 `qemu-preempt-sleep`, `qemu-preempt-overflow`, `qemu-preempt-priority`,
 `qemu-preempt-mutex`, `qemu-preempt-queue`, `qemu-preempt-isr-sleep`, and
 `qemu-capi`) three runs each. That run predates v0.1.0 and v0.2.0, including
-the BASEPRI interrupt-priority model, the ABI v2/v3 urgent-context error, and the
+the BASEPRI interrupt-priority model, the ABI v2/v3/v4 urgent-context error, and the
 new `qemu-irq-priority` image; the stage 2 async executor (`qemu-async-exec`)
 is newer still. The current v0.2.0 images are **NOT RUN** here or externally. In particular, the per-task CPU ticks/percentages and
 fill-pattern stack peaks that `nano-rx` `tasks` prints have not been observed
@@ -67,7 +67,7 @@ host and are not part of the flat binary.
 ## Flash and RAM before / after v0.2.0
 
 The v0.2.0 changes add the explicit interrupt-priority model (`BASEPRI`
-critical sections, urgent-context checks in Rust and C, ABI v2/v3), the
+critical sections, urgent-context checks in Rust and C, ABI v2/v3/v4), the
 kernel-aware `uart::with_console` masking, Timer1 support, the
 `qemu-irq-priority` image, the no-heap async executor (`kernel::async_exec`,
 the Cortex-M static waker, the async wake channel, and `qemu-async-exec`).
@@ -148,6 +148,25 @@ structurally verified all 18 images:
 | `qemu-capi` | 26972 (`0x695C`) | 11244 (`.data=108`, `.bss=11136`) | C ABI and C demo |
 
 Full per-image section sizes and hashes are in `target/build-item7.log`; item 9
+refreshes every table below. QEMU execution remains **NOT RUN** because
+`qemu-system-arm` is not installed.
+
+### v1.0 item 8 size check (QEMU NOT RUN)
+
+The C ABI v4 additions (event/timer storage, bounded waits, watchdog
+registration) and the product shell event/timer/watchdog commands add no heap
+and no new memory region. After item 8, `tools/build.ps1` built and
+structurally verified all 18 images:
+
+| Image | Flash (`.bin`) | Static RAM (`.data` + `.bss` + `.uninit`) | Notes |
+| --- | ---: | ---: | --- |
+| `nano-rx` | 36476 (`0x8E7C`) | 22960 (`.data=120`, `.bss=22840`) | Product image with shell event/timer/watchdog commands |
+| `qemu-capi` | 33956 (`0x84A4`) | 13356 (`.data=108`, `.bss=13248`) | C ABI v4 and five-task C demo |
+| `qemu-watchdog` | 22328 (`0x5738`) | 10296 (`.data=112`, `.bss=10180`, `.uninit=4`) | Unchanged; two static 4 KiB task stacks; `.uninit` reset marker |
+| `qemu-mpu-guard` | 22064 (`0x5630`) | 10264 (`.data=108`, `.bss=10156`) | Unchanged; two static 4 KiB task stacks |
+| `robot_motor` | 22964 (`0x59B4`) | 6172 (`.data=108`, `.bss=6064`) | Unchanged; one static 4 KiB task stack |
+
+Full per-image section sizes and hashes are in `target/build-item8.log`; item 9
 refreshes every table below. QEMU execution remains **NOT RUN** because
 `qemu-system-arm` is not installed.
 

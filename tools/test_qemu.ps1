@@ -405,7 +405,7 @@ function Invoke-QemuShellTest {
             @{
                 Name = 'help via backspace edit'
                 Input = ('helx' + [char]8 + 'p' + "`n")
-                Pattern = '(?s)Commands:.*help\s+- show this command list.*version\s+- show product.*demo\s+- demo start\|stop\|status.*reboot\s+- reset.*shutdown\s+- exit QEMU'
+                Pattern = '(?s)Commands:.*help\s+- show this command list.*version\s+- show product.*demo\s+- demo start\|stop\|status.*events\s+- event.*timers\s+- timer.*watchdog\s+- show entries.*reboot\s+- reset.*shutdown\s+- exit QEMU'
             },
             @{
                 Name = 'version'
@@ -421,6 +421,101 @@ function Invoke-QemuShellTest {
                 Name = 'demo usage'
                 Input = "demo`n"
                 Pattern = 'usage:\s+demo start\|stop\|status'
+            },
+            @{
+                Name = 'events'
+                Input = "events`n"
+                Pattern = 'Event:\s+bits=0x00000000\s+waiters=0'
+            },
+            @{
+                Name = 'event set'
+                Input = "event set 0x5`n"
+                Pattern = 'Event set:\s+bits=0x00000005\s+woke=0'
+            },
+            @{
+                Name = 'event wait satisfied'
+                Input = "event wait 0x2 0`n"
+                Pattern = 'Event wait:\s+satisfied bits=0x00000005'
+            },
+            @{
+                Name = 'event clear'
+                Input = "event clear 0x1`n"
+                Pattern = 'Event clear:\s+bits=0x00000004'
+            },
+            @{
+                Name = 'event wait timeout'
+                Input = "event wait 0x8 2`n"
+                Pattern = 'Event wait:\s+timeout after 2 ticks'
+            },
+            @{
+                Name = 'event clear all'
+                Input = "event clear 0xFFFFFFFF`n"
+                Pattern = 'Event clear:\s+bits=0x00000000'
+            },
+            @{
+                Name = 'timers empty'
+                Input = "timers`n"
+                Pattern = 'Timer:\s+calls=0'
+            },
+            @{
+                Name = 'timer one-shot start'
+                Input = "timer start 2`n"
+                Pattern = 'Timer started:\s+id=0\s+ticks=2\s+mode=one-shot'
+            },
+            @{
+                Name = 'timer one-shot fires'
+                Input = "event wait 0x10 10`n"
+                Pattern = 'Event wait:\s+timeout after 10 ticks'
+            },
+            @{
+                Name = 'timers one-shot count'
+                Input = "timers`n"
+                Pattern = 'Timer:\s+calls=1'
+            },
+            @{
+                Name = 'timer periodic start'
+                Input = "timer start 2 periodic`n"
+                Pattern = 'Timer started:\s+id=0\s+ticks=2\s+mode=periodic'
+            },
+            @{
+                Name = 'timer periodic fires'
+                Input = "event wait 0x10 10`n"
+                Pattern = 'Event wait:\s+timeout after 10 ticks'
+            },
+            @{
+                Name = 'timer stop'
+                Input = "timer stop`n"
+                Pattern = 'Timer stopped'
+            },
+            @{
+                Name = 'timers periodic count'
+                Input = "timers`n"
+                Pattern = 'Timer:\s+calls=[2-9]\d*'
+            },
+            @{
+                Name = 'watchdog register'
+                Input = "watchdog register 5000`n"
+                Pattern = 'Watchdog registered:\s+timeout=5000 ticks'
+            },
+            @{
+                Name = 'watchdog status'
+                Input = "watchdog`n"
+                Pattern = '(?s)Watchdogs:\s+1.*id=\d+\s+timeout=5000'
+            },
+            @{
+                Name = 'watchdog kick'
+                Input = "watchdog kick`n"
+                Pattern = 'Watchdog kicked'
+            },
+            @{
+                Name = 'watchdog unregister'
+                Input = "watchdog unregister`n"
+                Pattern = 'Watchdog unregistered'
+            },
+            @{
+                Name = 'watchdog status empty'
+                Input = "watchdog`n"
+                Pattern = 'Watchdogs:\s+0'
             },
             @{
                 Name = 'unknown command'

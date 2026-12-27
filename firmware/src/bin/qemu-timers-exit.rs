@@ -48,11 +48,11 @@ static OLD_RAN: AtomicBool = AtomicBool::new(false);
 static REPLACE_A_RAN: AtomicBool = AtomicBool::new(false);
 static REPLACE_B_RAN: AtomicBool = AtomicBool::new(false);
 
-fn one_shot_callback(_id: preempt::TimerId) {
+extern "C" fn one_shot_callback(_id: u32) {
     ONE_SHOT_COUNT.fetch_add(1, Ordering::SeqCst);
 }
 
-fn periodic_callback(_id: preempt::TimerId) {
+extern "C" fn periodic_callback(_id: u32) {
     PERIODIC_COUNT.fetch_add(1, Ordering::SeqCst);
 }
 

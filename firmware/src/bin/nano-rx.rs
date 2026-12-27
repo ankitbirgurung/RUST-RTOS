@@ -10,7 +10,8 @@
 //! fixed-capacity preemptive queue with `send_from_isr`; the shell task blocks
 //! on that queue and edits one command line with no heap. The shell handles
 //! `help`, `version`, `uptime`, `tasks`, `errors`, `demo start|stop|status`,
-//! `reboot`, and `shutdown`, and stays running until the user shuts it down.
+//! `events`/`event`, `timers`/`timer`, `watchdog`, `reboot`, and `shutdown`,
+//! and stays running until the user shuts it down.
 
 use core::fmt::Write;
 use core::sync::atomic::{AtomicBool, AtomicU32, Ordering};
@@ -22,6 +23,7 @@ use kernel::diag::{AUTHOR, BUILD_ID, DIAGNOSTICS, KERNEL_VERSION, RELEASE_YEAR};
 use kernel::selftest::KERNEL_CASES;
 use kernel::shell::{parse_command, Command, DemoAction, LineEditor, LineEvent, MAX_LINE_BYTES};
 use kernel::task::{TaskId, TaskState};
+use kernel::timer::MAX_SOFTWARE_TIMERS;
 use mps2_an386::interrupt;
 use mps2_an386::selftest::CASES as PLATFORM_CASES;
 use mps2_an386::semihosting;
@@ -60,6 +62,16 @@ static DEMO_RUNNING: AtomicBool = AtomicBool::new(false);
 static DEMO_PRODUCED: AtomicU32 = AtomicU32::new(0);
 static DEMO_CONSUMED: AtomicU32 = AtomicU32::new(0);
 static DEMO_CHECKSUM: AtomicU32 = AtomicU32::new(0);
+
+/// Event group manipulated by the shell `event` commands.
+static SHELL_EVENT: preempt::Event = preempt::Event::new();
+/// Software timer driven by the shell `timer` commands.
+static SHELL_TIMER: preempt::Timer = preempt::Timer::new();
+static SHELL_TIMER_CALLS: AtomicU32 = AtomicU32::new(0);
+
+extern "C" fn shell_timer_callback(_timer_id: u32) {
+    SHELL_TIMER_CALLS.fetch_add(1, Ordering::Relaxed);
+}
 
 #[exception]
 fn SysTick() {
@@ -108,6 +120,18 @@ fn print_help() {
         let _ = writeln!(
             console,
             "  demo     - demo start|stop|status (producer/consumer queue and mutex)"
+        );
+        let _ = writeln!(
+            console,
+            "  events   - event [set <mask>|clear <mask>|wait <mask> <ticks>|status]"
+        );
+        let _ = writeln!(
+            console,
+            "  timers   - timer [start <ticks> [periodic]|stop] or list timer slots"
+        );
+        let _ = writeln!(
+            console,
+            "  watchdog - show entries or register <ticks>|kick|unregister"
         );
         let _ = writeln!(
             console,
@@ -327,6 +351,182 @@ fn handle_demo(action: DemoAction) {
     }
 }
 
+fn print_events() {
+    let bits = SHELL_EVENT.bits();
+    let waiters = SHELL_EVENT.waiter_count();
+    with_console(|console| {
+        let _ = writeln!(console, "Event: bits=0x{:08X} waiters={}", bits, waiters);
+    });
+}
+
+fn handle_event_set(mask: u32) {
+    match SHELL_EVENT.set(mask) {
+        Ok(woke) => with_console(|console| {
+            let _ = writeln!(
+                console,
+                "Event set: bits=0x{:08X} woke={}",
+                SHELL_EVENT.bits(),
+                u8::from(woke)
+            );
+        }),
+        Err(error) => with_console(|console| {
+            let _ = writeln!(console, "Event set failed: {:?}", error);
+        }),
+    }
+}
+
+fn handle_event_clear(mask: u32) {
+    match SHELL_EVENT.clear(mask) {
+        Ok(bits) => with_console(|console| {
+            let _ = writeln!(console, "Event clear: bits=0x{:08X}", bits);
+        }),
+        Err(error) => with_console(|console| {
+            let _ = writeln!(console, "Event clear failed: {:?}", error);
+        }),
+    }
+}
+
+fn handle_event_wait(mask: u32, ticks: u32) {
+    match SHELL_EVENT.wait_timeout(mask, preempt::EventWaitMode::Any, ticks) {
+        Ok(bits) => with_console(|console| {
+            let _ = writeln!(
+                console,
+                "Event wait: satisfied bits=0x{:08X} after <= {} ticks",
+                bits, ticks
+            );
+        }),
+        Err(preempt::EventError::Timeout) => with_console(|console| {
+            let _ = writeln!(console, "Event wait: timeout after {} ticks", ticks);
+        }),
+        Err(error) => with_console(|console| {
+            let _ = writeln!(console, "Event wait failed: {:?}", error);
+        }),
+    }
+}
+
+fn print_timers() {
+    let calls = SHELL_TIMER_CALLS.load(Ordering::Relaxed);
+    with_console(|console| {
+        let _ = writeln!(console, "Timer: calls={}", calls);
+    });
+    for index in 0..MAX_SOFTWARE_TIMERS {
+        let Some(info) = preempt::timer_info_by_id(preempt::TimerId::from_index(index)) else {
+            continue;
+        };
+        let mode = match info.mode {
+            preempt::TimerMode::OneShot => "one-shot",
+            preempt::TimerMode::Periodic => "periodic",
+        };
+        with_console(|console| {
+            let _ = writeln!(
+                console,
+                "  id={} state={} mode={} period={} deadline={}",
+                info.id.index(),
+                if info.active { "active" } else { "inactive" },
+                mode,
+                info.period,
+                info.deadline
+            );
+        });
+    }
+}
+
+fn handle_timer_start(ticks: u32, periodic: bool) {
+    let result = if periodic {
+        SHELL_TIMER.start_periodic(ticks, shell_timer_callback)
+    } else {
+        SHELL_TIMER.start_one_shot(ticks, shell_timer_callback)
+    };
+    match result {
+        Ok(id) => with_console(|console| {
+            let _ = writeln!(
+                console,
+                "Timer started: id={} ticks={} mode={}",
+                id.index(),
+                ticks,
+                if periodic { "periodic" } else { "one-shot" }
+            );
+        }),
+        Err(error) => with_console(|console| {
+            let _ = writeln!(console, "Timer start failed: {:?}", error);
+        }),
+    }
+}
+
+fn handle_timer_stop() {
+    match SHELL_TIMER.stop() {
+        Ok(()) => with_console(|console| {
+            let _ = writeln!(console, "Timer stopped");
+        }),
+        Err(error) => with_console(|console| {
+            let _ = writeln!(console, "Timer stop failed: {:?}", error);
+        }),
+    }
+}
+
+fn print_watchdogs() {
+    let count = preempt::watchdog_count();
+    with_console(|console| {
+        let _ = writeln!(console, "Watchdogs: {}", count);
+    });
+    let task_count = preempt::task_count();
+    for index in 0..task_count {
+        let id = TaskId::from_index(index);
+        let Some(info) = preempt::watchdog_info(id) else {
+            continue;
+        };
+        with_console(|console| {
+            let _ = writeln!(
+                console,
+                "  id={} timeout={} last_check_in={} deadline={}",
+                info.task_id.index(),
+                info.timeout_ticks,
+                info.last_check_in,
+                info.deadline
+            );
+        });
+    }
+}
+
+fn handle_watchdog_register(ticks: u32) {
+    match preempt::watchdog_register_current(ticks) {
+        Ok(()) => with_console(|console| {
+            let _ = writeln!(console, "Watchdog registered: timeout={} ticks", ticks);
+        }),
+        Err(error) => with_console(|console| {
+            let _ = writeln!(console, "Watchdog register failed: {:?}", error);
+        }),
+    }
+}
+
+fn handle_watchdog_kick() {
+    match preempt::watchdog_kick_current() {
+        Ok(()) => with_console(|console| {
+            let _ = writeln!(console, "Watchdog kicked");
+        }),
+        Err(error) => with_console(|console| {
+            let _ = writeln!(console, "Watchdog kick failed: {:?}", error);
+        }),
+    }
+}
+
+fn handle_watchdog_unregister() {
+    let Some(id) = preempt::current_task() else {
+        with_console(|console| {
+            let _ = writeln!(console, "Watchdog unregister failed: NoRunningTask");
+        });
+        return;
+    };
+    match preempt::watchdog_unregister(id) {
+        Ok(()) => with_console(|console| {
+            let _ = writeln!(console, "Watchdog unregistered");
+        }),
+        Err(error) => with_console(|console| {
+            let _ = writeln!(console, "Watchdog unregister failed: {:?}", error);
+        }),
+    }
+}
+
 enum LineAction {
     Continue,
     Reboot,
@@ -364,6 +564,65 @@ fn handle_line(line: &[u8]) -> LineAction {
             with_console(|console| {
                 let _ = writeln!(console, "usage: demo start|stop|status");
             });
+            LineAction::Continue
+        }
+        Command::Events => {
+            print_events();
+            LineAction::Continue
+        }
+        Command::EventSet(mask) => {
+            handle_event_set(mask);
+            LineAction::Continue
+        }
+        Command::EventClear(mask) => {
+            handle_event_clear(mask);
+            LineAction::Continue
+        }
+        Command::EventWait { mask, ticks } => {
+            handle_event_wait(mask, ticks);
+            LineAction::Continue
+        }
+        Command::EventUsage => {
+            with_console(|console| {
+                let _ = writeln!(
+                    console,
+                    "usage: event set <mask>|clear <mask>|wait <mask> <ticks>|status"
+                );
+            });
+            LineAction::Continue
+        }
+        Command::Timers => {
+            print_timers();
+            LineAction::Continue
+        }
+        Command::TimerStart { ticks, periodic } => {
+            handle_timer_start(ticks, periodic);
+            LineAction::Continue
+        }
+        Command::TimerStop => {
+            handle_timer_stop();
+            LineAction::Continue
+        }
+        Command::TimerUsage => {
+            with_console(|console| {
+                let _ = writeln!(console, "usage: timer start <ticks> [periodic]|stop");
+            });
+            LineAction::Continue
+        }
+        Command::Watchdog => {
+            print_watchdogs();
+            LineAction::Continue
+        }
+        Command::WatchdogRegister(ticks) => {
+            handle_watchdog_register(ticks);
+            LineAction::Continue
+        }
+        Command::WatchdogKick => {
+            handle_watchdog_kick();
+            LineAction::Continue
+        }
+        Command::WatchdogUnregister => {
+            handle_watchdog_unregister();
             LineAction::Continue
         }
         Command::Reboot => {

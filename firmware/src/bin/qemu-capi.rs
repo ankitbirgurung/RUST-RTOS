@@ -5,14 +5,18 @@
 //!
 //! Boot self-tests, SysTick, Timer0/NVIC setup, and the final PASS/FAIL report
 //! stay in Rust. All scenario logic is written in C (`firmware/csrc/
-//! qemu_capi_demo.c`) and uses every function in `include/nano_rx.h`: three C
-//! tasks are created through `nano_rx_task_create` (two on 1024-word stacks and
-//! one on the minimum 88-word stack (80 usable words)), run by `nano_rx_start`, and exercise
-//! pre-start yield/sleep rejection, sleep, yield, mutex lock/unlock (including
-//! recursive-lock rejection, nested locking, and non-owner errors), blocking queue send/receive,
-//! pointer/stack validation, `nano_rx_queue_send_from_isr` from the
-//! kernel-aware Timer0 interrupt, and urgent-context rejection from the
-//! urgent Timer1 interrupt.
+//! qemu_capi_demo.c`) and uses every function in `include/nano_rx.h` (ABI
+//! version 4): five C tasks are created through `nano_rx_task_create` (two on
+//! 1024-word stacks, one on the minimum 88-word stack with 80 usable words,
+//! one short-lived task that exits through `nano_rx_task_exit`, and one mutex
+//! holder), run by `nano_rx_start`, and exercise pre-start yield/sleep
+//! rejection, sleep, yield, mutex lock/unlock/timeout, blocking and bounded
+//! queue send/receive, event init/set/clear/wait/wait_timeout, one-shot and
+//! periodic software timers with stop/is_active, watchdog
+//! register/kick/unregister/info, pointer/stack validation,
+//! `nano_rx_queue_send_from_isr` and event set/clear from the kernel-aware
+//! Timer0 interrupt, and urgent-context rejection from the urgent Timer1
+//! interrupt.
 
 use core::fmt::Write;
 use core::sync::atomic::{AtomicBool, Ordering};

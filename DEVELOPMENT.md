@@ -4,7 +4,7 @@
 
 As of 2026-12-27:
 
-- Host workspace build, host tests (141: 99 kernel unit + 42 integration),
+- Host workspace build, host tests (142: 100 kernel unit + 42 integration),
   formatting, host clippy, and target clippy pass.
 - v0.2 interrupt priority levels are implemented and documented: faults and
   `SVCall` use `0x00`, urgent interrupts use `0x40`, kernel-aware interrupts
@@ -20,7 +20,7 @@ As of 2026-12-27:
 - Kernel calls from urgent context return `UrgentContext` errors in Rust
   (`TaskContextError`, `SpawnError`, `StartError`, `MutexError`,
   `QueueError`); infallible read-only accessors return neutral values without
-  borrowing the runtime. The C ABI is version 3 and returns
+  borrowing the runtime. The C ABI is version 4 and returns
   `NANO_RX_ERR_URGENT_CONTEXT` (`-14`) from every kernel call except
   `nano_rx_abi_version()` in urgent context.
 - MPU stack guards are implemented: each task stack and the idle stack reserves
@@ -31,7 +31,7 @@ As of 2026-12-27:
   switching and a `MemManage` fault (`DACCVIOL`/`MMARVALID`, `MMFAR` at the
   guard base) before a guard write can modify memory; `qemu-preempt-overflow`
   preserves the after-the-fact canary detector by damaging the canary at word 8
-  without touching the guard. The C ABI bumps to version 3 with
+  without touching the guard. ABI version 3 added
   `NANO_RX_MIN_STACK_WORDS = 88` and `NANO_RX_STACK_ALIGNMENT = 32`.
 - Critical-task watchdog support is implemented: `kernel::watchdog::Watchdog<N>`
   stores fixed-capacity entries with wraparound-safe deadlines; the preemptive
@@ -50,6 +50,18 @@ As of 2026-12-27:
   no kernel code and only stops/clears Timer1, records `BASEPRI`, and sets
   static atomics. The task latches zero output and verifies the plant coasts to
   rest.
+- C ABI version 4 and product shell commands are implemented: the C ABI now
+  exposes 30 functions covering task create/start/exit, sleep/yield,
+  mutex/queue operations with bounded timeouts, event groups, one-shot/periodic
+  software timers, and critical-task watchdog registration, with new statuses
+  `-15..-19` (`TIMEOUT`, `ALREADY_REGISTERED`, `NOT_FOUND`, `INVALID_TIMER`,
+  `HOLDS_MUTEX`). `qemu-capi` now runs five C tasks (including an ephemeral
+  task that exits and a mutex holder for bounded-lock checks) and exercises
+  every function from the C demo and both interrupt hooks. The `nano-rx` shell
+  adds `events`/`event set|clear|wait|status`, `timers`/`timer
+  start <ticks> [periodic]|stop`, and `watchdog`/`watchdog
+  register|kick|unregister`; `kernel::shell` parser tests cover them (100
+  kernel unit tests total, 142 host tests including 42 integration tests).
 - CPU-accounting tick reset remains covered: the MPS2 `timer::init` resets the
   platform tick counter and the preemptive kernel tick baseline together on
   every timer restart; `kernel::preempt::elapsed_ticks` rejects backwards
@@ -73,8 +85,9 @@ As of 2026-12-27:
   and the zip is 32054 bytes; the archive was re-opened and checked.
 - The C ABI build-time layout check passes: `capi/build.rs` compiles a C11
   `_Static_assert` probe against `include/nano_rx.h` with Arm GNU GCC
-  16.2.1, and Rust const asserts compare the opaque C storage to `Mutex` and
-  `Queue<8>`. `firmware/build.rs` compiles `firmware/csrc/qemu_capi_demo.c`
+  16.2.1, and Rust const asserts compare the opaque C storage to `Mutex`,
+  `Queue<8>`, `Event`, and `Timer` and the watchdog snapshot layout to
+  `layout.rs`. `firmware/build.rs` compiles `firmware/csrc/qemu_capi_demo.c`
   with the same Cortex-M4 hard-float ABI and archives it.
 - The `PendSV`, `SVCall`, and start-first-task machine code in the built
   images was inspected with `llvm-objdump`: `SVCall` clears `BASEPRI`,
@@ -84,7 +97,7 @@ As of 2026-12-27:
   table entries, outgoing-stack canary/PSP checks, and the priority selection
   path are present; `qemu-irq-priority.elf`, `qemu-capi.elf`, and
   `qemu-async-exec.elf` contain strong `TIMER0`/`TIMER1` handlers as needed.
-  `llvm-nm` confirms all twelve `nano_rx_*` C ABI symbols and the C demo
+  `llvm-nm` confirms all thirty `nano_rx_*` C ABI symbols and the C demo
   symbols are in `qemu-capi.elf`, C function-pointer constants carry the Thumb
   bit, and the C object is not linked into the other seventeen images; ELF
   attributes show Cortex-M4 hard-float (`VFPv4-D16`, VFP args) for
@@ -102,8 +115,11 @@ As of 2026-12-27:
   `tasks` immediately after boot and after `reboot` with a following `uptime`
   (fails if any CPU percentage exceeds 100% or task plus idle ticks exceed
   uptime), `help` via a backspace edit, `version`, `errors`, `demo` usage,
-  unknown/overlong input, `demo start`/progress/`stop`/status, `reboot` back to
-  a working prompt, and `shutdown` exiting QEMU with status 0. It continues
+  `events`/`event set|clear|wait` (including a timeout), `timers`/`timer
+  start` one-shot and periodic/`timer stop`, `watchdog
+  register|status|kick|unregister`, unknown/overlong input, `demo
+  start`/progress/`stop`/status, `reboot` back to a working prompt, and
+  `shutdown` exiting QEMU with status 0. It continues
   after failure and writes all build and QEMU output to one log
   (`target/qemu-results.log` by default, or `-LogPath`). Passing an explicit
   `-FirmwareDir` (a copied directory of ELF files) or `-SkipBuild` uses the
@@ -116,8 +132,9 @@ As of 2026-12-27:
   `qemu-preempt-overflow`, `qemu-preempt-priority`, `qemu-preempt-mutex`,
   `qemu-preempt-queue`, `qemu-preempt-isr-sleep`, and `qemu-capi`) passed
   three runs each on QEMU 8.2.2. That run predates the v0.1.0 and v0.2.0
-  changes, including the BASEPRI priority model, the ABI v2/v3 urgent error,
-  and `qemu-irq-priority` and `qemu-async-exec`. The current v0.2.0 images are
+  changes, including the BASEPRI priority model, the ABI v2/v3/v4 error codes,
+  events/timeouts, software timers/task exit, MPU guards, watchdog reset, robot
+  motor demo, and the shell commands. The current v0.2.0 images are
   **NOT RUN** here or externally.
 - The STM32 hardware target and auxiliary firmware images were removed at the
   user's request so there is one firmware package to track and run.
@@ -126,9 +143,9 @@ Verification levels are kept separate:
 
 | Level | What it means here | Status |
 | --- | --- | --- |
-| Host-tested | Hardware-independent kernel logic exercised on the host with `SimClock` and `TestPlatform`, plus unit tests for diagnostics, `FaultCode`, `RuntimeDiagnostics`, the self-test framework, initial task frames (including rounded-down tops for odd-word stacks), stack bounds/canary checks, MPU guard geometry/alignment, and fill-pattern peak scan, read-only task snapshots, per-task CPU tick accounting (including rejection of a stale baseline of 7 followed by tick 1), preemptive scheduling state including fixed priorities, idle selection, real-tick wake-ups, blocking mutex state with priority inheritance, fixed-size message queues with blocking and non-blocking operations, urgent-context rejection for mutex and queue operations, no-heap async executor wake-set/poll behavior (interrupt wake, selective polling, self-wake, coalescing, fixed capacity), watchdog registration/check-in/timeout/wraparound/clear behavior, simulated motor/encoder and controller/emergency-stop behavior, fixed-rate loop scheduling/wraparound, and shell line editing/command parsing (including `version`, `reboot`, `shutdown`, and `demo` subcommands). | Passes (141 tests) |
-| Target-compiled | `qemu-m3`, `qemu-preempt-yield`, `qemu-preempt-slice`, `qemu-preempt-sleep`, `qemu-preempt-overflow`, `qemu-preempt-priority`, `qemu-preempt-mutex`, `qemu-preempt-queue`, `qemu-preempt-isr-sleep`, `nano-rx`, `robot_motor`, `qemu-capi`, `qemu-irq-priority`, `qemu-async-exec`, `qemu-events-timeouts`, `qemu-timers-exit`, `qemu-mpu-guard`, and `qemu-watchdog` compiled and linked for `thumbv7em-none-eabihf`; ELF/BIN structurally verified on host against the MPS2 map; C ABI layout probe (including ABI v3, 88-word minimum, 32-byte alignment) and C demo compiled with Arm GNU GCC 16.2.1. | Passes |
-| Disassembly-inspected | `PendSV`/`SVCall`/start-first-task code in the built images inspected with `llvm-objdump` for the BASEPRI start transition and context save/restore; `qemu-irq-priority.elf` and `qemu-capi.elf` checked for strong `TIMER1` vectors; `qemu-capi` ABI symbols, Thumb function-pointer constants, and C object isolation checked with `llvm-nm`/`llvm-objdump`/`arm-none-eabi-readelf`; `task_min` inspected as a frameless flag-store/spin loop. | Passes (static inspection only) |
+| Host-tested | Hardware-independent kernel logic exercised on the host with `SimClock` and `TestPlatform`, plus unit tests for diagnostics, `FaultCode`, `RuntimeDiagnostics`, the self-test framework, initial task frames (including rounded-down tops for odd-word stacks), stack bounds/canary checks, MPU guard geometry/alignment, and fill-pattern peak scan, read-only task snapshots, per-task CPU tick accounting (including rejection of a stale baseline of 7 followed by tick 1), preemptive scheduling state including fixed priorities, idle selection, real-tick wake-ups, blocking mutex state with priority inheritance, fixed-size message queues with blocking and non-blocking operations, urgent-context rejection for mutex, queue, and event operations, event/queue/mutex timeout cleanup, software timer callbacks and task exit/slot reuse, no-heap async executor wake-set/poll behavior (interrupt wake, selective polling, self-wake, coalescing, fixed capacity), watchdog registration/check-in/timeout/wraparound/clear behavior, simulated motor/encoder and controller/emergency-stop behavior, fixed-rate loop scheduling/wraparound, and shell line editing/command parsing (including `version`, `reboot`, `shutdown`, `demo`, `events`/`event`, `timers`/`timer`, and `watchdog` subcommands). | Passes (142 tests) |
+| Target-compiled | `qemu-m3`, `qemu-preempt-yield`, `qemu-preempt-slice`, `qemu-preempt-sleep`, `qemu-preempt-overflow`, `qemu-preempt-priority`, `qemu-preempt-mutex`, `qemu-preempt-queue`, `qemu-preempt-isr-sleep`, `nano-rx`, `robot_motor`, `qemu-capi`, `qemu-irq-priority`, `qemu-async-exec`, `qemu-events-timeouts`, `qemu-timers-exit`, `qemu-mpu-guard`, and `qemu-watchdog` compiled and linked for `thumbv7em-none-eabihf`; ELF/BIN structurally verified on host against the MPS2 map; C ABI layout probe (including ABI v4, 88-word minimum, 32-byte alignment, event/timer storage, and watchdog snapshot) and C demo compiled with Arm GNU GCC 16.2.1. | Passes |
+| Disassembly-inspected | `PendSV`/`SVCall`/start-first-task code in the built images inspected with `llvm-objdump` for the BASEPRI start transition and context save/restore; `qemu-irq-priority.elf` and `qemu-capi.elf` checked for strong `TIMER1` vectors; `qemu-capi` ABI symbols, Thumb function-pointer constants, and C object isolation checked with `llvm-nm`/`llvm-objdump`/`arm-none-eabi-readelf`; all 30 C ABI `nano_rx_*` functions confirmed in `qemu-capi.elf`; `task_min` inspected as a frameless flag-store/spin loop. | Passes (static inspection only) |
 | QEMU-verified | Current `.elf` images executed under `qemu-system-arm` and checked by `tools/test_qemu.ps1`. | **NOT RUN** for the v0.2.0 stage here (QEMU not installed). User-reported external QEMU 8.2.2 run on the prior stage: all ten exit-based images then present (`qemu-m3`, `qemu-preempt-yield`, `qemu-preempt-slice`, `qemu-preempt-sleep`, `qemu-preempt-overflow`, `qemu-preempt-priority`, `qemu-preempt-mutex`, `qemu-preempt-queue`, `qemu-preempt-isr-sleep`, and `qemu-capi`) passed three runs each. That run predates v0.1.0 and v0.2.0; the current v0.2.0 product and regression images are NOT RUN here or externally. |
 
 ## Prerequisites
@@ -337,7 +354,7 @@ Run all host tests with:
 cargo test --workspace --locked
 ```
 
-This runs **141 tests**: 99 unit tests inside `kernel` and 42 integration tests
+This runs **142 tests**: 100 unit tests inside `kernel` and 42 integration tests
 in `tests/runtime/`. The integration package has no library or binary; it
 declares seven test targets:
 
@@ -351,7 +368,7 @@ declares seven test targets:
 | `tests/runtime/tests/sleep_wake_tests.rs` | Exact deadline expiry, simultaneous sleeping wake-ups in round-robin order, mixed timer/notification wake-ups, idle with only waiting tasks, zero-tick sleep as yield, deadline anchored at action application rather than poll start. |
 | `tests/runtime/tests/timer_tests.rs` | Tick/ms conversion and saturation, `MAX_SLEEP_TICKS` clamp, deadline wraparound arithmetic, full sleep across `u32` wrap, exact deadline boundary, mixed long/short deadlines, `MAX_SLEEP_TICKS`/`2^31`/`u32::MAX` boundary clamping, and a `2^31`-tick sleep request clamped through the executor. |
 
-The 99 kernel unit tests cover:
+The 100 kernel unit tests cover:
 
 - `diag` (9): error-code round trips and severity, `FaultCode` round trips,
   mapping, and severity, fatal-error promotion to fault fields vs recoverable
@@ -399,7 +416,7 @@ The 99 kernel unit tests cover:
 - `queue` (2): FIFO ring-buffer behavior with wrap-around and full/empty
   handling, and separate send/receive waiter masks with out-of-range ID
   rejection.
-- `shell` (5): printable ASCII echo/storage up to 64 bytes, echo suppression
+- `shell` (6): printable ASCII echo/storage up to 64 bytes, echo suppression
   for excess bytes, backspace/delete editing without underflow (discarding
   excess bytes before erasing visible text), CR/LF/CRLF termination,
   overlong-line flagging and backspace recovery, and exact command parsing
@@ -663,20 +680,26 @@ compatibility path):
   the image observes the marker, prints `QEMU-WATCHDOG RESULT: PASS`, and
   exits 0; invalid fields or a missing reset print `FAIL` and exit 1.
 - `qemu-capi`: Rust boots with the shared self-tests, prints the boot stage
-  and starts the C ABI scenario (ABI version 3), then calls
-  `qemu_capi_demo_run()`. The C tasks exercise all twelve `nano_rx_*` functions
-  (task create/start, sleep, yield, mutex init/lock/unlock, queue
-  init/send/receive/send_from_isr), including pre-start yield/sleep rejection
+  and starts the C ABI scenario (ABI version 4), then calls
+  `qemu_capi_demo_run()`. The five C tasks exercise all thirty `nano_rx_*`
+  functions: task create/start/exit, sleep, yield, mutex
+  init/lock/unlock/lock_timeout, queue init/send/receive/send_timeout/
+  receive_timeout/send_from_isr, event init/set/clear/wait/wait_timeout,
+  timer init/start_one_shot/start_periodic/stop/is_active, and watchdog
+  register/kick/unregister/info. Checks include pre-start yield/sleep rejection
   (`INVALID_TASK`, no pending PendSV, before and after task creation),
   pointer/stack/entry validation, recursive-lock rejection with nested
   second-mutex locking and non-owner unlock errors, blocking queue
-  send/receive, and Timer0 kernel-aware interrupt-context
-  rejection, full-queue `send_from_isr`, and blocked-receiver wakeup. A third C
-  task runs on the 88-word minimum stack (8 guard words + 80 usable words) and
-  spins without a stack frame while tick-driven PendSV switches save/restore
-  its context. A Timer1 urgent hook
-  checks that every C ABI kernel call except `nano_rx_abi_version()` returns
-  `NANO_RX_ERR_URGENT_CONTEXT`. The image prints
+  send/receive with bounded variants, event Any/All waits and timeouts,
+  one-shot/periodic timers with callback counts, watchdog lifecycle, task-exit
+  rejection while holding a mutex, and Timer0 kernel-aware interrupt-context
+  rejection, full-queue `send_from_isr`, event set/clear, and blocked-receiver
+  wakeup. A minimum-stack task runs on the 88-word stack (8 guard words + 80
+  usable words) and spins without a stack frame while tick-driven PendSV
+  switches save/restore its context; a short-lived task exits through
+  `nano_rx_task_exit` and a mutex holder enables the bounded-lock timeout check.
+  A Timer1 urgent hook checks that every C ABI kernel call except
+  `nano_rx_abi_version()` returns `NANO_RX_ERR_URGENT_CONTEXT`. The image prints
   `C ABI checks   : caller_pass=true selftests=true kernel_errors=0` and
   `QEMU-CAPI RESULT: PASS`, and exits 0; a failed check prints
   `QEMU-CAPI RESULT: FAIL (stage 0x...)` and exits 1; a hang hits the 300-tick
@@ -719,15 +742,19 @@ compatibility path):
   summary, then `NANO-RX READY` and `nano-rx> `. It spawns five tasks: shell
   (ID 0, priority 3), heartbeat (ID 1, priority 2), worker (ID 2, priority 1),
   and demo producer/consumer (IDs 3/4, priority 2). The harness expects the
-  `help` reply (including `version`, `demo`, `reboot`, and `shutdown`),
-  `NANO-RX 0.2.0` / `Release : 2026` version output, `Uptime: <n> ticks
-  (<n> ms)`, `Tasks: 5` with CPU ticks/percentages for every task and an
-  `idle state=Idle` line (checked immediately after boot and after reboot,
-  with every percentage at most 100% and task plus idle ticks at most the
-  following `uptime` reading), `Kernel errors: count=0` with `last error: none`/
-  `last fault: none` and `UART RX: dropped=0 overrun=0`, `usage: demo
-  start|stop|status`, `unknown command: bogus`, and `error: line too long (max
-  64 bytes)`. `demo start` runs the queue + mutex producer/consumer without
+  `help` reply (including `version`, `demo`, `events`, `timers`, `watchdog`,
+  `reboot`, and `shutdown`), `NANO-RX 0.2.0` / `Release : 2026` version output,
+  `Uptime: <n> ticks (<n> ms)`, `Tasks: 5` with CPU ticks/percentages for every
+  task and an `idle state=Idle` line (checked immediately after boot and after
+  reboot, with every percentage at most 100% and task plus idle ticks at most
+  the following `uptime` reading), `Kernel errors: count=0` with `last error:
+  none`/`last fault: none` and `UART RX: dropped=0 overrun=0`, `usage: demo
+  start|stop|status`, `Event:`/`Event set:`/`Event wait:` output for
+  `events`/`event set|clear|wait`, `Timer:`/`Timer started:`/`Timer stopped`
+  output for `timers`/`timer start <ticks> [periodic]|stop`, `Watchdogs: 0` and
+  `Watchdog registered:`/`Watchdog kicked`/`Watchdog unregistered` output for
+  the watchdog commands, `unknown command: bogus`, and `error: line too long
+  (max 64 bytes)`. `demo start` runs the queue + mutex producer/consumer without
   printing from either task; repeated `demo status` must show running,
   nonzero produced/consumed, and a checksum; `demo stop` followed by status
   must show stopped with nonzero counters. `reboot` must print `Rebooting...`
@@ -843,7 +870,7 @@ simulated time; neither replaces QEMU execution.
 
 Host-side implementation work is complete:
 
-1. The required release workspace build, 141 host tests, host clippy, fmt, and
+1. The required release workspace build, 142 host tests, host clippy, fmt, and
    target clippy pass.
 2. All eighteen images (`qemu-m3`, `qemu-preempt-yield`, `qemu-preempt-slice`,
    `qemu-preempt-sleep`, `qemu-preempt-overflow`, `qemu-preempt-priority`,
@@ -857,7 +884,7 @@ Host-side implementation work is complete:
    may call non-blocking `*_from_isr`), `SVCall`/faults (`0x00`), and `PendSV`
    (`0xFF`). `SysTick`, UART, Timer0, and Timer1 priorities are configured
    explicitly. Preemptive runtime critical sections use `BASEPRI`; urgent
-   calls return errors in Rust and C (ABI v3, `NANO_RX_ERR_URGENT_CONTEXT`).
+   calls return errors in Rust and C (ABI v4, `NANO_RX_ERR_URGENT_CONTEXT`).
 4. `qemu-irq-priority` demonstrates Timer1 running inside a kernel `BASEPRI`
    critical section while Timer0 waits until the section ends.
    `qemu-async-exec` demonstrates a no-heap async executor woken by Timer0,

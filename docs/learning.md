@@ -543,3 +543,46 @@ many plant steps are needed for the velocity to reach zero after the latch.
 Then make the urgent handler read `preempt::now()` (a kernel call) and explain
 why that violates the urgent-context rule even though the handler would still
 compile and run inside the critical section.
+
+## v1.0 item 8: C ABI v4 and useful shell commands
+
+1. **The C ABI is a thin, validated skin over the kernel.** `capi/src/lib.rs`
+   exports `extern "C"` functions that check context first (urgent, then
+   kernel-aware/thread), validate every pointer and alignment, and only then
+   call the kernel's existing `preempt`, `Event`, or `SoftwareTimer` methods.
+   That ordering is why an urgent Timer1 hook gets
+   `NANO_RX_ERR_URGENT_CONTEXT` even when it passes a valid pointer, and why a
+   kernel-aware Timer0 hook gets `NANO_RX_ERR_INTERRUPT_CONTEXT` for
+   task-only calls. The C header (`include/nano_rx.h`, ABI version 4) is the
+   contract: 30 functions, opaque storage sized by build-time `_Static_assert`
+   checks, and status codes `-15..-19` for timeout, duplicate/missing watchdog
+   entries, invalid timers, and exiting while holding a mutex.
+
+2. **New operations reuse the kernel's existing objects.** The event group is
+   `kernel::event::Event` (latched bits plus waiter masks), the software timer
+   handle is `kernel::timer::SoftwareTimer` (one slot in the scheduler's fixed
+   8-slot timer table), and watchdog calls drive the fixed 8-slot
+   `kernel::watchdog::Watchdog` table already polled from `preempt::on_tick`.
+   The timer callback type changed to `extern "C" fn(u32)` so the same
+   function pointer works from Rust and C, and the callback receives its
+   stable timer slot ID. Callbacks run inside the kernel runtime critical
+   section, so they must only touch atomics or urgent-safe state and must not
+   call kernel APIs.
+
+3. **Shell commands expose the same features without a host.** `nano-rx` owns
+   static `SHELL_EVENT` and `SHELL_TIMER` objects plus an atomic callback
+   counter. `event set/clear/wait/status` drives the event group (decimal or
+   `0x` masks), `timer start <ticks> [periodic]`/`timer stop` arms or stops the
+   timer and `timers` lists bound slots, and `watchdog register <ticks>` /
+   `kick` / `unregister` / `watchdog` registers the shell task, checks in, or
+   lists entries. The parser stays in `kernel::shell::parse_command` and is
+   covered by host unit tests, so the shell task itself remains small.
+
+4. **Try it:** in `qemu-capi`, `task_ephemeral` sets a flag and calls
+   `nano_rx_task_exit()`; `task_holder` locks `g_mutex_timeout` and sleeps 500
+   ticks so HIGH's `nano_rx_mutex_lock_timeout(..., 2)` must time out and
+   unwind priority inheritance. On the host, add a parser case for
+   `event wait 0x80000000 5` and explain why `event set 0` must return
+   `NANO_RX_ERR_INVALID_ARGUMENT`. Host tests (142) and the C layout probe
+   pass; QEMU execution of `qemu-capi` and the shell commands is **NOT RUN**
+   here because `qemu-system-arm` is not installed.

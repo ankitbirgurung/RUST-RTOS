@@ -179,6 +179,42 @@ pub enum Command<'a> {
     Demo(DemoAction),
     /// Show the accepted `demo` subcommands.
     DemoUsage,
+    /// Show the shell event group's latched bits and waiter count.
+    Events,
+    /// Set event bits in the shell event group.
+    EventSet(u32),
+    /// Clear event bits in the shell event group.
+    EventClear(u32),
+    /// Wait up to `ticks` for any of `mask` in the shell event group.
+    EventWait {
+        /// Event bits to wait for.
+        mask: u32,
+        /// Maximum wait in kernel ticks.
+        ticks: u32,
+    },
+    /// Show the accepted `event` subcommands.
+    EventUsage,
+    /// List bound software timer slots and the shell timer callback count.
+    Timers,
+    /// Start or restart the shell one-shot or periodic timer.
+    TimerStart {
+        /// Timer period in kernel ticks.
+        ticks: u32,
+        /// Whether the timer repeats until stopped.
+        periodic: bool,
+    },
+    /// Stop the shell software timer.
+    TimerStop,
+    /// Show the accepted `timer` subcommands.
+    TimerUsage,
+    /// Show critical-task watchdog entries.
+    Watchdog,
+    /// Register the shell task with the watchdog for `ticks` ticks.
+    WatchdogRegister(u32),
+    /// Check in the shell task's watchdog entry.
+    WatchdogKick,
+    /// Remove the shell task's watchdog entry.
+    WatchdogUnregister,
     /// Unrecognized command text, trimmed of surrounding spaces and tabs.
     Unknown(&'a [u8]),
 }
@@ -203,7 +239,142 @@ pub fn parse_command(line: &[u8]) -> Command<'_> {
         b"demo start" => Command::Demo(DemoAction::Start),
         b"demo stop" => Command::Demo(DemoAction::Stop),
         b"demo status" => Command::Demo(DemoAction::Status),
-        other => Command::Unknown(other),
+        b"events" => Command::Events,
+        b"timers" => Command::Timers,
+        b"watchdog" => Command::Watchdog,
+        other => parse_extended_command(other),
+    }
+}
+
+/// Splits the first whitespace-delimited token from `input`.
+fn split_token(input: &[u8]) -> Option<(&[u8], &[u8])> {
+    let mut start = 0;
+    while start < input.len() && (input[start] == b' ' || input[start] == b'\t') {
+        start += 1;
+    }
+    if start == input.len() {
+        return None;
+    }
+    let mut end = start;
+    while end < input.len() && input[end] != b' ' && input[end] != b'\t' {
+        end += 1;
+    }
+    Some((&input[start..end], &input[end..]))
+}
+
+/// Parses one unsigned decimal or `0x`/`0X`-prefixed hexadecimal token.
+fn parse_u32_token(input: &[u8]) -> Option<u32> {
+    let (token, rest) = split_token(input)?;
+    if split_token(rest).is_some() || token.is_empty() {
+        return None;
+    }
+    let (digits, radix) =
+        if token.len() > 2 && token[0] == b'0' && (token[1] == b'x' || token[1] == b'X') {
+            (&token[2..], 16u32)
+        } else {
+            (token, 10u32)
+        };
+    let mut value = 0u32;
+    for &byte in digits {
+        let digit = match byte {
+            b'0'..=b'9' => u32::from(byte - b'0'),
+            b'a'..=b'f' if radix == 16 => u32::from(byte - b'a') + 10,
+            b'A'..=b'F' if radix == 16 => u32::from(byte - b'A') + 10,
+            _ => return None,
+        };
+        if digit >= radix {
+            return None;
+        }
+        value = value.checked_mul(radix)?.checked_add(digit)?;
+    }
+    Some(value)
+}
+
+fn parse_extended_command<'a>(trimmed: &'a [u8]) -> Command<'a> {
+    let Some((command, rest)) = split_token(trimmed) else {
+        return Command::Empty;
+    };
+    match command {
+        b"event" => parse_event_command(trimmed, rest),
+        b"timer" => parse_timer_command(trimmed, rest),
+        b"watchdog" => parse_watchdog_command(trimmed, rest),
+        _ => Command::Unknown(trimmed),
+    }
+}
+
+fn parse_event_command<'a>(trimmed: &'a [u8], rest: &[u8]) -> Command<'a> {
+    let Some((subcommand, args)) = split_token(rest) else {
+        return Command::EventUsage;
+    };
+    match subcommand {
+        b"status" if split_token(args).is_none() => Command::Events,
+        b"set" => match parse_u32_token(args) {
+            Some(mask) => Command::EventSet(mask),
+            None => Command::Unknown(trimmed),
+        },
+        b"clear" => match parse_u32_token(args) {
+            Some(mask) => Command::EventClear(mask),
+            None => Command::Unknown(trimmed),
+        },
+        b"wait" => {
+            let Some((mask, ticks_rest)) = split_token(args) else {
+                return Command::Unknown(trimmed);
+            };
+            let Some(ticks) = parse_u32_token(ticks_rest) else {
+                return Command::Unknown(trimmed);
+            };
+            let Some(mask) = parse_u32_token(mask) else {
+                return Command::Unknown(trimmed);
+            };
+            Command::EventWait { mask, ticks }
+        }
+        _ => Command::Unknown(trimmed),
+    }
+}
+
+fn parse_timer_command<'a>(trimmed: &'a [u8], rest: &[u8]) -> Command<'a> {
+    let Some((subcommand, args)) = split_token(rest) else {
+        return Command::TimerUsage;
+    };
+    match subcommand {
+        b"stop" if split_token(args).is_none() => Command::TimerStop,
+        b"start" => {
+            let Some((ticks_token, tail)) = split_token(args) else {
+                return Command::Unknown(trimmed);
+            };
+            let Some(ticks) = parse_u32_token(ticks_token) else {
+                return Command::Unknown(trimmed);
+            };
+            match split_token(tail) {
+                None => Command::TimerStart {
+                    ticks,
+                    periodic: false,
+                },
+                Some((mode, tail)) if mode == b"periodic" && split_token(tail).is_none() => {
+                    Command::TimerStart {
+                        ticks,
+                        periodic: true,
+                    }
+                }
+                _ => Command::Unknown(trimmed),
+            }
+        }
+        _ => Command::Unknown(trimmed),
+    }
+}
+
+fn parse_watchdog_command<'a>(trimmed: &'a [u8], rest: &[u8]) -> Command<'a> {
+    let Some((subcommand, args)) = split_token(rest) else {
+        return Command::Watchdog;
+    };
+    match subcommand {
+        b"register" => match parse_u32_token(args) {
+            Some(ticks) => Command::WatchdogRegister(ticks),
+            None => Command::Unknown(trimmed),
+        },
+        b"kick" if split_token(args).is_none() => Command::WatchdogKick,
+        b"unregister" if split_token(args).is_none() => Command::WatchdogUnregister,
+        _ => Command::Unknown(trimmed),
     }
 }
 
@@ -369,5 +540,98 @@ mod tests {
         assert_eq!(parse_command(b"HELP"), Command::Unknown(b"HELP"));
         assert_eq!(parse_command(b"help me"), Command::Unknown(b"help me"));
         assert_eq!(parse_command(b"  bogus  "), Command::Unknown(b"bogus"));
+    }
+
+    #[test]
+    fn parse_command_parses_events_timers_and_watchdog_commands() {
+        assert_eq!(parse_command(b"events"), Command::Events);
+        assert_eq!(parse_command(b"event"), Command::EventUsage);
+        assert_eq!(parse_command(b"event status"), Command::Events);
+        assert_eq!(parse_command(b"event set 5"), Command::EventSet(5));
+        assert_eq!(parse_command(b"event set 0x1A"), Command::EventSet(0x1A));
+        assert_eq!(
+            parse_command(b"event clear 0X10"),
+            Command::EventClear(0x10)
+        );
+        assert_eq!(
+            parse_command(b"event wait 0x4 25"),
+            Command::EventWait {
+                mask: 0x4,
+                ticks: 25
+            }
+        );
+        assert_eq!(parse_command(b"event set"), Command::Unknown(b"event set"));
+        assert_eq!(
+            parse_command(b"event set nope"),
+            Command::Unknown(b"event set nope")
+        );
+        assert_eq!(
+            parse_command(b"event wait 1"),
+            Command::Unknown(b"event wait 1")
+        );
+        assert_eq!(
+            parse_command(b"event wait 1 2 3"),
+            Command::Unknown(b"event wait 1 2 3")
+        );
+        assert_eq!(
+            parse_command(b"event wait 4294967296 1"),
+            Command::Unknown(b"event wait 4294967296 1")
+        );
+
+        assert_eq!(parse_command(b"timers"), Command::Timers);
+        assert_eq!(parse_command(b"timer"), Command::TimerUsage);
+        assert_eq!(
+            parse_command(b"timer start 10"),
+            Command::TimerStart {
+                ticks: 10,
+                periodic: false
+            }
+        );
+        assert_eq!(
+            parse_command(b"timer start 0x10 periodic"),
+            Command::TimerStart {
+                ticks: 0x10,
+                periodic: true
+            }
+        );
+        assert_eq!(parse_command(b"timer stop"), Command::TimerStop);
+        assert_eq!(
+            parse_command(b"timer start 0"),
+            Command::TimerStart {
+                ticks: 0,
+                periodic: false
+            }
+        );
+        assert_eq!(
+            parse_command(b"timer start 5 bogus"),
+            Command::Unknown(b"timer start 5 bogus")
+        );
+        assert_eq!(
+            parse_command(b"timer stop now"),
+            Command::Unknown(b"timer stop now")
+        );
+
+        assert_eq!(parse_command(b"watchdog"), Command::Watchdog);
+        assert_eq!(
+            parse_command(b"watchdog register 500"),
+            Command::WatchdogRegister(500)
+        );
+        assert_eq!(parse_command(b"watchdog kick"), Command::WatchdogKick);
+        assert_eq!(
+            parse_command(b"watchdog unregister"),
+            Command::WatchdogUnregister
+        );
+        assert_eq!(
+            parse_command(b"watchdog register"),
+            Command::Unknown(b"watchdog register")
+        );
+        assert_eq!(
+            parse_command(b"watchdog kick extra"),
+            Command::Unknown(b"watchdog kick extra")
+        );
+        assert_eq!(
+            parse_command(b"watchdog bogus"),
+            Command::Unknown(b"watchdog bogus")
+        );
     }
 }

@@ -59,7 +59,7 @@ static URGENT_WAKER: AsyncWakerData = AsyncWakerData::new(&URGENT_WAKE_SET, 0);
 static EVENT: preempt::Event = preempt::Event::new();
 static TIMER: preempt::Timer = preempt::Timer::new();
 
-fn noop_timer_callback(_id: preempt::TimerId) {}
+extern "C" fn noop_timer_callback(_id: u32) {}
 
 static SCENARIO_ACTIVE: AtomicBool = AtomicBool::new(false);
 static FINISHED: AtomicBool = AtomicBool::new(false);

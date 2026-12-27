@@ -8,9 +8,9 @@ hardware-independent kernel free of `unsafe` code.
 The v0.2.0 product image is **`nano-rx.elf`**. It boots to a short banner and
 the `nano-rx> ` prompt, then stays running until you type `shutdown` or stop
 QEMU. The same firmware package also builds seventeen regression and demo
-images that test the scheduler, mutex, queue, interrupt priorities and paths,
-async executor, stack protection, watchdog reset, robot motor control, and C
-ABI.
+images that test the scheduler, mutex, queue, events and timeouts, software
+timers and task exit, interrupt priorities and paths, async executor, stack
+protection, watchdog reset, robot motor control, and C ABI.
 
 ## Features
 
@@ -55,10 +55,15 @@ ABI.
 - **CPU accounting:** per-task and idle CPU ticks are attributed at context
   switches and shown as ticks and percentages by the shell `tasks` command.
 - **Product shell:** interrupt-driven UART0 receive, no-heap 64-byte line
-  editor, diagnostics, producer/consumer demo, `reboot`, and `shutdown`.
-- **C ABI:** a versioned (ABI v3) C interface in
+  editor, diagnostics, producer/consumer demo, event-group commands, software
+  timer commands, watchdog status/register/kick/unregister commands, `reboot`,
+  and `shutdown`.
+- **C ABI:** a versioned (ABI v4) C interface in
   [`include/nano_rx.h`](include/nano_rx.h) implemented by the [`capi`](capi/)
-  crate and exercised by `qemu-capi`. Kernel calls from urgent context return
+  crate and exercised by `qemu-capi`. Thirty functions cover task
+  create/start/exit, sleep/yield, mutex/queue operations with bounded timeouts,
+  event groups, one-shot/periodic software timers, and critical-task watchdog
+  registration; kernel calls from urgent context return
   `NANO_RX_ERR_URGENT_CONTEXT`.
 - **Compatibility path:** the original cooperative executor remains available
   and is exercised by `qemu-m3`.
@@ -171,6 +176,13 @@ backspace/delete, and limits a command line to 64 bytes.
 | `demo start` | Start the producer/consumer demo using a queue and a mutex. |
 | `demo stop` | Stop the demo. |
 | `demo status` | Show running state, queue length, produced/consumed counts, and checksum. |
+| `events` / `event status` | Show the shell event group's latched bits and waiter count. |
+| `event set <mask>` / `event clear <mask>` | Set or clear event bits (decimal or `0x` hex). |
+| `event wait <mask> <ticks>` | Wait up to `ticks` for any of `mask` (Any mode) and report satisfied bits or timeout. |
+| `timers` | List bound software timer slots and the shell timer callback count. |
+| `timer start <ticks> [periodic]` / `timer stop` | Start a one-shot or periodic shell timer, or stop it. |
+| `watchdog` | List critical-task watchdog entries. |
+| `watchdog register <ticks>` / `kick` / `unregister` | Register the shell task, check in, or remove its watchdog entry. |
 | `reboot` | Request a Cortex-M system reset; the image boots back to a working prompt. |
 | `shutdown` | Exit QEMU with semihosting status 0. |
 
@@ -218,8 +230,9 @@ tools/                  Build, run, QEMU harness, and release packaging scripts
 - **Small fixed-footprint system.** There is no heap, filesystem, networking,
   or dynamic module loading. The shell has a fixed 64-byte line buffer and a
   64-byte UART receive queue.
-- **Compatibility scope.** The C ABI covers task creation/start, sleep/yield,
-  mutexes, and queues; it is not a POSIX or CMSIS-RTOS API.
+- **Compatibility scope.** The C ABI covers task creation/start/exit,
+  sleep/yield, mutexes, queues, events, software timers, and watchdog
+  registration; it is not a POSIX or CMSIS-RTOS API.
 - **QEMU semihosting dependency.** `shutdown` and the exit-based regression
   images require QEMU's `-semihosting-config enable=on,target=native`.
 
@@ -243,4 +256,5 @@ Copyright 2026 Ankit Bir Gurung.
 - [BENCHMARKS.md](BENCHMARKS.md): measured image sizes, hashes, and timing
   notes.
 - [docs/learning.md](docs/learning.md): plain-language notes, key code lines,
-  and one exercise each for urgent interrupts and the async executor.
+  and one exercise for each stage and v1.0 feature through the C ABI and shell
+  commands.

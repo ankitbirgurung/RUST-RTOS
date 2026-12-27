@@ -1,10 +1,11 @@
 /*
- * NANO-RX C ABI (version 3)
+ * NANO-RX C ABI (version 4)
  *
  * This header is the public C interface to the NANO-RX Cortex-M preemptive
- * runtime: static task creation and start, sleep/yield, a blocking mutex with
- * priority inheritance, and a fixed-capacity message queue with an
- * interrupt-safe send.
+ * runtime: static task creation/start/exit, sleep/yield, a blocking mutex
+ * with priority inheritance and bounded waits, a fixed-capacity message queue
+ * with bounded waits and an interrupt-safe send, latched event groups,
+ * software timers, and critical-task watchdog registration.
  *
  * Storage and lifetime rules
  * --------------------------
@@ -24,10 +25,11 @@
  *     forever: it must remain valid and must not be reused, freed, overlaid,
  *     or modified by C code after nano_rx_task_create() succeeds. A 1024-word
  *     (4096-byte) stack is recommended for application tasks.
- *   - A nano_rx_mutex_t or nano_rx_queue_t must be in writable memory and
- *     remain valid for the lifetime of the program. Call the matching _init
- *     function before first use, do not reinitialize an object while it is in
- *     use, and do not copy or move it after initialization.
+ *   - A nano_rx_mutex_t, nano_rx_queue_t, nano_rx_event_t, or nano_rx_timer_t
+ *     must be in writable memory and remain valid for the lifetime of the
+ *     program. Call the matching _init function before first use, do not
+ *     reinitialize an object while it is in use, and do not copy or move it
+ *     after initialization.
  *   - Object pointers must be non-NULL and aligned to
  *     NANO_RX_OBJECT_ALIGNMENT (4) bytes. Out-parameter pointers must be
  *     non-NULL and naturally aligned (4 bytes for uint32_t/nano_rx_task_id_t).
@@ -45,8 +47,9 @@
  *
  *   - Kernel-aware interrupts (priority 0x80 on MPS2 AN386: SysTick, Timer0,
  *     UART0RX, UART0TX) are masked by the kernel's BASEPRI critical sections.
- *     Their handlers may call nano_rx_abi_version() and the non-blocking
- *     nano_rx_queue_send_from_isr().
+ *     Their handlers may call nano_rx_abi_version(), the non-blocking
+ *     nano_rx_queue_send_from_isr(), nano_rx_event_set(),
+ *     nano_rx_event_clear(), and nano_rx_watchdog_kick().
  *   - Urgent interrupts (priority 0x40 on MPS2 AN386: Timer1) are never masked
  *     by the kernel, even while it holds a critical section. Urgent handlers
  *     must not call kernel functions; they must not touch kernel state or
@@ -63,26 +66,41 @@
  *     and Thread mode only. Returns NANO_RX_ERR_FULL when the queue is full,
  *     NANO_RX_ERR_URGENT_CONTEXT from an urgent interrupt, and otherwise may
  *     wake a blocked receiver)
+ *   - nano_rx_event_set() and nano_rx_event_clear()  (non-blocking; kernel-aware
+ *     interrupts and Thread mode only. Return NANO_RX_ERR_URGENT_CONTEXT from
+ *     an urgent interrupt)
+ *   - nano_rx_watchdog_kick()  (checks in the current task; kernel-aware
+ *     interrupts and Thread mode only. Returns NANO_RX_ERR_URGENT_CONTEXT from
+ *     an urgent interrupt)
  *
  * All other functions are for Thread mode (boot code or tasks):
  *
- *   - nano_rx_task_create(), nano_rx_start(), nano_rx_mutex_init(),
- *     nano_rx_queue_init() return NANO_RX_ERR_INTERRUPT_CONTEXT from a
- *     kernel-aware interrupt handler and NANO_RX_ERR_URGENT_CONTEXT from an
- *     urgent interrupt handler.
+ *   - nano_rx_task_create(), nano_rx_start(), nano_rx_task_exit(),
+ *     nano_rx_mutex_init(), nano_rx_queue_init(), nano_rx_event_init(),
+ *     nano_rx_timer_init(), nano_rx_timer_start_one_shot(),
+ *     nano_rx_timer_start_periodic(), nano_rx_timer_stop(),
+ *     nano_rx_timer_is_active(), nano_rx_watchdog_register(),
+ *     nano_rx_watchdog_unregister(), nano_rx_watchdog_info() return
+ *     NANO_RX_ERR_INTERRUPT_CONTEXT from a kernel-aware interrupt handler and
+ *     NANO_RX_ERR_URGENT_CONTEXT from an urgent interrupt handler.
  *   - nano_rx_sleep() and nano_rx_yield() return
  *     NANO_RX_ERR_INTERRUPT_CONTEXT from a kernel-aware interrupt handler,
  *     NANO_RX_ERR_URGENT_CONTEXT from an urgent interrupt handler, and
  *     NANO_RX_ERR_INVALID_TASK in Thread mode before nano_rx_start() has
  *     selected the first task (no PendSV is pended in that state).
- *   - nano_rx_mutex_lock()/unlock() and nano_rx_queue_send()/receive()
- *     return NANO_RX_ERR_INTERRUPT_CONTEXT from a kernel-aware interrupt
- *     handler and NANO_RX_ERR_URGENT_CONTEXT from an urgent interrupt
- *     handler.
+ *   - nano_rx_mutex_lock()/unlock(), nano_rx_mutex_lock_timeout(),
+ *     nano_rx_queue_send()/receive()/send_timeout()/receive_timeout(),
+ *     nano_rx_event_wait()/wait_timeout(), and nano_rx_task_exit() return
+ *     NANO_RX_ERR_INTERRUPT_CONTEXT from a kernel-aware interrupt handler and
+ *     NANO_RX_ERR_URGENT_CONTEXT from an urgent interrupt handler.
  *
  * nano_rx_queue_send() and nano_rx_queue_receive() block the calling task
- * when the queue is full or empty. nano_rx_mutex_lock() blocks when the mutex
- * is held. Blocking calls are never allowed in interrupt context.
+ * when the queue is full or empty. Their _timeout variants wait at most the
+ * given ticks and return NANO_RX_ERR_TIMEOUT. nano_rx_mutex_lock() blocks when
+ * the mutex is held; nano_rx_mutex_lock_timeout() bounds that wait.
+ * nano_rx_event_wait() blocks until the requested Any/All event bits are set;
+ * wait_timeout() bounds that wait. Blocking calls are never allowed in
+ * interrupt context.
  *
  * Scheduling rules
  * ----------------
@@ -107,14 +125,19 @@ extern "C" {
 /* Compile-time ABI constants                                                */
 /* ------------------------------------------------------------------------- */
 
-#define NANO_RX_ABI_VERSION 3u
+#define NANO_RX_ABI_VERSION 4u
 #define NANO_RX_MAX_TASKS 8u
 #define NANO_RX_MIN_STACK_WORDS 88u
 #define NANO_RX_STACK_ALIGNMENT 32u
 #define NANO_RX_QUEUE_CAPACITY 8u
 #define NANO_RX_MUTEX_STORAGE_WORDS 2u
 #define NANO_RX_QUEUE_STORAGE_WORDS 13u
+#define NANO_RX_EVENT_STORAGE_WORDS 2u
+#define NANO_RX_TIMER_STORAGE_WORDS 1u
 #define NANO_RX_OBJECT_ALIGNMENT 4u
+#define NANO_RX_EVENT_ANY 0u
+#define NANO_RX_EVENT_ALL 1u
+#define NANO_RX_MAX_WATCHDOG_TASKS 8u
 
 /* ------------------------------------------------------------------------- */
 /* Types and status codes                                                    */
@@ -155,6 +178,14 @@ typedef int32_t nano_rx_status_t;
 
 /* A bounded mutex/queue/event wait reached its timeout without completing. */
 #define NANO_RX_ERR_TIMEOUT ((nano_rx_status_t)-15)
+/* The current task already has a registered watchdog entry. */
+#define NANO_RX_ERR_ALREADY_REGISTERED ((nano_rx_status_t)-16)
+/* No watchdog entry is registered for the requested task. */
+#define NANO_RX_ERR_NOT_FOUND ((nano_rx_status_t)-17)
+/* A software timer handle has not been started or is invalid. */
+#define NANO_RX_ERR_INVALID_TIMER ((nano_rx_status_t)-18)
+/* A task cannot exit while it still owns a mutex. */
+#define NANO_RX_ERR_HOLDS_MUTEX ((nano_rx_status_t)-19)
 
 /* Stable task identifier (registration slot, 0 .. NANO_RX_MAX_TASKS-1). */
 typedef uint32_t nano_rx_task_id_t;
@@ -186,6 +217,40 @@ typedef struct {
     uint32_t _storage[NANO_RX_QUEUE_STORAGE_WORDS];
 } nano_rx_queue_t;
 
+/*
+ * Opaque latched event-group storage. The size and alignment are checked at
+ * build time against the Rust Event type. Initialize with
+ * nano_rx_event_init().
+ */
+typedef struct {
+    uint32_t _storage[NANO_RX_EVENT_STORAGE_WORDS];
+} nano_rx_event_t;
+
+/*
+ * Opaque software-timer handle storage. The size and alignment are checked at
+ * build time against the Rust Timer type. Initialize with nano_rx_timer_init()
+ * before starting it.
+ */
+typedef struct {
+    uint32_t _storage[NANO_RX_TIMER_STORAGE_WORDS];
+} nano_rx_timer_t;
+
+/*
+ * Software-timer callback. `timer_id` is the stable timer slot identifier.
+ * Callbacks run inside the kernel runtime critical section from the scheduling
+ * path: they must be short, must not call any nano_rx_* function, and should
+ * only update atomics or urgent-safe state.
+ */
+typedef void (*nano_rx_timer_callback_t)(uint32_t timer_id);
+
+/* Read-only snapshot of a critical-task watchdog entry. */
+typedef struct {
+    nano_rx_task_id_t task_id;
+    uint32_t timeout_ticks;
+    uint32_t last_check_in;
+    uint32_t deadline;
+} nano_rx_watchdog_info_t;
+
 #if defined(__STDC_VERSION__) && __STDC_VERSION__ >= 201112L
 _Static_assert(sizeof(nano_rx_status_t) == 4, "nano_rx_status_t must be 4 bytes");
 _Static_assert(sizeof(nano_rx_task_id_t) == 4, "nano_rx_task_id_t must be 4 bytes");
@@ -199,6 +264,18 @@ _Static_assert(sizeof(nano_rx_queue_t) == NANO_RX_QUEUE_STORAGE_WORDS * 4u,
                "nano_rx_queue_t size mismatch");
 _Static_assert(_Alignof(nano_rx_queue_t) == NANO_RX_OBJECT_ALIGNMENT,
                "nano_rx_queue_t alignment mismatch");
+_Static_assert(sizeof(nano_rx_event_t) == NANO_RX_EVENT_STORAGE_WORDS * 4u,
+               "nano_rx_event_t size mismatch");
+_Static_assert(_Alignof(nano_rx_event_t) == NANO_RX_OBJECT_ALIGNMENT,
+               "nano_rx_event_t alignment mismatch");
+_Static_assert(sizeof(nano_rx_timer_t) == NANO_RX_TIMER_STORAGE_WORDS * 4u,
+               "nano_rx_timer_t size mismatch");
+_Static_assert(_Alignof(nano_rx_timer_t) == NANO_RX_OBJECT_ALIGNMENT,
+               "nano_rx_timer_t alignment mismatch");
+_Static_assert(sizeof(nano_rx_watchdog_info_t) == 16u,
+               "nano_rx_watchdog_info_t size mismatch");
+_Static_assert(_Alignof(nano_rx_watchdog_info_t) == 4u,
+               "nano_rx_watchdog_info_t alignment mismatch");
 #endif
 
 /* ------------------------------------------------------------------------- */
@@ -349,6 +426,201 @@ nano_rx_status_t nano_rx_queue_receive(nano_rx_queue_t *queue,
  */
 nano_rx_status_t nano_rx_queue_send_from_isr(nano_rx_queue_t *queue,
                                              uint32_t value);
+
+/* ------------------------------------------------------------------------- */
+/* Task exit                                                                 */
+/* ------------------------------------------------------------------------- */
+
+/*
+ * Exits the calling task and releases its scheduler slot for reuse. On
+ * success this function never returns. Task context only. Returns
+ * NANO_RX_ERR_HOLDS_MUTEX if the task still owns a mutex (unlock all mutexes
+ * first), NANO_RX_ERR_INTERRUPT_CONTEXT, NANO_RX_ERR_URGENT_CONTEXT,
+ * NANO_RX_ERR_INVALID_TASK before start or in idle, or NANO_RX_ERR_INTERNAL
+ * if the runtime unexpectedly returns.
+ */
+nano_rx_status_t nano_rx_task_exit(void);
+
+/* ------------------------------------------------------------------------- */
+/* Bounded mutex and queue waits                                             */
+/* ------------------------------------------------------------------------- */
+
+/*
+ * Locks `mutex`, waiting at most `ticks` kernel ticks. A zero timeout tries
+ * immediately and returns NANO_RX_ERR_TIMEOUT if the mutex is held. On
+ * timeout the waiter is removed and any inherited priority is unwound. Task
+ * context only. Returns the same pointer/context/ownership errors as
+ * nano_rx_mutex_lock(), NANO_RX_ERR_TIMEOUT, or NANO_RX_OK.
+ */
+nano_rx_status_t nano_rx_mutex_lock_timeout(nano_rx_mutex_t *mutex,
+                                             uint32_t ticks);
+
+/*
+ * Sends `value`, waiting at most `ticks` kernel ticks for queue space.
+ * Returns NANO_RX_ERR_TIMEOUT if the queue remains full. Task context only.
+ */
+nano_rx_status_t nano_rx_queue_send_timeout(nano_rx_queue_t *queue,
+                                            uint32_t value,
+                                            uint32_t ticks);
+
+/*
+ * Receives a message, waiting at most `ticks` kernel ticks. On success writes
+ * the message to `*out_value`; on error (including NANO_RX_ERR_TIMEOUT)
+ * leaves it unchanged. `out_value` must be non-NULL and 4-byte aligned. Task
+ * context only.
+ */
+nano_rx_status_t nano_rx_queue_receive_timeout(nano_rx_queue_t *queue,
+                                               uint32_t *out_value,
+                                               uint32_t ticks);
+
+/* ------------------------------------------------------------------------- */
+/* Events                                                                    */
+/* ------------------------------------------------------------------------- */
+
+/*
+ * Initializes `event` with no bits set and no waiters. Thread mode only;
+ * must not be called again while the event is in use. Returns NANO_RX_ERR_NULL,
+ * NANO_RX_ERR_MISALIGNED, NANO_RX_ERR_INTERRUPT_CONTEXT,
+ * NANO_RX_ERR_URGENT_CONTEXT, or NANO_RX_OK.
+ */
+nano_rx_status_t nano_rx_event_init(nano_rx_event_t *event);
+
+/*
+ * Sets `mask` event bits (latched) and wakes every waiter whose Any/All
+ * condition is satisfied. Non-blocking; safe from Thread mode or a
+ * kernel-aware interrupt handler. A zero mask returns
+ * NANO_RX_ERR_INVALID_ARGUMENT without changing state. Urgent context returns
+ * NANO_RX_ERR_URGENT_CONTEXT without changing state. Returns NANO_RX_ERR_NULL,
+ * NANO_RX_ERR_MISALIGNED, or NANO_RX_OK.
+ */
+nano_rx_status_t nano_rx_event_set(nano_rx_event_t *event, uint32_t mask);
+
+/*
+ * Clears `mask` event bits. Non-blocking; safe from Thread mode or a
+ * kernel-aware interrupt handler. A zero mask returns
+ * NANO_RX_ERR_INVALID_ARGUMENT. Urgent context returns
+ * NANO_RX_ERR_URGENT_CONTEXT without changing state.
+ */
+nano_rx_status_t nano_rx_event_clear(nano_rx_event_t *event, uint32_t mask);
+
+/*
+ * Waits until `mask` is satisfied under `mode` (NANO_RX_EVENT_ANY or
+ * NANO_RX_EVENT_ALL). `out_bits` must be non-NULL and 4-byte aligned; on
+ * success it receives the current latched event bits. On error it is left
+ * unchanged. Task context only. Returns NANO_RX_ERR_INVALID_ARGUMENT for a
+ * zero mask or unknown mode, NANO_RX_ERR_INTERRUPT_CONTEXT,
+ * NANO_RX_ERR_URGENT_CONTEXT, NANO_RX_ERR_INVALID_TASK, NANO_RX_ERR_NULL,
+ * NANO_RX_ERR_MISALIGNED, or NANO_RX_OK.
+ */
+nano_rx_status_t nano_rx_event_wait(nano_rx_event_t *event,
+                                    uint32_t mask,
+                                    uint32_t mode,
+                                    uint32_t *out_bits);
+
+/*
+ * Bounded event wait: waits at most `ticks` kernel ticks for `mask` under
+ * `mode`. Returns NANO_RX_ERR_TIMEOUT if the condition is not met in time,
+ * after removing the waiter. Zero timeout succeeds immediately only if the
+ * condition is already met. On success writes the current bits to `*out_bits`;
+ * on error leaves it unchanged. Task context only.
+ */
+nano_rx_status_t nano_rx_event_wait_timeout(nano_rx_event_t *event,
+                                            uint32_t mask,
+                                            uint32_t mode,
+                                            uint32_t ticks,
+                                            uint32_t *out_bits);
+
+/* ------------------------------------------------------------------------- */
+/* Software timers                                                           */
+/* ------------------------------------------------------------------------- */
+
+/*
+ * Initializes `timer` as an unbound handle. Thread mode only; must not be
+ * called again while the timer is in use. Returns NANO_RX_ERR_NULL,
+ * NANO_RX_ERR_MISALIGNED, NANO_RX_ERR_INTERRUPT_CONTEXT,
+ * NANO_RX_ERR_URGENT_CONTEXT, or NANO_RX_OK.
+ */
+nano_rx_status_t nano_rx_timer_init(nano_rx_timer_t *timer);
+
+/*
+ * Starts or restarts `timer` as a one-shot timer for `ticks` ticks.
+ * `callback` must be non-NULL and must obey the callback rules above. A zero
+ * period returns NANO_RX_ERR_INVALID_ARGUMENT; an uninitialized or invalid
+ * handle returns NANO_RX_ERR_INVALID_TIMER; all timer slots occupied returns
+ * NANO_RX_ERR_FULL. Thread mode only. Returns NANO_RX_ERR_NULL,
+ * NANO_RX_ERR_MISALIGNED, NANO_RX_ERR_INTERRUPT_CONTEXT,
+ * NANO_RX_ERR_URGENT_CONTEXT, or NANO_RX_OK.
+ */
+nano_rx_status_t nano_rx_timer_start_one_shot(nano_rx_timer_t *timer,
+                                              uint32_t ticks,
+                                              nano_rx_timer_callback_t callback);
+
+/*
+ * Starts or restarts `timer` as a periodic timer with period `ticks` ticks.
+ * The callback runs on every expiry until stopped or restarted. Thread mode
+ * only; errors and validation match nano_rx_timer_start_one_shot().
+ */
+nano_rx_status_t nano_rx_timer_start_periodic(nano_rx_timer_t *timer,
+                                              uint32_t ticks,
+                                              nano_rx_timer_callback_t callback);
+
+/*
+ * Stops `timer`, leaving its slot bound to the handle so a later start reuses
+ * it. Stopping an already inactive bound timer succeeds; an uninitialized
+ * handle returns NANO_RX_ERR_INVALID_TIMER. Thread mode only.
+ */
+nano_rx_status_t nano_rx_timer_stop(nano_rx_timer_t *timer);
+
+/*
+ * Writes 1 to `*out_active` if the bound timer is armed and 0 otherwise.
+ * `out_active` must be non-NULL and 4-byte aligned. An uninitialized handle
+ * returns NANO_RX_ERR_INVALID_TIMER. Thread mode only.
+ */
+nano_rx_status_t nano_rx_timer_is_active(nano_rx_timer_t *timer,
+                                         uint32_t *out_active);
+
+/* ------------------------------------------------------------------------- */
+/* Critical-task watchdog                                                    */
+/* ------------------------------------------------------------------------- */
+
+/*
+ * Registers the calling task with the software watchdog for `timeout_ticks`
+ * ticks. The task must call nano_rx_watchdog_kick() before each deadline; on
+ * expiry the kernel records a WatchdogTimeout fault, reports it, and resets
+ * the system. `timeout_ticks` must be non-zero and within the kernel's
+ * wraparound-safe range (NANO_RX_ERR_INVALID_ARGUMENT otherwise). Thread mode
+ * only. Returns NANO_RX_ERR_INVALID_ARGUMENT, NANO_RX_ERR_FULL,
+ * NANO_RX_ERR_ALREADY_REGISTERED, NANO_RX_ERR_INVALID_TASK,
+ * NANO_RX_ERR_INTERRUPT_CONTEXT, NANO_RX_ERR_URGENT_CONTEXT, or NANO_RX_OK.
+ */
+nano_rx_status_t nano_rx_watchdog_register(uint32_t timeout_ticks);
+
+/*
+ * Checks in the calling task, restarting its watchdog deadline from the
+ * current tick. Safe from Thread mode or a kernel-aware interrupt handler;
+ * urgent context returns NANO_RX_ERR_URGENT_CONTEXT. Returns
+ * NANO_RX_ERR_NOT_FOUND if the current task has no registered watchdog entry,
+ * NANO_RX_ERR_INVALID_TASK before start or in idle, or NANO_RX_OK.
+ */
+nano_rx_status_t nano_rx_watchdog_kick(void);
+
+/*
+ * Removes the calling task's watchdog entry. Task exit also removes the
+ * entry automatically. Thread mode only. Returns NANO_RX_ERR_NOT_FOUND,
+ * NANO_RX_ERR_INVALID_TASK, NANO_RX_ERR_INTERRUPT_CONTEXT,
+ * NANO_RX_ERR_URGENT_CONTEXT, or NANO_RX_OK.
+ */
+nano_rx_status_t nano_rx_watchdog_unregister(void);
+
+/*
+ * Reads a snapshot of `task_id`'s watchdog entry into `*out_info`.
+ * `out_info` must be non-NULL and 4-byte aligned; on error it is left
+ * unchanged. Thread mode only. Returns NANO_RX_ERR_NOT_FOUND,
+ * NANO_RX_ERR_NULL, NANO_RX_ERR_MISALIGNED, NANO_RX_ERR_INTERRUPT_CONTEXT,
+ * NANO_RX_ERR_URGENT_CONTEXT, or NANO_RX_OK.
+ */
+nano_rx_status_t nano_rx_watchdog_info(nano_rx_task_id_t task_id,
+                                       nano_rx_watchdog_info_t *out_info);
 
 #ifdef __cplusplus
 }

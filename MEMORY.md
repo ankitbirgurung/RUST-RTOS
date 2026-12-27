@@ -17,9 +17,11 @@ x86 386.
 | ZBT SSRAM2&3 (RAM) | `0x2000_0000` - `0x203F_FFFF` | 4 MiB | `.data`, `.bss`, `.uninit`, main stack, and static preemptive task/idle stacks. |
 
 The `nano-rx` image adds no new memory region: its five 4 KiB task stacks,
-the 1 KiB idle stack, the 64-entry UART RX queue, the 8-entry demo queue, and
-the fixed 64-byte shell line buffer all live in `.bss`; the 8-byte demo mutex
-lives in `.data`.
+the 1 KiB idle stack, the 64-entry UART RX queue, the 8-entry demo queue, the
+8-byte shell event group, the shell timer callback count, and the fixed 64-byte
+shell line buffer all live in `.bss`; the 8-byte demo mutex and the 4-byte
+shell timer handle (whose initial slot sentinel is `u32::MAX`) live in
+`.data`.
 
 The `qemu-irq-priority` image also adds no new memory region: its two static
 4 KiB task stacks (one task stack and one reserved for the urgent `spawn`
@@ -27,11 +29,12 @@ rejection check), 1-message queue, and scenario state live in `.bss`; its
 8-byte `MUTEX` lives in `.data`.
 
 The `qemu-capi` image also adds no new memory region: its two 4 KiB C task
-stacks, the 88-word (352-byte: 8 MPU guard words + 80 usable words)
-minimum-stack task, the 88-word validation stack, the C-owned mutex/queue
-objects, and the scenario flags all live in `.bss`; the C demo object's
-`.rodata` (expected values) is in the code region. There is no heap and no C
-runtime allocation.
+stacks, two 256-word (1 KiB) stacks for the ephemeral and mutex-holder tasks,
+the 88-word (352-byte: 8 MPU guard words + 80 usable words) minimum-stack task,
+the 88-word validation stack, the C-owned mutex/queue/event/timer objects, the
+watchdog-info snapshot and scenario flags all live in `.bss`; the C demo
+object's `.rodata` (expected values) is in the code region. There is no heap
+and no C runtime allocation.
 
 The `qemu-async-exec` image also adds no new memory region: its one static
 4 KiB executor task stack, the runtime's 1 KiB idle stack, the 4-byte atomic
@@ -155,16 +158,21 @@ The runtime adds no heap:
 - The C ABI uses caller-owned storage: `nano_rx_mutex_t` is 8 bytes
   (`2` x `u32`, 4-byte aligned) and matches `preempt::Mutex`; `nano_rx_queue_t`
   is 52 bytes (`13` x `u32`, 4-byte aligned, capacity 8) and matches
-  `preempt::Queue<8>`. In `qemu-capi`, two mutexes (`g_mutex`, `g_mutex2`), one
-  queue (`g_queue`), and two dummy objects for interrupt-context init checks
-  are static `.bss` values, as are two 1024-word C task stacks, two 88-word
-  stacks (the minimum-stack task and the validation stack), a 64-byte
-  alignment-probe buffer, and the volatile scenario flags/received array. The
-  Rust `qemu-capi` binary adds no heap; the C demo is
-  compiled freestanding with `-fno-builtin` and has no libc startup or
-  allocation. ABI version 3 adds no storage: `NANO_RX_ERR_URGENT_CONTEXT`,
-  `NANO_RX_MIN_STACK_WORDS` (88), and `NANO_RX_STACK_ALIGNMENT` (32) are
-  constants and urgent detection reads core registers only.
+  `preempt::Queue<8>`; `nano_rx_event_t` is 8 bytes (`2` x `u32`, 4-byte
+  aligned) and matches `preempt::Event`; `nano_rx_timer_t` is 4 bytes (`1` x
+  `u32`, 4-byte aligned) and matches `preempt::Timer`; and
+  `nano_rx_watchdog_info_t` is 16 bytes (4 x `u32`, 4-byte aligned). In
+  `qemu-capi`, three mutexes (`g_mutex`, `g_mutex2`, `g_mutex_timeout`), one
+  queue (`g_queue`), one event group (`g_event`), one timer handle (`g_timer`),
+  and four dummy objects for interrupt-context init checks are static `.bss`
+  values, as are two 1024-word C task stacks, two 256-word stacks (ephemeral
+  and holder tasks), two 88-word stacks (the minimum-stack task and the
+  validation stack), a 64-byte alignment-probe buffer, and the volatile
+  scenario flags/received array. The Rust `qemu-capi` binary adds no heap; the
+  C demo is compiled freestanding with `-fno-builtin` and has no libc startup
+  or allocation. ABI version 4 exposes the existing kernel timer and watchdog
+  tables through caller-owned event/timer storage and a 16-byte snapshot; it
+  adds no kernel heap or new external buffers.
 - `kernel::diag::DIAGNOSTICS` is a 108-byte (`0x6c`) static block with nonzero
   initial values (`u32::MAX` current/last task sentinels and `u8::MAX`
   task-state slots). It is therefore placed in `.data`, with a load image in
@@ -193,27 +201,31 @@ The runtime adds no heap:
   runtime's 1 KiB idle stack plus its 32-byte guard, platform statics, and
   small atomic scenario state (progress counters, wake/delta tables, error
   masks, canary address, queue state, and completion flags). `nano-rx`
-  additionally stores `uart_rx`'s `Queue<64>`, the 8-entry demo queue, RX loss
-  counters, and the shell/demo state in `.bss`. `qemu-irq-priority` stores its
+  additionally stores `uart_rx`'s `Queue<64>`, the 8-entry demo queue, the
+  8-byte shell event group, the shell timer callback count, RX loss counters,
+  and the shell/demo state in `.bss`. `qemu-irq-priority` stores its
   1-message queue and urgent/kernel-aware scenario flags in `.bss`; its
   `URGENT_SPAWN_STACK` is the second static 4 KiB task stack. `qemu-async-exec`
   stores its `WakeSet`, static waker descriptors, async wake queue, and
   scenario flags in `.bss`; its `AsyncExecutor<2>` and pinned futures live on
-  the executor task stack. `qemu-capi`
-  stores two 4 KiB C task stacks (8192 bytes), two 88-word stacks (704 bytes
-  total: the minimum-stack task and the validation stack), a 64-byte probe
-  buffer, C mutex/queue objects, and scenario flags in `.bss`. In
+  the executor task stack. `qemu-capi` stores two 4 KiB C task stacks (8192
+  bytes), two 256-word stacks (2048 bytes: ephemeral and holder tasks), two
+  88-word stacks (704 bytes total: the minimum-stack task and the validation
+  stack), a 64-byte probe buffer, C mutex/queue/event/timer objects, the
+  watchdog snapshot, and scenario flags in `.bss`. In
   `qemu-preempt-overflow`, `EXPECTED_TASK_ID` has a nonzero
   initial value (`u32::MAX`); in `qemu-preempt-priority`, `IDLE_BEFORE_HIGH_WAKE`
   is initialized to `u32::MAX`; `qemu-preempt-mutex` adds nonzero-initialized
   scenario/error flags. Each adds to `.data`: 112 bytes for overflow/priority
   and 140 bytes for mutex (108-byte `DIAGNOSTICS` plus four 8-byte static
-  mutexes); `nano-rx` and `qemu-irq-priority` are 116 bytes (108-byte
-  `DIAGNOSTICS` plus an 8-byte static mutex); `qemu-capi`, queue, and
-  ISR-sleep images keep the 108-byte default. `qemu-mpu-guard` keeps the
-  108-byte `.data` default (`DIAGNOSTICS` only); `qemu-watchdog` adds a
-  nonzero-initialized 4-byte task-ID atomic for 112 bytes total; `robot_motor`
-  keeps the 108-byte default (`DIAGNOSTICS` only).
+  mutexes); `nano-rx` is 120 bytes (108-byte `DIAGNOSTICS`, the 8-byte static
+  demo mutex, and the 4-byte shell timer handle initialized with
+  `NO_TIMER_SLOT`); `qemu-irq-priority` is 116 bytes (108-byte `DIAGNOSTICS`
+  plus an 8-byte static mutex); `qemu-capi`, queue, and ISR-sleep images keep
+  the 108-byte default. `qemu-mpu-guard` keeps the 108-byte `.data` default
+  (`DIAGNOSTICS` only); `qemu-watchdog` adds a nonzero-initialized 4-byte
+  task-ID atomic for 112 bytes total; `robot_motor` keeps the 108-byte default
+  (`DIAGNOSTICS` only).
 - Cooperative task objects are borrowed for the executor's lifetime and
   completed cooperative slots remain occupied. Preemptive task exit releases
   its scheduler slot for reuse as described in item 3.
@@ -428,6 +440,23 @@ flash 22064 bytes and static RAM 10264 bytes; and `qemu-capi` is unchanged at
 flash 26972 bytes and static RAM 11244 bytes. Full numbers and hashes are in
 `target/build-item7.log`; item 9 refreshes all tables. QEMU execution remains
 **NOT RUN** because `qemu-system-arm` is not installed.
+
+### v1.0 item 8 measurements (host static image check, QEMU NOT RUN)
+
+The C ABI v4 additions and the shell event/timer/watchdog commands add caller-
+owned event/timer storage, five-task C demo stacks, and static shell state but
+no heap or new memory region. After the item 8 change `tools/build.ps1` built
+and structurally verified all 18 images: `qemu-capi` is flash 33956 bytes
+(`0x84A4`) and static RAM 13356 bytes (`.data=108`, `.bss=13248`,
+`.uninit=0`); `nano-rx` is flash 36476 bytes (`0x8E7C`) and static RAM 22960
+bytes (`.data=120`, `.bss=22840`, `.uninit=0`); `qemu-watchdog` is unchanged at
+flash 22328 bytes and static RAM 10296 bytes (`.data=112`, `.bss=10180`,
+`.uninit=4`); `qemu-mpu-guard` is unchanged at flash 22064 bytes and static RAM
+10264 bytes (`.data=108`, `.bss=10156`); and `robot_motor` is unchanged at
+flash 22964 bytes and static RAM 6172 bytes (`.data=108`, `.bss=6064`). Full
+numbers and hashes are in `target/build-item8.log`; item 9 refreshes all
+tables. QEMU execution remains **NOT RUN** because `qemu-system-arm` is not
+installed.
 
 ## Vector table
 

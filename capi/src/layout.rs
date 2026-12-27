@@ -6,7 +6,7 @@
 //! `include/nano_rx.h` against the same numbers Rust asserts at compile time.
 
 /// Version of the C ABI described by `include/nano_rx.h`.
-pub const ABI_VERSION: u32 = 3;
+pub const ABI_VERSION: u32 = 4;
 
 /// Maximum number of preemptive tasks; matches `cortex_m_arch::preempt::MAX_TASKS`.
 pub const MAX_TASKS: usize = 8;
@@ -33,8 +33,31 @@ pub const QUEUE_STORAGE_WORDS: usize = QUEUE_CAPACITY + 5;
 /// A `Mutex` holds two atomics (owner and waiter mask).
 pub const MUTEX_STORAGE_WORDS: usize = 2;
 
-/// Required alignment of `nano_rx_mutex_t` and `nano_rx_queue_t`, in bytes.
+/// Storage size of `nano_rx_event_t`, in 32-bit words.
+///
+/// An `Event` holds the 32-bit latched bits and 32-bit waiter mask.
+pub const EVENT_STORAGE_WORDS: usize = 2;
+
+/// Storage size of `nano_rx_timer_t`, in 32-bit words.
+///
+/// A `Timer` holds one atomic software-timer slot handle.
+pub const TIMER_STORAGE_WORDS: usize = 1;
+
+/// Required alignment of all C ABI object types, in bytes.
 pub const OBJECT_ALIGNMENT: usize = 4;
+
+/// Size and alignment of the C `nano_rx_watchdog_info_t` snapshot.
+pub const WATCHDOG_INFO_BYTES: usize = 16;
+/// Alignment of `nano_rx_watchdog_info_t`.
+pub const WATCHDOG_INFO_ALIGN: usize = 4;
+
+/// Event wait mode: any requested bit satisfies the wait.
+pub const EVENT_ANY: u32 = 0;
+/// Event wait mode: all requested bits satisfy the wait.
+pub const EVENT_ALL: u32 = 1;
+
+/// Maximum number of critical-task watchdog entries.
+pub const MAX_WATCHDOG_TASKS: usize = 8;
 
 /// Size and alignment of the C `nano_rx_status_t` return type.
 pub const STATUS_BYTES: usize = 4;
@@ -87,3 +110,11 @@ pub const ERR_INTERNAL: i32 = -13;
 /// The operation is not allowed from urgent interrupt context.
 pub const ERR_URGENT_CONTEXT: i32 = -14;
 pub const ERR_TIMEOUT: i32 = -15;
+/// A critical task already has a registered watchdog entry.
+pub const ERR_ALREADY_REGISTERED: i32 = -16;
+/// No watchdog entry is registered for the task.
+pub const ERR_NOT_FOUND: i32 = -17;
+/// A software timer handle has not been started or is invalid.
+pub const ERR_INVALID_TIMER: i32 = -18;
+/// A task cannot exit while it still owns a mutex.
+pub const ERR_HOLDS_MUTEX: i32 = -19;

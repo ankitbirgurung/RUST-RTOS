@@ -26,7 +26,8 @@ use core::ffi::c_void;
 use core::mem::{align_of, size_of};
 
 use cortex_m_arch::preempt::{
-    self, Mutex, MutexError, Priority, Queue, QueueError, SpawnError, StartError, TaskContextError,
+    self, Event, EventError, EventWaitMode, ExitError, Mutex, MutexError, Priority, Queue,
+    QueueError, SpawnError, StartError, TaskContextError, Timer, TimerError, WatchdogError,
 };
 
 /// Opaque C mutex storage; layout matches [`Mutex`] (checked below).
@@ -42,6 +43,27 @@ pub struct NanoRxQueue {
     _storage: [u32; QUEUE_STORAGE_WORDS],
 }
 
+/// Opaque C event storage; layout matches [`Event`] (checked below).
+#[repr(C)]
+pub struct NanoRxEvent {
+    _storage: [u32; EVENT_STORAGE_WORDS],
+}
+
+/// Opaque C software-timer storage; layout matches [`Timer`] (checked below).
+#[repr(C)]
+pub struct NanoRxTimer {
+    _storage: [u32; TIMER_STORAGE_WORDS],
+}
+
+/// C watchdog snapshot; layout is checked by `build.rs` and the constants.
+#[repr(C)]
+pub struct NanoRxWatchdogInfo {
+    task_id: NanoRxTaskId,
+    timeout_ticks: u32,
+    last_check_in: u32,
+    deadline: u32,
+}
+
 /// C status type (`int32_t`).
 pub type NanoRxStatus = i32;
 /// C task ID type (`uint32_t`).
@@ -50,11 +72,22 @@ pub type NanoRxTaskId = u32;
 pub type NanoRxPriority = u8;
 /// C task entry function type. The task must never return.
 pub type NanoRxTaskEntry = extern "C" fn(u32);
+/// C software-timer callback type.
+pub type NanoRxTimerCallback = extern "C" fn(u32);
 
 const _: () = assert!(size_of::<NanoRxMutex>() == size_of::<Mutex>());
 const _: () = assert!(align_of::<NanoRxMutex>() == align_of::<Mutex>());
 const _: () = assert!(size_of::<NanoRxQueue>() == size_of::<Queue<QUEUE_CAPACITY>>());
 const _: () = assert!(align_of::<NanoRxQueue>() == align_of::<Queue<QUEUE_CAPACITY>>());
+const _: () = assert!(size_of::<NanoRxEvent>() == size_of::<Event>());
+const _: () = assert!(align_of::<NanoRxEvent>() == align_of::<Event>());
+const _: () = assert!(size_of::<NanoRxTimer>() == size_of::<Timer>());
+const _: () = assert!(align_of::<NanoRxTimer>() == align_of::<Timer>());
+const _: () = assert!(size_of::<NanoRxWatchdogInfo>() == WATCHDOG_INFO_BYTES);
+const _: () = assert!(align_of::<NanoRxWatchdogInfo>() == WATCHDOG_INFO_ALIGN);
+const _: () = assert!(align_of::<Event>() == OBJECT_ALIGNMENT);
+const _: () = assert!(align_of::<Timer>() == OBJECT_ALIGNMENT);
+const _: () = assert!(kernel::watchdog::MAX_WATCHDOG_TASKS == MAX_WATCHDOG_TASKS);
 const _: () = assert!(align_of::<Mutex>() == OBJECT_ALIGNMENT);
 const _: () = assert!(align_of::<Queue<QUEUE_CAPACITY>>() == OBJECT_ALIGNMENT);
 const _: () = assert!(size_of::<NanoRxStatus>() == STATUS_BYTES);
@@ -105,6 +138,24 @@ fn queue_from_ptr<'a>(ptr: *mut NanoRxQueue) -> Result<&'a Queue<QUEUE_CAPACITY>
     Ok(unsafe { &*(ptr as *const Queue<QUEUE_CAPACITY>) })
 }
 
+/// Returns a borrowed reference to the Rust event stored in C storage.
+fn event_from_ptr<'a>(ptr: *mut NanoRxEvent) -> Result<&'a Event, NanoRxStatus> {
+    check_aligned(ptr)?;
+    // SAFETY: `ptr` is non-NULL and aligned, the C object size/alignment are
+    // asserted equal to `Event` above, and the header requires initialization
+    // and program-lifetime validity. No mutable reference is created.
+    Ok(unsafe { &*(ptr as *const Event) })
+}
+
+/// Returns a borrowed reference to the Rust software timer stored in C storage.
+fn timer_from_ptr<'a>(ptr: *mut NanoRxTimer) -> Result<&'a Timer, NanoRxStatus> {
+    check_aligned(ptr)?;
+    // SAFETY: `ptr` is non-NULL and aligned, the C object size/alignment are
+    // asserted equal to `Timer` above, and the header requires initialization
+    // and program-lifetime validity. No mutable reference is created.
+    Ok(unsafe { &*(ptr as *const Timer) })
+}
+
 /// Returns the rejection status for the current interrupt context, if any.
 ///
 /// Urgent interrupts are never masked by the kernel and must not call kernel
@@ -139,6 +190,38 @@ fn queue_error_status(error: QueueError) -> NanoRxStatus {
         QueueError::UrgentContext => ERR_URGENT_CONTEXT,
         QueueError::InvalidTask => ERR_INVALID_TASK,
         QueueError::Timeout => ERR_TIMEOUT,
+    }
+}
+
+fn event_error_status(error: EventError) -> NanoRxStatus {
+    match error {
+        EventError::InvalidMask => ERR_INVALID_ARGUMENT,
+        EventError::Timeout => ERR_TIMEOUT,
+        EventError::InterruptContext => ERR_INTERRUPT_CONTEXT,
+        EventError::UrgentContext => ERR_URGENT_CONTEXT,
+        EventError::InvalidTask => ERR_INVALID_TASK,
+    }
+}
+
+fn timer_error_status(error: TimerError) -> NanoRxStatus {
+    match error {
+        TimerError::InvalidTicks => ERR_INVALID_ARGUMENT,
+        TimerError::Full => ERR_FULL,
+        TimerError::InvalidTimer => ERR_INVALID_TIMER,
+        TimerError::InterruptContext => ERR_INTERRUPT_CONTEXT,
+        TimerError::UrgentContext => ERR_URGENT_CONTEXT,
+    }
+}
+
+fn watchdog_error_status(error: WatchdogError) -> NanoRxStatus {
+    match error {
+        WatchdogError::Full => ERR_FULL,
+        WatchdogError::InvalidTimeout => ERR_INVALID_ARGUMENT,
+        WatchdogError::AlreadyRegistered => ERR_ALREADY_REGISTERED,
+        WatchdogError::NotFound => ERR_NOT_FOUND,
+        WatchdogError::InvalidTask => ERR_INVALID_TASK,
+        WatchdogError::InterruptContext => ERR_INTERRUPT_CONTEXT,
+        WatchdogError::UrgentContext => ERR_URGENT_CONTEXT,
     }
 }
 
@@ -382,4 +465,377 @@ pub extern "C" fn nano_rx_queue_send_from_isr(queue: *mut NanoRxQueue, value: u3
         Ok(()) => OK,
         Err(error) => queue_error_status(error),
     }
+}
+
+/// Exits the calling task and releases its scheduler slot for reuse.
+#[no_mangle]
+pub extern "C" fn nano_rx_task_exit() -> NanoRxStatus {
+    if let Some(status) = interrupt_context_status() {
+        return status;
+    }
+    match preempt::try_exit() {
+        Ok(()) => ERR_INTERNAL,
+        Err(ExitError::NoRunningTask) => ERR_INVALID_TASK,
+        Err(ExitError::InterruptContext) => ERR_INTERRUPT_CONTEXT,
+        Err(ExitError::UrgentContext) => ERR_URGENT_CONTEXT,
+        Err(ExitError::HoldsMutex) => ERR_HOLDS_MUTEX,
+    }
+}
+
+/// Locks a mutex, waiting at most `ticks` kernel ticks.
+#[no_mangle]
+pub extern "C" fn nano_rx_mutex_lock_timeout(mutex: *mut NanoRxMutex, ticks: u32) -> NanoRxStatus {
+    if let Some(status) = interrupt_context_status() {
+        return status;
+    }
+    let mutex = match mutex_from_ptr(mutex) {
+        Ok(mutex) => mutex,
+        Err(error) => return error,
+    };
+    match mutex.lock_timeout(ticks) {
+        Ok(()) => OK,
+        Err(error) => mutex_error_status(error),
+    }
+}
+
+/// Sends a message, waiting at most `ticks` kernel ticks for queue space.
+#[no_mangle]
+pub extern "C" fn nano_rx_queue_send_timeout(
+    queue: *mut NanoRxQueue,
+    value: u32,
+    ticks: u32,
+) -> NanoRxStatus {
+    if let Some(status) = interrupt_context_status() {
+        return status;
+    }
+    let queue = match queue_from_ptr(queue) {
+        Ok(queue) => queue,
+        Err(error) => return error,
+    };
+    match queue.send_timeout(value, ticks) {
+        Ok(()) => OK,
+        Err(error) => queue_error_status(error),
+    }
+}
+
+/// Receives a message, waiting at most `ticks` kernel ticks.
+#[no_mangle]
+pub extern "C" fn nano_rx_queue_receive_timeout(
+    queue: *mut NanoRxQueue,
+    out_value: *mut u32,
+    ticks: u32,
+) -> NanoRxStatus {
+    if let Some(status) = interrupt_context_status() {
+        return status;
+    }
+    let queue = match queue_from_ptr(queue) {
+        Ok(queue) => queue,
+        Err(error) => return error,
+    };
+    if let Err(error) = check_aligned(out_value) {
+        return error;
+    }
+    match queue.receive_timeout(ticks) {
+        Ok(value) => {
+            // SAFETY: `out_value` is non-NULL, 4-byte aligned, and points to a
+            // writable `uint32_t` supplied by the caller for this call.
+            unsafe { out_value.write(value) };
+            OK
+        }
+        Err(error) => queue_error_status(error),
+    }
+}
+
+/// Initializes a C event group with no bits set and no waiters.
+#[no_mangle]
+pub extern "C" fn nano_rx_event_init(event: *mut NanoRxEvent) -> NanoRxStatus {
+    if let Some(status) = interrupt_context_status() {
+        return status;
+    }
+    if let Err(error) = check_aligned(event) {
+        return error;
+    }
+    // SAFETY: `event` is non-NULL and aligned, and the header requires it to
+    // point to writable storage matching `Event` that remains valid for the
+    // program lifetime. `write` initializes it without reading prior contents.
+    unsafe { (event as *mut Event).write(Event::new()) };
+    OK
+}
+
+/// Sets latched event bits and wakes satisfied waiters.
+#[no_mangle]
+pub extern "C" fn nano_rx_event_set(event: *mut NanoRxEvent, mask: u32) -> NanoRxStatus {
+    if preempt::in_urgent_interrupt() {
+        return ERR_URGENT_CONTEXT;
+    }
+    let event = match event_from_ptr(event) {
+        Ok(event) => event,
+        Err(error) => return error,
+    };
+    match event.set(mask) {
+        Ok(_) => OK,
+        Err(error) => event_error_status(error),
+    }
+}
+
+/// Clears event bits.
+#[no_mangle]
+pub extern "C" fn nano_rx_event_clear(event: *mut NanoRxEvent, mask: u32) -> NanoRxStatus {
+    if preempt::in_urgent_interrupt() {
+        return ERR_URGENT_CONTEXT;
+    }
+    let event = match event_from_ptr(event) {
+        Ok(event) => event,
+        Err(error) => return error,
+    };
+    match event.clear(mask) {
+        Ok(_) => OK,
+        Err(error) => event_error_status(error),
+    }
+}
+
+fn event_wait_mode(mode: u32) -> Result<EventWaitMode, NanoRxStatus> {
+    match mode {
+        EVENT_ANY => Ok(EventWaitMode::Any),
+        EVENT_ALL => Ok(EventWaitMode::All),
+        _ => Err(ERR_INVALID_ARGUMENT),
+    }
+}
+
+/// Waits for event bits in Any/All mode.
+#[no_mangle]
+pub extern "C" fn nano_rx_event_wait(
+    event: *mut NanoRxEvent,
+    mask: u32,
+    mode: u32,
+    out_bits: *mut u32,
+) -> NanoRxStatus {
+    if let Some(status) = interrupt_context_status() {
+        return status;
+    }
+    let event = match event_from_ptr(event) {
+        Ok(event) => event,
+        Err(error) => return error,
+    };
+    if let Err(error) = check_aligned(out_bits) {
+        return error;
+    }
+    let mode = match event_wait_mode(mode) {
+        Ok(mode) => mode,
+        Err(error) => return error,
+    };
+    match event.wait(mask, mode) {
+        Ok(bits) => {
+            // SAFETY: `out_bits` is non-NULL, 4-byte aligned, and points to a
+            // writable `uint32_t` supplied by the caller for this call.
+            unsafe { out_bits.write(bits) };
+            OK
+        }
+        Err(error) => event_error_status(error),
+    }
+}
+
+/// Waits up to `ticks` kernel ticks for event bits in Any/All mode.
+#[no_mangle]
+pub extern "C" fn nano_rx_event_wait_timeout(
+    event: *mut NanoRxEvent,
+    mask: u32,
+    mode: u32,
+    ticks: u32,
+    out_bits: *mut u32,
+) -> NanoRxStatus {
+    if let Some(status) = interrupt_context_status() {
+        return status;
+    }
+    let event = match event_from_ptr(event) {
+        Ok(event) => event,
+        Err(error) => return error,
+    };
+    if let Err(error) = check_aligned(out_bits) {
+        return error;
+    }
+    let mode = match event_wait_mode(mode) {
+        Ok(mode) => mode,
+        Err(error) => return error,
+    };
+    match event.wait_timeout(mask, mode, ticks) {
+        Ok(bits) => {
+            // SAFETY: `out_bits` is non-NULL, 4-byte aligned, and points to a
+            // writable `uint32_t` supplied by the caller for this call.
+            unsafe { out_bits.write(bits) };
+            OK
+        }
+        Err(error) => event_error_status(error),
+    }
+}
+
+/// Initializes a C software-timer handle as unbound.
+#[no_mangle]
+pub extern "C" fn nano_rx_timer_init(timer: *mut NanoRxTimer) -> NanoRxStatus {
+    if let Some(status) = interrupt_context_status() {
+        return status;
+    }
+    if let Err(error) = check_aligned(timer) {
+        return error;
+    }
+    // SAFETY: `timer` is non-NULL and aligned, and the header requires it to
+    // point to writable storage matching `Timer` that remains valid for the
+    // program lifetime. `write` initializes it without reading prior contents.
+    unsafe { (timer as *mut Timer).write(Timer::new()) };
+    OK
+}
+
+/// Starts or restarts a one-shot C software timer.
+#[no_mangle]
+pub extern "C" fn nano_rx_timer_start_one_shot(
+    timer: *mut NanoRxTimer,
+    ticks: u32,
+    callback: Option<NanoRxTimerCallback>,
+) -> NanoRxStatus {
+    if let Some(status) = interrupt_context_status() {
+        return status;
+    }
+    let timer = match timer_from_ptr(timer) {
+        Ok(timer) => timer,
+        Err(error) => return error,
+    };
+    let Some(callback) = callback else {
+        return ERR_NULL;
+    };
+    match timer.start_one_shot(ticks, callback) {
+        Ok(_) => OK,
+        Err(error) => timer_error_status(error),
+    }
+}
+
+/// Starts or restarts a periodic C software timer.
+#[no_mangle]
+pub extern "C" fn nano_rx_timer_start_periodic(
+    timer: *mut NanoRxTimer,
+    ticks: u32,
+    callback: Option<NanoRxTimerCallback>,
+) -> NanoRxStatus {
+    if let Some(status) = interrupt_context_status() {
+        return status;
+    }
+    let timer = match timer_from_ptr(timer) {
+        Ok(timer) => timer,
+        Err(error) => return error,
+    };
+    let Some(callback) = callback else {
+        return ERR_NULL;
+    };
+    match timer.start_periodic(ticks, callback) {
+        Ok(_) => OK,
+        Err(error) => timer_error_status(error),
+    }
+}
+
+/// Stops a C software timer while keeping its slot bound.
+#[no_mangle]
+pub extern "C" fn nano_rx_timer_stop(timer: *mut NanoRxTimer) -> NanoRxStatus {
+    if let Some(status) = interrupt_context_status() {
+        return status;
+    }
+    let timer = match timer_from_ptr(timer) {
+        Ok(timer) => timer,
+        Err(error) => return error,
+    };
+    match timer.stop() {
+        Ok(()) => OK,
+        Err(error) => timer_error_status(error),
+    }
+}
+
+/// Reports whether a C software timer is armed.
+#[no_mangle]
+pub extern "C" fn nano_rx_timer_is_active(
+    timer: *mut NanoRxTimer,
+    out_active: *mut u32,
+) -> NanoRxStatus {
+    if let Some(status) = interrupt_context_status() {
+        return status;
+    }
+    let timer = match timer_from_ptr(timer) {
+        Ok(timer) => timer,
+        Err(error) => return error,
+    };
+    if let Err(error) = check_aligned(out_active) {
+        return error;
+    }
+    let Some(info) = timer.info() else {
+        return ERR_INVALID_TIMER;
+    };
+    // SAFETY: `out_active` is non-NULL, 4-byte aligned, and points to a
+    // writable `uint32_t` supplied by the caller for this call.
+    unsafe { out_active.write(u32::from(info.active)) };
+    OK
+}
+
+/// Registers the calling task with the critical-task watchdog.
+#[no_mangle]
+pub extern "C" fn nano_rx_watchdog_register(timeout_ticks: u32) -> NanoRxStatus {
+    if let Some(status) = interrupt_context_status() {
+        return status;
+    }
+    match preempt::watchdog_register_current(timeout_ticks) {
+        Ok(()) => OK,
+        Err(error) => watchdog_error_status(error),
+    }
+}
+
+/// Checks in the calling task's watchdog entry.
+#[no_mangle]
+pub extern "C" fn nano_rx_watchdog_kick() -> NanoRxStatus {
+    if preempt::in_urgent_interrupt() {
+        return ERR_URGENT_CONTEXT;
+    }
+    match preempt::watchdog_kick_current() {
+        Ok(()) => OK,
+        Err(error) => watchdog_error_status(error),
+    }
+}
+
+/// Removes the calling task's watchdog entry.
+#[no_mangle]
+pub extern "C" fn nano_rx_watchdog_unregister() -> NanoRxStatus {
+    if let Some(status) = interrupt_context_status() {
+        return status;
+    }
+    let Some(id) = preempt::current_task() else {
+        return ERR_INVALID_TASK;
+    };
+    match preempt::watchdog_unregister(id) {
+        Ok(()) => OK,
+        Err(error) => watchdog_error_status(error),
+    }
+}
+
+/// Reads a read-only watchdog snapshot for `task_id`.
+#[no_mangle]
+pub extern "C" fn nano_rx_watchdog_info(
+    task_id: NanoRxTaskId,
+    out_info: *mut NanoRxWatchdogInfo,
+) -> NanoRxStatus {
+    if let Some(status) = interrupt_context_status() {
+        return status;
+    }
+    if let Err(error) = check_aligned(out_info) {
+        return error;
+    }
+    let Some(info) = preempt::watchdog_info(kernel::task::TaskId::from_index(task_id as usize))
+    else {
+        return ERR_NOT_FOUND;
+    };
+    // SAFETY: `out_info` is non-NULL, 4-byte aligned, and points to writable
+    // storage for a `nano_rx_watchdog_info_t` supplied by the caller.
+    unsafe {
+        out_info.write(NanoRxWatchdogInfo {
+            task_id: info.task_id.index() as NanoRxTaskId,
+            timeout_ticks: info.timeout_ticks,
+            last_check_in: info.last_check_in,
+            deadline: info.deadline,
+        });
+    }
+    OK
 }

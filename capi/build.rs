@@ -67,6 +67,21 @@ _Static_assert(NANO_RX_ERR_INVALID_STACK == {err_invalid_stack}, "status INVALID
 _Static_assert(NANO_RX_ERR_INTERNAL == {err_internal}, "status INTERNAL mismatch");
 _Static_assert(NANO_RX_ERR_URGENT_CONTEXT == {err_urgent_context}, "status URGENT_CONTEXT mismatch");
 _Static_assert(NANO_RX_ERR_TIMEOUT == {err_timeout}, "status TIMEOUT mismatch");
+_Static_assert(NANO_RX_ERR_ALREADY_REGISTERED == {err_already_registered}, "status ALREADY_REGISTERED mismatch");
+_Static_assert(NANO_RX_ERR_NOT_FOUND == {err_not_found}, "status NOT_FOUND mismatch");
+_Static_assert(NANO_RX_ERR_INVALID_TIMER == {err_invalid_timer}, "status INVALID_TIMER mismatch");
+_Static_assert(NANO_RX_ERR_HOLDS_MUTEX == {err_holds_mutex}, "status HOLDS_MUTEX mismatch");
+_Static_assert(NANO_RX_EVENT_STORAGE_WORDS == {event_words}u, "event storage words mismatch");
+_Static_assert(NANO_RX_TIMER_STORAGE_WORDS == {timer_words}u, "timer storage words mismatch");
+_Static_assert(NANO_RX_EVENT_ANY == {event_any}u, "event ANY mode mismatch");
+_Static_assert(NANO_RX_EVENT_ALL == {event_all}u, "event ALL mode mismatch");
+_Static_assert(NANO_RX_MAX_WATCHDOG_TASKS == {max_watchdog}u, "max watchdog tasks mismatch");
+_Static_assert(sizeof(nano_rx_event_t) == {event_bytes}u, "nano_rx_event_t size mismatch");
+_Static_assert(_Alignof(nano_rx_event_t) == {object_align}u, "nano_rx_event_t alignment mismatch");
+_Static_assert(sizeof(nano_rx_timer_t) == {timer_bytes}u, "nano_rx_timer_t size mismatch");
+_Static_assert(_Alignof(nano_rx_timer_t) == {object_align}u, "nano_rx_timer_t alignment mismatch");
+_Static_assert(sizeof(nano_rx_watchdog_info_t) == {watchdog_info_bytes}u, "nano_rx_watchdog_info_t size mismatch");
+_Static_assert(_Alignof(nano_rx_watchdog_info_t) == {watchdog_info_align}u, "nano_rx_watchdog_info_t alignment mismatch");
 "#,
         abi_version = layout::ABI_VERSION,
         max_tasks = layout::MAX_TASKS,
@@ -102,6 +117,19 @@ _Static_assert(NANO_RX_ERR_TIMEOUT == {err_timeout}, "status TIMEOUT mismatch");
         err_internal = layout::ERR_INTERNAL,
         err_urgent_context = layout::ERR_URGENT_CONTEXT,
         err_timeout = layout::ERR_TIMEOUT,
+        err_already_registered = layout::ERR_ALREADY_REGISTERED,
+        err_not_found = layout::ERR_NOT_FOUND,
+        err_invalid_timer = layout::ERR_INVALID_TIMER,
+        err_holds_mutex = layout::ERR_HOLDS_MUTEX,
+        event_words = layout::EVENT_STORAGE_WORDS,
+        timer_words = layout::TIMER_STORAGE_WORDS,
+        event_any = layout::EVENT_ANY,
+        event_all = layout::EVENT_ALL,
+        max_watchdog = layout::MAX_WATCHDOG_TASKS,
+        event_bytes = layout::EVENT_STORAGE_WORDS * 4,
+        timer_bytes = layout::TIMER_STORAGE_WORDS * 4,
+        watchdog_info_bytes = layout::WATCHDOG_INFO_BYTES,
+        watchdog_info_align = layout::WATCHDOG_INFO_ALIGN,
     );
 
     let probe_path = out_dir.join("capi_layout_check.c");

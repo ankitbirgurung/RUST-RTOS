@@ -45,7 +45,7 @@ static QUEUE: preempt::Queue<1> = preempt::Queue::new();
 static MUTEX: preempt::Mutex = preempt::Mutex::new();
 static TIMER: preempt::Timer = preempt::Timer::new();
 
-fn noop_timer_callback(_id: preempt::TimerId) {}
+extern "C" fn noop_timer_callback(_id: u32) {}
 
 static SCENARIO_ACTIVE: AtomicBool = AtomicBool::new(false);
 static FINISHED: AtomicBool = AtomicBool::new(false);

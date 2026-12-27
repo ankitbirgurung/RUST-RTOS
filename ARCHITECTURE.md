@@ -83,24 +83,28 @@ The kernel, UART shell, C ABI, and v0.2.0 product stages provide:
     the `UART0RX` handler queues bytes with `Queue::send_from_isr` and counts
     drops/overruns; the shell task blocks on that queue and serves `help`,
     `version`, `uptime`, `tasks` (per-task and idle CPU usage), `errors`,
-    `demo start|stop|status`, `reboot`, and `shutdown`. Echo stops once the
+    `demo start|stop|status`, `events`/`event set|clear|wait|status`,
+    `timers`/`timer start|stop`, `watchdog`/`watchdog register|kick|unregister`,
+    `reboot`, and `shutdown`. Echo stops once the
     64-byte line buffer is full; excess bytes are counted but not echoed, and
     backspace discards excess bytes before erasing visible text. The product
     image prints a compact boot banner, runs the 12 boot self-tests silently,
     and prints one summary line before `NANO-RX READY` and the prompt.
 11. A versioned C ABI (`capi` crate, library `nano_rx_capi`, public header
-    `include/nano_rx.h`, `NANO_RX_ABI_VERSION = 3`): `extern "C"` task
-    creation/start, sleep, yield, mutex, and queue functions that return
-    `int32_t` status codes, validate NULL/misaligned pointers and stack/entry
-    arguments, reject disallowed interrupt-context calls (distinguishing
+    `include/nano_rx.h`, `NANO_RX_ABI_VERSION = 4`): thirty `extern "C"`
+    functions covering task creation/start/exit, sleep/yield, mutex/queue
+    operations and bounded timeouts, event groups, one-shot/periodic software
+    timers, and critical-task watchdog registration. Every function returns an
+    `int32_t` status, validates NULL/misaligned pointers and stack/entry
+    arguments, rejects disallowed interrupt-context calls (distinguishing
     kernel-aware `NANO_RX_ERR_INTERRUPT_CONTEXT` from urgent
-    `NANO_RX_ERR_URGENT_CONTEXT`), and never let a Rust panic cross into C. A
+    `NANO_RX_ERR_URGENT_CONTEXT`), and never lets a Rust panic cross into C. A
     C11 `_Static_assert` probe checks C object layouts against Rust at build
-    time. `qemu-capi` runs three tasks (including one on the 88-word minimum
-    stack: an 8-word MPU guard plus 80 usable words) plus kernel-aware Timer0
-    and urgent Timer1 hooks written in C that
-    call every ABI function, and checks that yield and sleep are rejected
-    before the scheduler starts.
+    time. `qemu-capi` runs five tasks (including one on the 88-word minimum
+    stack: an 8-word MPU guard plus 80 usable words, one short-lived task that
+    exits through `nano_rx_task_exit`, and one mutex holder) plus kernel-aware
+    Timer0 and urgent Timer1 hooks written in C that call every ABI function
+    and check that yield and sleep are rejected before the scheduler starts.
 12. Explicit interrupt priority levels: `urgent` (priority `0x40` on MPS2,
     Timer1) is never masked by kernel critical sections and must not call
     kernel functions; `kernel-aware` (`0x80`, SysTick/UART0/Timer0) is masked
@@ -140,7 +144,7 @@ the small `robot_motor` demonstration. MPU protection is limited to one
 32-byte stack-guard region per running task; tasks are not otherwise isolated
 from each other or from kernel memory.
 
-**Verification status:** host tests (141: 99 kernel unit + 42 integration),
+**Verification status:** host tests (142: 100 kernel unit + 42 integration),
 formatting, host clippy, target clippy, target compilation, host-side image
 verification, the C ABI layout checks, and packaging checks pass. The v0.2.0
 images have **not** been executed in QEMU in this environment because
@@ -150,7 +154,7 @@ exit-based images then present (`qemu-m3`, `qemu-preempt-yield`,
 `qemu-preempt-slice`, `qemu-preempt-sleep`, `qemu-preempt-overflow`,
 `qemu-preempt-priority`, `qemu-preempt-mutex`, `qemu-preempt-queue`,
 `qemu-preempt-isr-sleep`, and `qemu-capi`) three runs each. That run predates
-v0.1.0 and v0.2.0, including the BASEPRI priority model, ABI v2/v3, and
+v0.1.0 and v0.2.0, including the BASEPRI priority model, ABI v2/v3/v4, and
 `qemu-irq-priority` and `qemu-async-exec`; the current v0.2.0 images are
 **NOT RUN** here or externally.
 
@@ -158,11 +162,11 @@ v0.1.0 and v0.2.0, including the BASEPRI priority model, ABI v2/v3, and
 
 | Layer | Crate / module | Hardware-independent? | Responsibility |
 | --- | --- | --- | --- |
-| Kernel core | `kernel::{preempt, mutex, queue, stack, shell, context, task, time, platform, notification, scheduler, executor, async_exec, watchdog, motor, diag, selftest}` | Yes | Main preemptive scheduler state (`PreemptScheduler`) with fixed priorities, blocking mutex handoff/priority inheritance, and fixed-size queue blocking/wakeups; `ExecutionContext::Urgent` rejection for mutex/queue operations; read-only task snapshots with per-task CPU ticks and fill-pattern stack high-water marks; stack bounds/canary checks, MPU guard geometry, and initial frame layout; fixed-buffer shell line editor/parser for all product commands; compatibility cooperative executor with round-robin scheduling, notifications, sleep/wake; no-heap fixed-capacity async executor (`AsyncExecutor`, `WakeSet`, `PollOutcome`) that polls only newly registered or woken tasks; fixed-capacity critical-task watchdog registry with wraparound-safe deadlines; simulated motor/encoder plant, saturating controller with latched emergency stop, and fixed-rate loop helper; diagnostics; self-tests. |
+| Kernel core | `kernel::{preempt, mutex, queue, event, timer, stack, shell, context, task, time, platform, notification, scheduler, executor, async_exec, watchdog, motor, diag, selftest}` | Yes | Main preemptive scheduler state (`PreemptScheduler`) with fixed priorities, blocking mutex handoff/priority inheritance, fixed-size queue blocking/wakeups, latched event groups, and fixed-slot software timers; `ExecutionContext::Urgent` rejection for mutex/queue/event operations; read-only task snapshots with per-task CPU ticks and fill-pattern stack high-water marks; stack bounds/canary checks, MPU guard geometry, and initial frame layout; fixed-buffer shell line editor/parser for all product commands; compatibility cooperative executor with round-robin scheduling, notifications, sleep/wake; no-heap fixed-capacity async executor (`AsyncExecutor`, `WakeSet`, `PollOutcome`) that polls only newly registered or woken tasks; fixed-capacity critical-task watchdog registry with wraparound-safe deadlines; simulated motor/encoder plant, saturating controller with latched emergency stop, and fixed-rate loop helper; diagnostics; self-tests. |
 | Cortex-M architecture | `cortex_m_arch::{boot, interrupt, idle, context, mpu, preempt, waker, fault}` in `arch/cortex-m` | No (bare-metal ARM only) | VTOR setup, explicit core exception priorities, kernel-aware `BASEPRI` critical sections (`0x80`), urgent-context detection via IPSR and active exception priority, `WFI`, `PendSV`/`SVCall` switching, main preemptive task runtime (`spawn`/`start`/`sleep`/`yield_now`/`on_tick`, `Mutex`, `Queue`, task snapshots, per-task/idle CPU tick accounting, idle task, stack checks), MPU region-0 stack-guard configuration/enable on task start and every switch, critical-task watchdog registration/check-in and tick-hook polling with `[WATCHDOG]` reporting and system reset, heap-free static `Waker` descriptors (`AsyncWakerData`) and the one-message async wake channel (`signal_async_wake`/`wait_async_wake`), urgent-context errors and neutral read-only accessors, system reset, fault/panic capture, panic handler, trampolines. |
 | MPS2 platform | `mps2_an386::{uart, timer, timer0, timer1, semihosting, selftest, ...}` in `platforms/mps2-an386` | No | Linker map, vector table, explicit external interrupt priorities (`UART0RX`/`UART0TX`/`Timer0` `0x80`, `Timer1` `0x40`), UART0 (polled TX plus RX interrupt primitives, kernel-aware console masking), SysTick (whose `init` also resets the preemptive kernel tick baseline), Timer0 and Timer1 drivers, semihosting, platform self-tests. |
-| C ABI | `capi` (`nano_rx_capi`; `src/lib.rs`, `src/layout.rs`, `build.rs`), public header `include/nano_rx.h` | No (bare-metal ARM only) | `extern "C"` task create/start, sleep, yield, mutex, and queue functions with status codes, pointer/stack/entry validation (32-byte stack alignment and 88-word minimum including the 8-word MPU guard), kernel-aware and urgent interrupt-context rejection, compile-time layout asserts, and a build-time Arm GCC C11 layout probe. ABI version 3 carries `NANO_RX_ERR_URGENT_CONTEXT` (`-14`) and the MPU-guard stack constants (`NANO_RX_MIN_STACK_WORDS = 88`, `NANO_RX_STACK_ALIGNMENT = 32`). |
-| Firmware | `firmware/` (`qemu_m3`; binaries `nano-rx`, `robot_motor`, `qemu-preempt-priority`, `qemu-preempt-mutex`, `qemu-preempt-queue`, `qemu-preempt-isr-sleep`, `qemu-preempt-sleep`, `qemu-preempt-slice`, `qemu-preempt-yield`, `qemu-preempt-overflow`, `qemu-capi`, `qemu-irq-priority`, `qemu-async-exec`, `qemu-events-timeouts`, `qemu-timers-exit`, `qemu-mpu-guard`, `qemu-watchdog`, and compatibility image `qemu-m3`) | No | Boot preparation, compact product boot and silent self-test path, full self-test reporting for regression/demo images, interrupt-driven UART0 RX queue and counters, product shell with CPU accounting, producer/consumer queue+mutex demo, reboot, and shutdown, preemptive fixed-priority/mutex/queue/ISR-sleep/sleep/time-slice/yield/overflow scenarios, C ABI demo tasks with kernel-aware Timer0 and urgent Timer1 hooks in `firmware/csrc/qemu_capi_demo.c`, urgent/kernel-aware Timer1/Timer0 priority scenario, no-heap async executor scenario with Timer0 interrupt wake-ups, event/timeout scenario with Timer0 event set/clear, software-timer/task-exit slot-reuse scenario, MPU stack-guard switching and `MemManage` fault scenario, critical-task watchdog timeout/report/system-reset scenario, simulated-encoder fixed-rate motor-control demo with urgent latched emergency stop, register probes, final checks and exit; cooperative compatibility scenario in `qemu-m3`. |
+| C ABI | `capi` (`nano_rx_capi`; `src/lib.rs`, `src/layout.rs`, `build.rs`), public header `include/nano_rx.h` | No (bare-metal ARM only) | Thirty `extern "C"` functions for task create/start/exit, sleep/yield, mutex/queue operations and bounded timeouts, events, software timers, and watchdog registration, with status codes, pointer/stack/entry validation (32-byte stack alignment and 88-word minimum including the 8-word MPU guard), kernel-aware and urgent interrupt-context rejection, compile-time layout asserts for mutex/queue/event/timer storage and watchdog snapshots, and a build-time Arm GCC C11 layout probe. ABI version 4 adds timeout, event, timer, task-exit, and watchdog functions and the `NANO_RX_ERR_*` statuses `-15..-19`. |
+| Firmware | `firmware/` (`qemu_m3`; binaries `nano-rx`, `robot_motor`, `qemu-preempt-priority`, `qemu-preempt-mutex`, `qemu-preempt-queue`, `qemu-preempt-isr-sleep`, `qemu-preempt-sleep`, `qemu-preempt-slice`, `qemu-preempt-yield`, `qemu-preempt-overflow`, `qemu-capi`, `qemu-irq-priority`, `qemu-async-exec`, `qemu-events-timeouts`, `qemu-timers-exit`, `qemu-mpu-guard`, `qemu-watchdog`, and compatibility image `qemu-m3`) | No | Boot preparation, compact product boot and silent self-test path, full self-test reporting for regression/demo images, interrupt-driven UART0 RX queue and counters, product shell with CPU accounting, producer/consumer queue+mutex demo, event/timer/watchdog commands, reboot, and shutdown, preemptive fixed-priority/mutex/queue/ISR-sleep/sleep/time-slice/yield/overflow scenarios, C ABI demo tasks with kernel-aware Timer0 and urgent Timer1 hooks in `firmware/csrc/qemu_capi_demo.c`, urgent/kernel-aware Timer1/Timer0 priority scenario, no-heap async executor scenario with Timer0 interrupt wake-ups, event/timeout scenario with Timer0 event set/clear, software-timer/task-exit slot-reuse scenario, MPU stack-guard switching and `MemManage` fault scenario, critical-task watchdog timeout/report/system-reset scenario, simulated-encoder fixed-rate motor-control demo with urgent latched emergency stop, register probes, final checks and exit; cooperative compatibility scenario in `qemu-m3`. |
 
 Separation rules:
 
@@ -226,7 +230,7 @@ preempt::start();
 | `preempt::task_count()`, `preempt::task_info(TaskId)` | Safe read-only task snapshots: ID, state, base/effective priority, and peak stack words/bytes scanned from the fill pattern; never mutates the scheduler or task stack. In urgent context they return neutral values (`0`/`None`) without borrowing the runtime. |
 | `preempt::signal_async_wake()` / `preempt::wait_async_wake()` | One-message coalescing async wake channel. `signal_async_wake` is a non-blocking `Queue<1>::try_send` safe from thread context and kernel-aware interrupt handlers (urgent context returns `QueueError::UrgentContext`); `wait_async_wake` blocks the calling preemptive task on a queue receive so idle runs `WFI` until a wake arrives. |
 | `preempt::in_interrupt()`, `preempt::in_urgent_interrupt()` | Read IPSR to report Handler mode and whether the active exception's priority is numerically lower (higher urgency) than `BASEPRI_THRESHOLD` (`0x80`). |
-| `kernel::shell::{LineEditor, parse_command}` | Hardware-independent, no-heap line editor (echo, backspace, CR/LF/CRLF, 64-byte limit) and parser for `help`, `uptime`, `tasks`, `errors`. |
+| `kernel::shell::{LineEditor, parse_command}` | Hardware-independent, no-heap line editor (echo, backspace, CR/LF/CRLF, 64-byte limit) and parser for `help`, `uptime`, `tasks`, `errors`, `demo`, `events`/`event`, `timers`/`timer`, and `watchdog`. |
 
 ### Interrupt priority levels and critical sections
 
@@ -265,34 +269,43 @@ delayed by console formatting while task output still cannot interleave.
 
 ## C ABI (`capi` and `include/nano_rx.h`)
 
-The `capi` crate exports a versioned (`NANO_RX_ABI_VERSION = 2`) C ABI with
+The `capi` crate exports a versioned (`NANO_RX_ABI_VERSION = 4`) C ABI with
 library name `nano_rx_capi`, compiled only for `target_arch = "arm"` and
 `target_os = "none"`. `include/nano_rx.h` is the public contract; it documents
 storage/lifetime rules, stack size/alignment, status codes, the urgent and
 kernel-aware priority levels, and which calls are allowed from interrupt
-handlers. Version 2 adds `NANO_RX_ERR_URGENT_CONTEXT` (`-14`) so urgent calls
-are distinguishable from kernel-aware `NANO_RX_ERR_INTERRUPT_CONTEXT` (`-9`).
+handlers. ABI version 4 adds task exit, bounded mutex/queue/event waits,
+latched event groups, one-shot/periodic software timers, and critical-task
+watchdog registration; it returns `NANO_RX_ERR_TIMEOUT` (`-15`),
+`NANO_RX_ERR_ALREADY_REGISTERED` (`-16`), `NANO_RX_ERR_NOT_FOUND` (`-17`),
+`NANO_RX_ERR_INVALID_TIMER` (`-18`), and `NANO_RX_ERR_HOLDS_MUTEX` (`-19`).
 
 | ABI symbol | Behavior |
 | --- | --- |
 | `uint32_t nano_rx_abi_version(void)` | Returns `NANO_RX_ABI_VERSION`; callable from Thread or Handler mode, including urgent interrupts. |
-| `nano_rx_status_t nano_rx_task_create(entry, stack, stack_words, arg, priority, out_id)` | Thread mode only. Rejects urgent context with `NANO_RX_ERR_URGENT_CONTEXT` and kernel-aware Handler mode with `NANO_RX_ERR_INTERRUPT_CONTEXT`. Validates non-NULL entry/stack/out_id, 8-byte stack alignment, 4-byte `out_id` alignment, at least 80 stack words, byte count `<= INT32_MAX`, no address wrap, and an odd (Thumb) entry address; maps `SpawnError::Full`/`InvalidStack`/`UrgentContext` to `NANO_RX_ERR_FULL`/`NANO_RX_ERR_INVALID_STACK`/`NANO_RX_ERR_URGENT_CONTEXT`. |
-| `nano_rx_status_t nano_rx_start(void)` | Thread mode only. Rejects urgent/kernel-aware interrupt context as above. Calls `preempt::try_start()`; returns `NANO_RX_ERR_NO_READY_TASK` when no task exists, `NANO_RX_ERR_INTERNAL` for an invalid idle stack, and does not return on success. |
-| `nano_rx_status_t nano_rx_sleep(uint32_t ticks)` | Thread mode only; returns `NANO_RX_ERR_URGENT_CONTEXT` from an urgent handler, `NANO_RX_ERR_INTERRUPT_CONTEXT` from a kernel-aware handler, and `NANO_RX_ERR_INVALID_TASK` before the scheduler has selected a running task (without pending PendSV). Otherwise records the sleep and pends `PendSV`, returning `NANO_RX_OK`. |
-| `nano_rx_status_t nano_rx_yield(void)` | Thread mode only; returns `NANO_RX_ERR_URGENT_CONTEXT` from an urgent handler, `NANO_RX_ERR_INTERRUPT_CONTEXT` from a kernel-aware handler, and `NANO_RX_ERR_INVALID_TASK` before the scheduler has selected a running task (without pending PendSV). Otherwise pends `PendSV` and returns `NANO_RX_OK`. |
-| `nano_rx_status_t nano_rx_mutex_init(mutex)` / `nano_rx_queue_init(queue)` | Thread mode only. Rejects urgent/kernel-aware interrupt context, validates NULL/alignment, and initializes caller-owned opaque storage with `ptr::write`. Returns `NANO_RX_ERR_URGENT_CONTEXT`, `NANO_RX_ERR_INTERRUPT_CONTEXT`, `NULL`, or `MISALIGNED` on rejection. |
-| `nano_rx_status_t nano_rx_mutex_lock(mutex)` / `nano_rx_mutex_unlock(mutex)` | Reject urgent/kernel-aware interrupt context, validate NULL/alignment, then call `Mutex::lock`/`unlock`. Map `NotOwner`, `RecursiveLock`, `NestedLock`, `InterruptContext`, `UrgentContext`, and `InvalidTask` to the matching `NANO_RX_ERR_*` status. |
-| `nano_rx_status_t nano_rx_queue_send(queue, value)` / `nano_rx_queue_receive(queue, out_value)` | Reject urgent/kernel-aware interrupt context, validate queue/out-pointer NULL and alignment, then call blocking `Queue::send`/`receive`. Map `Full`, `Empty`, `InterruptContext`, `UrgentContext`, and `InvalidTask`. |
+| `nano_rx_status_t nano_rx_task_create(entry, stack, stack_words, arg, priority, out_id)` | Thread mode only. Rejects urgent/kernel-aware interrupt context. Validates non-NULL entry/stack/out_id, 32-byte stack alignment, 4-byte `out_id` alignment, at least `NANO_RX_MIN_STACK_WORDS` (88) words, byte count `<= INT32_MAX`, no address wrap, and an odd (Thumb) entry address; maps `SpawnError` to `NANO_RX_ERR_FULL`/`INVALID_STACK`/`URGENT_CONTEXT`. |
+| `nano_rx_status_t nano_rx_start(void)` | Thread mode only. Calls `preempt::try_start()`; returns `NANO_RX_ERR_NO_READY_TASK` when no task exists, `NANO_RX_ERR_INTERNAL` for an invalid idle stack, and does not return on success. |
+| `nano_rx_status_t nano_rx_task_exit(void)` | Task context only. On success never returns and releases the scheduler slot for reuse; returns `NANO_RX_ERR_HOLDS_MUTEX` if the task still owns a mutex, `INVALID_TASK` with no running task, or the interrupt/urgent context error. |
+| `nano_rx_status_t nano_rx_sleep(uint32_t ticks)` / `nano_rx_yield(void)` | Thread mode only; reject interrupt context and return `NANO_RX_ERR_INVALID_TASK` before the scheduler has selected a running task (without pending PendSV). Otherwise record the action and pend `PendSV`, returning `NANO_RX_OK`. |
+| `nano_rx_status_t nano_rx_mutex_init(mutex)` / `nano_rx_queue_init(queue)` / `nano_rx_event_init(event)` / `nano_rx_timer_init(timer)` | Thread mode only. Reject interrupt context, validate NULL/alignment, and initialize caller-owned opaque storage with `ptr::write`. |
+| `nano_rx_status_t nano_rx_mutex_lock(mutex)` / `nano_rx_mutex_lock_timeout(mutex, ticks)` / `nano_rx_mutex_unlock(mutex)` | Reject interrupt context, validate NULL/alignment, then call `Mutex::lock`/`lock_timeout`/`unlock`. The timeout variant returns `NANO_RX_ERR_TIMEOUT` after removing the waiter and unwinding priority inheritance. |
+| `nano_rx_status_t nano_rx_queue_send(queue, value)` / `nano_rx_queue_send_timeout(queue, value, ticks)` / `nano_rx_queue_receive(queue, out_value)` / `nano_rx_queue_receive_timeout(queue, out_value, ticks)` | Reject interrupt context, validate queue/out-pointer NULL and alignment, then call blocking `Queue` operations; bounded variants return `NANO_RX_ERR_TIMEOUT`. |
 | `nano_rx_status_t nano_rx_queue_send_from_isr(queue, value)` | Returns `NANO_RX_ERR_URGENT_CONTEXT` from an urgent handler without touching state. Otherwise validates NULL/alignment and calls non-blocking `Queue::send_from_isr`; safe from Thread or kernel-aware Handler mode; returns `NANO_RX_ERR_FULL` when full. |
+| `nano_rx_status_t nano_rx_event_set(event, mask)` / `nano_rx_event_clear(event, mask)` | Non-blocking; safe from Thread or kernel-aware Handler mode. Reject urgent context, validate pointer/alignment, and return `NANO_RX_ERR_INVALID_ARGUMENT` for a zero mask. `set` wakes every satisfied waiter. |
+| `nano_rx_status_t nano_rx_event_wait(event, mask, mode, out_bits)` / `nano_rx_event_wait_timeout(event, mask, mode, ticks, out_bits)` | Task context only. `mode` is `NANO_RX_EVENT_ANY` or `NANO_RX_EVENT_ALL`; `out_bits` must be non-NULL and 4-byte aligned. The bounded variant returns `NANO_RX_ERR_TIMEOUT` after waiter cleanup. |
+| `nano_rx_status_t nano_rx_timer_start_one_shot(timer, ticks, callback)` / `nano_rx_timer_start_periodic(timer, ticks, callback)` / `nano_rx_timer_stop(timer)` / `nano_rx_timer_is_active(timer, out_active)` | Thread mode only. Validate pointer/alignment and non-NULL callback; `ticks == 0` returns `NANO_RX_ERR_INVALID_ARGUMENT`, an unbound/invalid handle returns `NANO_RX_ERR_INVALID_TIMER`, and a full timer table returns `NANO_RX_ERR_FULL`. Callbacks run inside the kernel runtime lock and must not call ABI functions. |
+| `nano_rx_status_t nano_rx_watchdog_register(timeout_ticks)` / `nano_rx_watchdog_kick(void)` / `nano_rx_watchdog_unregister(void)` / `nano_rx_watchdog_info(task_id, out_info)` | Register/unregister/info are thread-only; `kick` is also safe from kernel-aware Handler mode and rejects urgent context. Register validates non-zero timeout in the wraparound-safe range and returns `ALREADY_REGISTERED`/`FULL`; missing entries return `NOT_FOUND`. `out_info` must be non-NULL and 4-byte aligned. |
 
 Storage and layout:
 
-- `nano_rx_mutex_t` is `uint32_t[2]` (8 bytes, align 4) and `nano_rx_queue_t` is
-  `uint32_t[13]` (52 bytes, align 4, capacity 8). `capi/src/lib.rs` asserts with
-  `const` checks that `NanoRxMutex`/`NanoRxQueue` have exactly the size and
-  alignment of `cortex_m_arch::preempt::Mutex` and `Queue<8>`, and that the
-  scalar/pointer types match `layout.rs`. The C header carries its own C11
-  `_Static_assert` block.
+- `nano_rx_mutex_t` is `uint32_t[2]` (8 bytes, align 4), `nano_rx_queue_t` is
+  `uint32_t[13]` (52 bytes, align 4, capacity 8), `nano_rx_event_t` is
+  `uint32_t[2]` (8 bytes, align 4), and `nano_rx_timer_t` is `uint32_t[1]`
+  (4 bytes, align 4). `nano_rx_watchdog_info_t` is 16 bytes (align 4).
+  `capi/src/lib.rs` asserts with `const` checks that the opaque C storage has
+  exactly the size and alignment of `cortex_m_arch::preempt::Mutex`,
+  `Queue<8>`, `Event`, and `Timer`, and that scalar/pointer types match
+  `layout.rs`. The C header carries its own C11 `_Static_assert` block.
 - `capi/build.rs` includes `src/layout.rs` as a module and generates a C11
   source that `_Static_assert`s every header constant, status value, and type
   size/alignment against those Rust constants; it compiles that probe with
@@ -310,8 +323,8 @@ Storage and layout:
   it as `libnano_rx_capi_demo.a`. The archive is linked without
   `--whole-archive`, so only `qemu-capi` (which references
   `qemu_capi_demo_run`/`qemu_capi_timer0_isr`/`qemu_capi_timer1_isr`) pulls in
-  the C object; the other seventeen images contain no `qemu_capi_*` or `nano_rx_*`
-  C ABI symbols.
+  the C object; the other seventeen images contain no `qemu_capi_*` or C ABI
+  `nano_rx_*` symbols (only the architecture's assembly `nano_rx_*` symbols).
 
 ### `qemu-capi` scenario
 
@@ -326,46 +339,41 @@ and calls `qemu_capi_timer1_isr()` while the scenario is active.
 The C demo (`firmware/csrc/qemu_capi_demo.c`) does all scenario work through
 the public ABI:
 
-- Initializes two mutexes and an 8-entry queue, then runs pointer/argument
-  validation checks: NULL entry/stack/out_id, misaligned stack/out_id, stack
-  too small, `0xFFFFFFFF` words, `0x30000000` words (byte count exceeds
-  `INT32_MAX`), an even (non-Thumb) entry address, and NULL/misaligned
-  mutex/queue/value pointers.
+- Initializes two mutexes, a third timeout-probe mutex, an 8-entry queue, an
+  event group, and a timer handle, then runs pointer/argument validation
+  checks: NULL/misaligned stack/out_id/object/value/watchdog-info pointers,
+  stack too small, `0xFFFFFFFF` words, `0x30000000` words (byte count exceeds
+  `INT32_MAX`), an even (non-Thumb) entry address, and NULL timer callbacks.
 - Calls `nano_rx_start()` with no tasks and requires
-  `NANO_RX_ERR_NO_READY_TASK`; then creates LOW (priority 1, arg `0x10`) and
-  HIGH (priority 3, arg `0x20`) on separate static 1024-word C stacks aligned
-  to 8 bytes and starts them.
-- HIGH (priority 3) sleeps 2 ticks, then blocks on a mutex held by LOW. LOW
-  (priority 1) locks the mutex, verifies recursive locking returns
-  `NANO_RX_ERR_RECURSIVE_LOCK`, nests a second mutex lock and unlocks it, holds
-  both mutexes across a 4-tick sleep (HIGH blocks and priority inheritance
-  boosts LOW), unlocks the inner then outer mutex and hands the outer mutex to
-  HIGH.
-  HIGH locks/unlocks, records `mutex_ok`, yields, records `yield_ok`, and
-  starts receiving from the queue.
-- LOW sends `10`; HIGH receives it and sleeps 3 ticks. LOW fills the remaining
-  capacity with `20..90` (queue full), arms Timer0 phase 1, and pends it. The
-  Timer0 hook checks that `queue_send`, `queue_receive`, `mutex_lock`,
-  `mutex_unlock`, `sleep`, `yield`, `start`, `task_create`, `mutex_init`, and
-  `queue_init` all return `NANO_RX_ERR_INTERRUPT_CONTEXT` from kernel-aware
-  Handler mode, and that `nano_rx_queue_send_from_isr` returns
-  `NANO_RX_ERR_FULL` on the full queue. LOW then pends urgent Timer1, whose C
-  hook checks that every ABI kernel call (including `queue_send_from_isr`)
-  returns `NANO_RX_ERR_URGENT_CONTEXT` while `nano_rx_abi_version()` still
-  returns the ABI version. LOW then blocks in `nano_rx_queue_send(100)`.
-- HIGH wakes, drains `20..90`, blocks on the empty queue; LOW's blocked send
-  completes with `100`, HIGH receives it and blocks again. LOW arms Timer0
-  phase 2; the interrupt's `send_from_isr(0x5A)` enqueues the final message and
-  wakes HIGH, which receives it and finishes.
-- `finish_and_exit()` requires `mutex_ok`, `yield_ok`, the 11 received values
-  `10, 20, ..., 100, 0x5A`, the three Timer0 check flags, `isr_phase == 0`,
-  the urgent Timer1 check flag, and `urgent_phase == 0`, then calls
-  `qemu_capi_finish(1)`. The Rust side additionally requires the 12 boot
-  self-tests and zero kernel errors, prints `QEMU-CAPI RESULT: PASS`, and exits
-  0; any failed C check calls `qemu_capi_fail(stage)`, prints
-  `QEMU-CAPI RESULT: FAIL (stage 0x...)`, and exits 1. A 300-tick SysTick
-  watchdog fails a hang.
-
+  `NANO_RX_ERR_NO_READY_TASK`; then creates LOW (priority 1), HIGH
+  (priority 3), MIN (priority 0, minimum 88-word stack), EPHEMERAL
+  (priority 2, exits through `nano_rx_task_exit`), and HOLDER (priority 1,
+  holds the timeout-probe mutex for 500 ticks) on static 32-byte-aligned
+  stacks and starts them.
+- HIGH sleeps, blocks on a mutex held by LOW, yields, and drains the queue.
+  LOW locks the mutex, verifies recursive locking is rejected, nests a second
+  mutex lock and unlocks it, holds both mutexes across a sleep so HIGH blocks
+  and priority inheritance boosts LOW, then unlocks and hands ownership to
+  HIGH. LOW fills the queue and arms Timer0 phase 1; the Timer0 hook checks
+  interrupt-context rejection for every task-only ABI function (including the
+  new timeout, event-wait, timer, task-exit, and watchdog calls), checks
+  invalid event masks, and exercises non-blocking event set/clear. LOW also
+  pends urgent Timer1, whose hook checks that every ABI function except
+  `nano_rx_abi_version()` returns `NANO_RX_ERR_URGENT_CONTEXT`.
+- After draining the queue, HIGH runs the ABI v4 checks: event timeout, Any/All
+  wait, invalid mode, zero-mask rejection and clear; bounded queue receive/send
+  timeouts and zero-timeout success; bounded mutex timeout against HOLDER plus
+  a successful timeout lock on a free mutex; one-shot and periodic software
+  timers with callback counts, stop, and `is_active`; Timer0 phase 3 setting an
+  event bit to wake HIGH's bounded event wait; watchdog register/kick/info/
+  unregister/not-found/duplicate/invalid-timeout checks; `task_exit` rejection
+  while holding a mutex; and verification that EPHEMERAL ran and exited.
+- `finish_and_exit()` checks all earlier mutex, yield, queue, interrupt, urgent,
+  timer, event, and ephemeral flags before calling `qemu_capi_finish(1)`. The
+  Rust side additionally requires the 12 boot self-tests and zero kernel
+  errors, prints `QEMU-CAPI RESULT: PASS`, and exits 0; any failed C check calls
+  `qemu_capi_fail(stage)`, prints `QEMU-CAPI RESULT: FAIL (stage 0x...)`, and
+  exits 1. A 300-tick SysTick watchdog fails a hang.
 ## Preemptive context switch (Milestone 4, Stage 2)
 
 `kernel::preempt::PreemptScheduler<N>` reuses `Schedule<N>` for task
@@ -962,6 +970,21 @@ Commands:
   dropped/overrun/queued counters.
 - `demo start|stop|status` — control and inspect the producer/consumer demo;
   a bare `demo` prints `usage: demo start|stop|status`.
+- `events` / `event status` — print the shell event group's latched bits and
+  waiter count.
+- `event set <mask>` / `event clear <mask>` — set or clear event bits
+  (decimal or `0x` hex); a bare `event` prints the usage line.
+- `event wait <mask> <ticks>` — wait up to `ticks` for any of `mask` and print
+  the satisfied bits or `Event wait: timeout after <n> ticks`.
+- `timers` — print the shell timer callback count and every bound software
+  timer slot (ID, active/inactive, mode, period, deadline).
+- `timer start <ticks> [periodic]` / `timer stop` — start or stop the shell
+  software timer; callbacks only increment a static atomic. A bare `timer`
+  prints the usage line.
+- `watchdog` — list critical-task watchdog entries (count, task ID, timeout,
+  last check-in, deadline).
+- `watchdog register <ticks>` / `watchdog kick` / `watchdog unregister` —
+  register the shell task with the watchdog, check in, or remove its entry.
 - `reboot` — print `Rebooting...` and call
   `cortex_m_arch::boot::system_reset()` (`SCB::sys_reset()`), returning to a
   fresh boot banner and prompt.
@@ -973,9 +996,12 @@ drives it through serial stdin/stdout pipes: it checks the short boot output,
 then immediately sends `tasks` followed by `uptime` and fails if any CPU
 percentage exceeds 100% or the sum of task plus idle ticks exceeds uptime. It
 then sends `help` via a backspace-edited line (`helx\bp`), `version`, `errors`,
-`demo`, an unknown command, and an 80-character overlong line, checking each
-reply. It then runs `demo start`, polls `demo status` until produced and
-consumed are nonzero, stops the demo and checks the stopped counters, sends
+`demo`, `events`, `event set/clear/wait` (including a bounded timeout),
+`timers`, `timer start` one-shot/periodic, `timer stop`, `watchdog
+register/kick/unregister/status`, an unknown command, and an 80-character
+overlong line, checking each reply. It then runs `demo start`, polls `demo
+status` until produced and consumed are nonzero, stops the demo and checks the
+stopped counters, sends
 `reboot` and waits for a fresh banner, immediately repeats the `tasks` plus
 `uptime` CPU-accounting check, checks that the prompt answers `version`, and
 finally sends `shutdown` and requires QEMU to exit with status 0. Windows QEMU
@@ -995,32 +1021,36 @@ initializes SysTick, checks the ABI version from Rust, stops/clears Timer0 and
 Timer1, and unmasks both NVIC lines after the platform self-test masked Timer0
 and no earlier code enabled Timer1. It then calls the C entry point
 `qemu_capi_demo_run()` on the main stack. The C demo runs all scenario logic
-through `include/nano_rx.h` (ABI version 3) as described in the
+through `include/nano_rx.h` (ABI version 4) as described in the
 [C ABI section](#c-abi-capi-and-includenano_rxh): pointer and argument
 validation, an empty `nano_rx_start` check, pre-start yield/sleep rejection
 (`NANO_RX_ERR_INVALID_TASK` without pending PendSV, both before any task exists
 and after tasks are created), two C tasks on static 32-byte-aligned 1024-word
-stacks plus a third C task on the 88-word minimum stack (8 MPU guard words +
-80 usable words), mutex priority-inheritance and error checks, a blocking
-8-entry queue, and two Timer0 phases that check kernel-aware interrupt-context
-rejection, full-queue `send_from_isr`, and wakeup of a blocked receiver. LOW
-also pends urgent Timer1; the C Timer1 hook checks that every ABI kernel call
-except `nano_rx_abi_version()` returns `NANO_RX_ERR_URGENT_CONTEXT`. The
-minimum-stack task stores a volatile flag and spins; its disassembly in
-`qemu-capi.elf` is a load, store, and branch loop with no stack frame, so
-periodic SysTick/PendSV switches exercise the full context save/restore on the
-80 usable words without touching the canary, while its 32-byte guard is active.
-The Rust `TIMER0` and `TIMER1`
-handlers clear their timers and call the C hooks `qemu_capi_timer0_isr()` and
+stacks, a minimum-stack task on 88 words (8 MPU guard words + 80 usable words),
+a short-lived task that exits through `nano_rx_task_exit`, and a mutex holder on
+256-word stacks, mutex priority-inheritance and bounded-timeout checks, a
+blocking 8-entry queue with bounded variants, latched event waits with Any/All
+and timeout, one-shot/periodic software timers, watchdog
+register/kick/info/unregister, and three Timer0 phases that check
+kernel-aware interrupt-context rejection, full-queue `send_from_isr`, event
+set/clear, and wakeup of a blocked receiver. LOW also pends urgent Timer1; the
+C Timer1 hook checks that every ABI kernel call except `nano_rx_abi_version()`
+returns `NANO_RX_ERR_URGENT_CONTEXT`. The minimum-stack task stores a volatile
+flag and spins; its disassembly in `qemu-capi.elf` is a load, store, and branch
+loop with no stack frame, so periodic SysTick/PendSV switches exercise the
+full context save/restore on the 80 usable words without touching the canary,
+while its 32-byte guard is active. The Rust `TIMER0` and `TIMER1` handlers
+clear their timers and call the C hooks `qemu_capi_timer0_isr()` and
 `qemu_capi_timer1_isr()`; the hooks use only the allowed ABI for their context
 and write volatile flags. The C `qemu_capi_finish` and `qemu_capi_fail` calls
 return to Rust, which prints the check summary and `QEMU-CAPI RESULT: PASS`/
 `FAIL (stage 0x...)` and exits 0/1. The finish check also requires the
-minimum-stack task's flag, the urgent-context check flag, and `urgent_phase ==
-0`. A 300-tick SysTick watchdog fails a hang. `capi/build.rs` and
+minimum-stack task's flag, the urgent-context check flag, the Timer0 event-set
+and timer-callback flags, the ephemeral-task flag, and `urgent_phase == 0`. A
+300-tick SysTick watchdog fails a hang. `capi/build.rs` and
 `firmware/build.rs` check the C layout at build time (including the 88-word
-minimum, 32-byte alignment, and ABI version 3) and compile the C demo with the
-Arm GNU Toolchain for the same
+minimum, 32-byte alignment, event/timer storage, watchdog snapshot, and ABI
+version 4) and compile the C demo with the Arm GNU Toolchain for the same
 Cortex-M4 hard-float ABI as Rust; only `qemu-capi` pulls in the C object.
 
 **QEMU execution status: NOT RUN for the v0.2.0 stage in this environment
@@ -1677,12 +1707,15 @@ safety comment.
 - No interrupt-latency or real-time guarantee is claimed. Priority ordering and
   masking behavior are structural properties of the `BASEPRI`/NVIC
   configuration, not measured worst-case latency bounds.
-- Completed task slots are not reclaimed; capacity is fixed at compile time
-  (`PreemptScheduler` supports up to 8 tasks in the architecture runtime). The
-  C ABI uses the same static model: C mutex/queue objects and task stacks must
+- Preemptive task slots are released by task exit (`preempt::try_exit` /
+  `nano_rx_task_exit`) and can be reused by a later spawn with clean state; the
+  exiting task's static stack remains permanently owned. Cooperative executor
+  slots and completed async executor slots are not reclaimed. Capacity is fixed
+  at compile time (`PreemptScheduler` supports up to 8 tasks). The C ABI uses
+  the same static model: C mutex/queue/event/timer objects and task stacks must
   remain valid for the program lifetime, and `qemu-capi` reserves two 4 KiB C
-  task stacks, an 88-word minimum-stack task, and an 88-word validation stack
-  in `.bss`.
+  task stacks, two 256-word stacks (ephemeral and holder tasks), an 88-word
+  minimum-stack task, and an 88-word validation stack in `.bss`.
 - The async executor has fixed compile-time capacity (`N <= 32`), borrows
   pinned futures for the lifetime of the executor, never reclaims completed
   slots, and only runs inside one preemptive task; it is not a replacement for
@@ -1691,10 +1724,11 @@ safety comment.
   urgent interrupts cannot wake it through the kernel wake channel.
 - Notifications are binary/coalescing and are not yet wired to preemptive task
   blocking; preemptive sleep is tick-deadline based only.
-- No dynamic memory or dynamic task creation. The C ABI exposes only the
-  existing static task/mutex/queue operations and a single queue capacity (8).
+- No dynamic memory or dynamic task creation. The C ABI exposes the static
+  task/mutex/queue/event/timer/watchdog operations and a single queue capacity
+  (8).
 - UART0 RX is interrupt-driven only in `nano-rx` (a fixed 64-entry queue,
-  64-byte line buffer, and the ten command forms listed above); there is no
+  64-byte line buffer, and the command forms listed above); there is no
   general logging framework, filesystem, networking, or a hardware motor-control driver (the `robot_motor` image is a simulation demo).
 - CPU usage is tick-based (1 ms virtual SysTick resolution) and attributed at
   context switches; it is not a cycle-accurate profile and QEMU virtual time is
