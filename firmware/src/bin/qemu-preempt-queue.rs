@@ -170,7 +170,7 @@ extern "C" fn task_high(_arg: u32) -> ! {
                 received += 1;
                 if received == 1 {
                     // Let LOW fill the queue and block on a full send.
-                    preempt::sleep(HIGH_SLEEP_TICKS);
+                    let _ = preempt::sleep(HIGH_SLEEP_TICKS);
                 }
             }
             Err(_) => finish(),
@@ -201,7 +201,7 @@ extern "C" fn task_low(_arg: u32) -> ! {
     ISR_ARMED.store(true, Ordering::SeqCst);
     NVIC::pend(Interrupt::Timer0);
     loop {
-        preempt::sleep(LONG_SLEEP_TICKS);
+        let _ = preempt::sleep(LONG_SLEEP_TICKS);
     }
 }
 

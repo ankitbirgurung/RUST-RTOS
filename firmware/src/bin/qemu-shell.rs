@@ -231,7 +231,7 @@ extern "C" fn task_shell(_arg: u32) -> ! {
 
 extern "C" fn task_heartbeat(_arg: u32) -> ! {
     loop {
-        preempt::sleep(HEARTBEAT_SLEEP_TICKS);
+        let _ = preempt::sleep(HEARTBEAT_SLEEP_TICKS);
         HEARTBEAT_COUNT.fetch_add(1, Ordering::Relaxed);
     }
 }
@@ -239,7 +239,7 @@ extern "C" fn task_heartbeat(_arg: u32) -> ! {
 extern "C" fn task_worker(_arg: u32) -> ! {
     loop {
         WORKER_COUNT.fetch_add(1, Ordering::Relaxed);
-        preempt::sleep(WORKER_SLEEP_TICKS);
+        let _ = preempt::sleep(WORKER_SLEEP_TICKS);
     }
 }
 

@@ -140,7 +140,7 @@ fn timed_sleep(requested: u32, slot: usize, errors: &mut u32) {
     // delta. PendSV runs as soon as the outer critical section ends.
     let start = cortex_m::interrupt::free(|_| {
         let start = preempt::now();
-        preempt::sleep(requested);
+        let _ = preempt::sleep(requested);
         start
     });
     let wake = preempt::now();
@@ -165,7 +165,7 @@ fn run_task(arg: u32, durations: [u32; 2], slots: [usize; 2]) -> ! {
     // The first task to finish sleeps instead of spinning so the idle task
     // keeps running while the other task waits for its last deadline.
     loop {
-        preempt::sleep(1_000);
+        let _ = preempt::sleep(1_000);
     }
 }
 

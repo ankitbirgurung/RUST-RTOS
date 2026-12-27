@@ -185,7 +185,7 @@ fn finish() -> ! {
 extern "C" fn task_high(_arg: u32) -> ! {
     SCENARIO_ACTIVE.store(true, Ordering::SeqCst);
     record(EVENT_HIGH_START);
-    preempt::sleep(HIGH_SLEEP_TICKS);
+    let _ = preempt::sleep(HIGH_SLEEP_TICKS);
     if MUTEX.lock().is_err() {
         finish();
     }
@@ -194,13 +194,13 @@ extern "C" fn task_high(_arg: u32) -> ! {
     record(EVENT_HIGH_UNLOCKED);
     HIGH_DONE.store(true, Ordering::SeqCst);
     loop {
-        preempt::sleep(LONG_SLEEP_TICKS);
+        let _ = preempt::sleep(LONG_SLEEP_TICKS);
     }
 }
 
 extern "C" fn task_mid(_arg: u32) -> ! {
     record(EVENT_MID_START);
-    preempt::sleep(MID_SLEEP_TICKS);
+    let _ = preempt::sleep(MID_SLEEP_TICKS);
     record(EVENT_MID_RESUMED);
     // Stay ready and runnable as a medium-priority task until HIGH has
     // completed its lock/unlock. With priority inheritance LOW runs instead;
@@ -221,7 +221,7 @@ extern "C" fn task_mid(_arg: u32) -> ! {
     record(EVENT_MID_UNLOCKED);
     MID_DONE.store(true, Ordering::SeqCst);
     loop {
-        preempt::sleep(LONG_SLEEP_TICKS);
+        let _ = preempt::sleep(LONG_SLEEP_TICKS);
     }
 }
 
@@ -244,7 +244,7 @@ extern "C" fn task_low(_arg: u32) -> ! {
         finish();
     }
     loop {
-        preempt::sleep(LONG_SLEEP_TICKS);
+        let _ = preempt::sleep(LONG_SLEEP_TICKS);
     }
 }
 

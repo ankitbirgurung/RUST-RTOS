@@ -118,7 +118,7 @@ extern "C" fn task_a(_arg: u32) -> ! {
         core::ptr::write_volatile(canary_addr, DAMAGED_CANARY);
     }
     loop {
-        preempt::yield_now();
+        let _ = preempt::yield_now();
     }
 }
 

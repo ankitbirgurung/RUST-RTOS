@@ -118,7 +118,7 @@ extern "C" fn task_a(arg: u32) -> ! {
         finish();
     }
     loop {
-        preempt::yield_now();
+        let _ = preempt::yield_now();
     }
 }
 

@@ -47,7 +47,9 @@
  *     nano_rx_queue_init() return NANO_RX_ERR_INTERRUPT_CONTEXT from an
  *     interrupt handler.
  *   - nano_rx_sleep() and nano_rx_yield() return
- *     NANO_RX_ERR_INTERRUPT_CONTEXT from an interrupt handler.
+ *     NANO_RX_ERR_INTERRUPT_CONTEXT from an interrupt handler, and
+ *     NANO_RX_ERR_INVALID_TASK in Thread mode before nano_rx_start() has
+ *     selected the first task (no PendSV is pended in that state).
  *   - nano_rx_mutex_lock()/unlock() and nano_rx_queue_send()/receive()
  *     return NANO_RX_ERR_INTERRUPT_CONTEXT from an interrupt handler.
  *
@@ -220,14 +222,16 @@ nano_rx_status_t nano_rx_start(void);
  * Puts the calling task to sleep for `ticks` kernel ticks (1 tick = 1 ms on
  * the MPS2 target). `ticks` is clamped by the kernel; zero behaves as yield.
  * Task context only: returns NANO_RX_ERR_INTERRUPT_CONTEXT from Handler mode,
- * otherwise NANO_RX_OK.
+ * returns NANO_RX_ERR_INVALID_TASK before nano_rx_start() has selected a
+ * running task (without pending PendSV), otherwise NANO_RX_OK.
  */
 nano_rx_status_t nano_rx_sleep(uint32_t ticks);
 
 /*
  * Requests a reschedule so equal-priority ready tasks can rotate. Task
  * context only: returns NANO_RX_ERR_INTERRUPT_CONTEXT from Handler mode,
- * otherwise NANO_RX_OK.
+ * returns NANO_RX_ERR_INVALID_TASK before nano_rx_start() has selected a
+ * running task (without pending PendSV), otherwise NANO_RX_OK.
  */
 nano_rx_status_t nano_rx_yield(void);
 

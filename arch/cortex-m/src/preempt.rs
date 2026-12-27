@@ -63,6 +63,14 @@ pub enum StartError {
     InvalidIdleStack,
 }
 
+/// Error returned when an operation requires a running task.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TaskContextError {
+    /// No task is running: the scheduler has not been started yet, or the
+    /// built-in idle context is running.
+    NoRunningTask,
+}
+
 #[repr(align(8))]
 struct IdleStack([u32; IDLE_STACK_WORDS]);
 
@@ -240,38 +248,55 @@ pub fn start() -> ! {
 /// On failure it returns [`StartError`] without entering any task. The built-in
 /// idle stack is initialized before the ready check, so a later successful call
 /// can reuse it.
+///
+/// The whole transition runs with interrupts masked. `STARTED` becomes true
+/// and the first task context is entered before interrupts are unmasked, while
+/// the start assembly raises `BASEPRI` to keep `PendSV` masked until `SVCall`
+/// returns into the task. No tick or pre-start scheduling call can therefore
+/// pend `PendSV` while no task stack pointer exists.
 pub fn try_start() -> Result<(), StartError> {
-    let initial_sp = cortex_m::interrupt::free(|_| {
-        with_runtime(|runtime| {
-            if runtime.idle_sp == 0 {
-                let Some(idle_bounds) = StackBounds::from_slice(&runtime.idle_stack.0) else {
-                    return Err(StartError::InvalidIdleStack);
-                };
-                runtime.idle_stack.0[0] = STACK_CANARY;
-                let idle_entry_addr = idle_entry as *const () as usize as u32;
-                let Some(sp) = write_initial_frame(&mut runtime.idle_stack.0, idle_entry_addr, 0)
-                else {
-                    return Err(StartError::InvalidIdleStack);
-                };
-                runtime.idle_sp = sp as u32;
-                runtime.idle_bounds = Some(idle_bounds);
-            }
-            let Some(sp) = runtime.scheduler.start().map(|(_, sp)| sp) else {
-                return Err(StartError::NoReadyTask);
+    let primask = cortex_m::register::primask::read_raw();
+    cortex_m::interrupt::disable();
+    let result = with_runtime(|runtime| {
+        if runtime.idle_sp == 0 {
+            let Some(idle_bounds) = StackBounds::from_slice(&runtime.idle_stack.0) else {
+                return Err(StartError::InvalidIdleStack);
             };
-            STARTED.store(true, Ordering::SeqCst);
-            Ok(sp)
-        })
-    })?;
+            runtime.idle_stack.0[0] = STACK_CANARY;
+            let idle_entry_addr = idle_entry as *const () as usize as u32;
+            let Some(sp) = write_initial_frame(&mut runtime.idle_stack.0, idle_entry_addr, 0)
+            else {
+                return Err(StartError::InvalidIdleStack);
+            };
+            runtime.idle_sp = sp as u32;
+            runtime.idle_bounds = Some(idle_bounds);
+        }
+        let Some(sp) = runtime.scheduler.start().map(|(_, sp)| sp) else {
+            return Err(StartError::NoReadyTask);
+        };
+        STARTED.store(true, Ordering::SeqCst);
+        Ok(sp)
+    });
 
-    // SAFETY: `initial_sp` was built by `kernel::context::write_initial_frame`
-    // for this architecture, points to a persistent static task stack, and
-    // `try_start` has verified that a ready task exists. The assembly masks
-    // interrupts, sets PSP and BASEPRI so PendSV cannot run before the task
-    // starts, enables interrupts, and exception-returns into the task through
-    // SVCall using its saved EXC_RETURN.
-    unsafe {
-        cortex_m_arch_start_first_task(initial_sp);
+    match result {
+        Ok(sp) => {
+            // SAFETY: `sp` was built by `kernel::context::write_initial_frame`
+            // for this architecture, points to a persistent static task stack,
+            // and `scheduler.start()` has verified that a ready task exists.
+            // PRIMASK is still set from `disable()` above, and the runtime
+            // borrow has ended. The assembly sets PSP and BASEPRI so PendSV
+            // cannot run before the task starts, enables interrupts, and
+            // exception-returns into the task through SVCall using its saved
+            // EXC_RETURN.
+            unsafe { cortex_m_arch_start_first_task(sp) }
+        }
+        Err(error) => {
+            // SAFETY: `primask` was read before this function disabled
+            // interrupts, no critical section is active here, and this
+            // restores the exact interrupt state that existed on entry.
+            unsafe { cortex_m::register::primask::write_raw(primask) };
+            Err(error)
+        }
     }
 }
 
@@ -281,25 +306,45 @@ extern "C" {
 }
 
 /// Stores `action` and pends PendSV from thread context.
-fn pend_switch(action: TaskAction) {
+///
+/// Returns [`TaskContextError::NoRunningTask`] without recording the action or
+/// pending PendSV when the scheduler has not selected a running task (before
+/// [`start`]/[`try_start`], or while the built-in idle context runs).
+fn pend_switch(action: TaskAction) -> Result<(), TaskContextError> {
     cortex_m::interrupt::free(|_| {
-        with_runtime(|runtime| pend_action_locked(runtime, PendingAction::Task(action)));
-    });
+        with_runtime(|runtime| {
+            if !STARTED.load(Ordering::SeqCst) || runtime.scheduler.current().is_none() {
+                return Err(TaskContextError::NoRunningTask);
+            }
+            pend_action_locked(runtime, PendingAction::Task(action));
+            Ok(())
+        })
+    })
 }
 
 /// Pends PendSV to yield the calling task.
-pub fn yield_now() {
-    pend_switch(TaskAction::Yield);
+///
+/// Must be called from a running task. Before [`start`]/[`try_start`] has
+/// selected a task (or while the built-in idle context runs) this returns
+/// [`TaskContextError::NoRunningTask`] without modifying the pending action or
+/// pending PendSV, so calling it from boot code is safe and cannot cause a
+/// `PendSV` save without a task stack.
+pub fn yield_now() -> Result<(), TaskContextError> {
+    pend_switch(TaskAction::Yield)
 }
 
 /// Puts the calling task to sleep for `ticks` kernel ticks.
 ///
-/// Must be called from task context. `ticks` is clamped by the kernel to
+/// Must be called from a running task. Before [`start`]/[`try_start`] has
+/// selected a task (or while the built-in idle context runs) this returns
+/// [`TaskContextError::NoRunningTask`] without modifying the pending action or
+/// pending PendSV, so calling it from boot code is safe and cannot cause a
+/// `PendSV` save without a task stack. `ticks` is clamped by the kernel to
 /// `MAX_SLEEP_TICKS`; zero ticks behaves as [`yield_now`]. The deadline is
 /// armed when PendSV applies the action using the latest tick recorded by
 /// [`on_tick`].
-pub fn sleep(ticks: u32) {
-    pend_switch(TaskAction::Sleep { ticks });
+pub fn sleep(ticks: u32) -> Result<(), TaskContextError> {
+    pend_switch(TaskAction::Sleep { ticks })
 }
 
 /// Returns how many times the runtime has switched from a task to idle.
@@ -606,7 +651,7 @@ impl<const CAP: usize> Default for Queue<CAP> {
 /// C-callable yield entry used by assembly register-preservation probes.
 #[no_mangle]
 pub extern "C" fn nano_rx_yield_now() {
-    yield_now();
+    let _ = yield_now();
 }
 
 fn park() -> ! {

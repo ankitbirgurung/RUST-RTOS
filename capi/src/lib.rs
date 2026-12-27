@@ -26,7 +26,7 @@ use core::ffi::c_void;
 use core::mem::{align_of, size_of};
 
 use cortex_m_arch::preempt::{
-    self, Mutex, MutexError, Priority, Queue, QueueError, SpawnError, StartError,
+    self, Mutex, MutexError, Priority, Queue, QueueError, SpawnError, StartError, TaskContextError,
 };
 
 /// Opaque C mutex storage; layout matches [`Mutex`] (checked below).
@@ -216,8 +216,10 @@ pub extern "C" fn nano_rx_sleep(ticks: u32) -> NanoRxStatus {
     if preempt::in_interrupt() {
         return ERR_INTERRUPT_CONTEXT;
     }
-    preempt::sleep(ticks);
-    OK
+    match preempt::sleep(ticks) {
+        Ok(()) => OK,
+        Err(TaskContextError::NoRunningTask) => ERR_INVALID_TASK,
+    }
 }
 
 /// Requests a reschedule from the calling task.
@@ -226,8 +228,10 @@ pub extern "C" fn nano_rx_yield() -> NanoRxStatus {
     if preempt::in_interrupt() {
         return ERR_INTERRUPT_CONTEXT;
     }
-    preempt::yield_now();
-    OK
+    match preempt::yield_now() {
+        Ok(()) => OK,
+        Err(TaskContextError::NoRunningTask) => ERR_INVALID_TASK,
+    }
 }
 
 /// Initializes a C mutex object to the unlocked state.

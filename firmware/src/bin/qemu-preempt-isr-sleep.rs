@@ -154,7 +154,7 @@ extern "C" fn task_low(_arg: u32) -> ! {
         let start = preempt::now();
         ISR_ARMED.store(true, Ordering::SeqCst);
         NVIC::pend(Interrupt::Timer0);
-        preempt::sleep(SLEEP_TICKS);
+        let _ = preempt::sleep(SLEEP_TICKS);
         start
     });
     let wake = preempt::now();

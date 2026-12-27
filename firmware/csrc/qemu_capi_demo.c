@@ -333,6 +333,14 @@ _Noreturn void qemu_capi_demo_run(void) {
     /* Start must report the empty task table rather than panicking. */
     expect_status(nano_rx_start(), NANO_RX_ERR_NO_READY_TASK, 0x05u);
 
+    /*
+     * Before start there is no running task. Yield and sleep must be rejected
+     * without pending PendSV (which previously faulted on a missing task
+     * stack), both before any task exists and after tasks are created.
+     */
+    expect_status(nano_rx_yield(), NANO_RX_ERR_INVALID_TASK, 0x0Au);
+    expect_status(nano_rx_sleep(1u), NANO_RX_ERR_INVALID_TASK, 0x0Bu);
+
     nano_rx_task_id_t low_id = 0u;
     nano_rx_task_id_t high_id = 0u;
     expect_status(nano_rx_task_create(task_low, g_stack_low, STACK_WORDS, 0x10u,
@@ -345,6 +353,9 @@ _Noreturn void qemu_capi_demo_run(void) {
         low_id == high_id) {
         qemu_capi_fail(0x08u);
     }
+
+    expect_status(nano_rx_yield(), NANO_RX_ERR_INVALID_TASK, 0x0Cu);
+    expect_status(nano_rx_sleep(1u), NANO_RX_ERR_INVALID_TASK, 0x0Du);
 
     /* On success nano_rx_start never returns; any return is a failure. */
     (void)nano_rx_start();

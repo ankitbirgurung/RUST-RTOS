@@ -181,7 +181,7 @@ extern "C" fn task_high(_arg: u32) -> ! {
     // wake delta is not inflated by a SysTick between the two calls.
     let start = cortex_m::interrupt::free(|_| {
         let start = preempt::now();
-        preempt::sleep(HIGH_SLEEP_TICKS);
+        let _ = preempt::sleep(HIGH_SLEEP_TICKS);
         start
     });
     let wake = preempt::now();
@@ -192,26 +192,26 @@ extern "C" fn task_high(_arg: u32) -> ! {
     record(EVENT_HIGH);
     // Let LOW leave its busy loop and sleep so every task sleeps and idle runs.
     RELEASE_LOW.store(true, Ordering::SeqCst);
-    preempt::sleep(HIGH_SLEEP2_TICKS);
+    let _ = preempt::sleep(HIGH_SLEEP2_TICKS);
     record(EVENT_HIGH);
     finish()
 }
 
 extern "C" fn task_mid_a(_arg: u32) -> ! {
     record(EVENT_MID_A);
-    preempt::yield_now();
+    let _ = preempt::yield_now();
     record(EVENT_MID_A);
     loop {
-        preempt::sleep(LONG_SLEEP_TICKS);
+        let _ = preempt::sleep(LONG_SLEEP_TICKS);
     }
 }
 
 extern "C" fn task_mid_b(_arg: u32) -> ! {
     record(EVENT_MID_B);
-    preempt::yield_now();
+    let _ = preempt::yield_now();
     record(EVENT_MID_B);
     loop {
-        preempt::sleep(LONG_SLEEP_TICKS);
+        let _ = preempt::sleep(LONG_SLEEP_TICKS);
     }
 }
 
@@ -221,10 +221,10 @@ extern "C" fn task_low(_arg: u32) -> ! {
         LOW_LOOPS.fetch_add(1, Ordering::Relaxed);
     }
     record(EVENT_LOW);
-    preempt::sleep(LOW_SLEEP_TICKS);
+    let _ = preempt::sleep(LOW_SLEEP_TICKS);
     record(EVENT_LOW);
     loop {
-        preempt::sleep(LONG_SLEEP_TICKS);
+        let _ = preempt::sleep(LONG_SLEEP_TICKS);
     }
 }
 
