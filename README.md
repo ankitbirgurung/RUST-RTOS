@@ -7,9 +7,10 @@ hardware-independent kernel free of `unsafe` code.
 
 The v0.2.0 product image is **`nano-rx.elf`**. It boots to a short banner and
 the `nano-rx> ` prompt, then stays running until you type `shutdown` or stop
-QEMU. The same firmware package also builds sixteen regression images that test
-the scheduler, mutex, queue, interrupt priorities and paths, async executor,
-stack protection, watchdog reset, and C ABI.
+QEMU. The same firmware package also builds seventeen regression and demo
+images that test the scheduler, mutex, queue, interrupt priorities and paths,
+async executor, stack protection, watchdog reset, robot motor control, and C
+ABI.
 
 ## Features
 
@@ -32,6 +33,11 @@ stack protection, watchdog reset, and C ABI.
   a missed check-in, records `FaultCode::WatchdogTimeout`, reports `[WATCHDOG]`,
   and resets the system through `SYSRESETREQ` by default. Task exit removes its
   own watchdog entry.
+- **Robot motor demo:** `robot_motor` runs a fixed-rate closed-loop control
+  task against a simulated motor/encoder plant. An urgent Timer1
+  emergency-stop interrupt runs inside a kernel-aware critical section, latches
+  the stop using only platform/atomic operations and no kernel calls, and the
+  control task drives zero output and verifies the plant coasts to a stop.
 - **Software timers and task lifecycle:** static-safe one-shot and periodic
   software timers fire from the scheduler switch path, and a preemptive task
   can exit cleanly to release its task slot for safe reuse (exit is rejected
@@ -128,6 +134,7 @@ and writes `target\dist\nano-rx-v0.2.0.zip` containing:
 | `qemu-preempt-overflow.elf` | Stack-canary overflow detection (after-the-fact) |
 | `qemu-mpu-guard.elf` | MPU stack-guard switching and `MemManage` fault before corruption |
 | `qemu-watchdog.elf` | Critical-task watchdog timeout, report, and system reset |
+| `robot_motor.elf` | Simulated encoder, fixed-rate control loop, and urgent latched emergency stop |
 | `qemu-preempt-priority.elf` | Fixed-priority selection and preemption |
 | `qemu-preempt-mutex.elf` | Blocking mutex, nested locks, and transitive priority inheritance |
 | `qemu-preempt-queue.elf` | Blocking queue and interrupt-safe send |
@@ -204,6 +211,10 @@ tools/                  Build, run, QEMU harness, and release packaging scripts
 - **Watchdog scope.** The critical-task watchdog is a software watchdog polled
   from the 1 ms SysTick tick hook; it is not an independent hardware watchdog.
   It resets the core through `SYSRESETREQ` after reporting the missed check-in.
+- **Motor demo scope.** `robot_motor` is a simulated control-loop demonstration
+  on QEMU, not a hardware motor driver or a real-time performance claim. The
+  urgent emergency-stop handler only stops/clears Timer1 and writes static
+  atomics.
 - **Small fixed-footprint system.** There is no heap, filesystem, networking,
   or dynamic module loading. The shell has a fixed 64-byte line buffer and a
   64-byte UART receive queue.

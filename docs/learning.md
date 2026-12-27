@@ -493,3 +493,53 @@ checking in, and stop the shorter-timeout task. Explain why `poll` returning
 the first expired entry is sufficient when `report_watchdog_timeout` resets the
 core if the reporter returns, and why a reporter that exits the emulator
 directly must validate the entry itself.
+## v1.0 item 7: Robot motor demo with urgent emergency stop
+
+1. **Keep the plant hardware-independent.** `kernel::motor` contains only
+   integer logic: `SimulatedEncoder` is a deterministic first-order motor model
+   whose command sets a target velocity in counts per tick, whose velocity
+   moves halfway to that target each step, and whose position advances by the
+   resulting velocity. `MotorController` computes a saturating proportional
+   command (`gain * (target - position)`, clamped to `+/-1000`) and holds a
+   latched emergency-stop flag that forces zero output until an explicit
+   `clear_emergency_stop`. Because there is no floating point, no peripheral
+   access, and no heap, the same logic is covered by fast host tests.
+
+2. **Fixed-rate control is deadline scheduling, not `sleep(period)`.** If a
+   task simply sleeps for a full period after each iteration, execution time
+   accumulates as drift. `FixedRateLoop` tracks the next absolute deadline
+   using wraparound-safe tick arithmetic. A normal wake returns
+   `deadline - now` and advances the deadline by exactly one period; a late
+   wake within the period returns the shorter remaining wait; reaching or
+   passing a deadline counts a miss and resynchronizes to `now + period`. The
+   firmware calls it with a 5-tick period and verifies 5-tick intervals and
+   zero missed deadlines.
+
+3. **An urgent emergency stop must not call the kernel.** The emergency-stop
+   button is simulated by pending urgent Timer1 (`0x40`) from inside a
+   kernel-aware `BASEPRI` (`0x80`) critical section. Because urgent interrupts
+   are never masked by the kernel, Timer1 runs immediately, while the kernel
+   cannot be entered. Its handler therefore does only platform/register/atomic
+   work: `timer1::stop_and_clear()`, `basepri::read()`, and stores to static
+   atomics (`ESTOP_BASE_PRIORITY`, `ESTOP_COUNT`, `ESTOP_LATCHED`). It calls no
+   kernel function and touches no scheduler state.
+
+4. **Latch the stop and verify the physical effect.** The control task polls
+   the atomic latch at the start of each iteration, calls
+   `MotorController::emergency_stop`, and keeps commanding zero for the rest of
+   the run. The image checks closed-loop progress before the stop, urgent
+   execution inside the critical section with `BASEPRI` still `0x80`, exactly
+   one latch, zero post-stop commands, and that the simulated plant coasts to
+   zero velocity. Host coverage lives in `kernel::motor::tests` (plant model,
+   controller saturation/extremes, latch behavior, fixed-rate scheduling and
+   wraparound, and the full demo scenario). QEMU execution of `robot_motor` is
+   **NOT RUN** here because `qemu-system-arm` is not installed; this is a
+   functional simulation, not a hardware motor driver or a real-time claim.
+
+### Exercise
+
+Change `CONTROL_PERIOD_TICKS` from 5 to 10 in `robot_motor` and predict how
+many plant steps are needed for the velocity to reach zero after the latch.
+Then make the urgent handler read `preempt::now()` (a kernel call) and explain
+why that violates the urgent-context rule even though the handler would still
+compile and run inside the critical section.

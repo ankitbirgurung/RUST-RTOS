@@ -29,7 +29,7 @@ here, and no interrupt-latency or real-time figure is claimed from QEMU.
 
 ## Method
 
-`tools/build.ps1` builds the seventeen QEMU firmware images and writes an ELF
+`tools/build.ps1` builds the eighteen QEMU firmware images and writes an ELF
 and a flat `.bin` for each to `target/firmware/`:
 
 1. Builds all binaries in the firmware package:
@@ -46,7 +46,7 @@ and a flat `.bin` for each to `target/firmware/`:
    `qemu-preempt-queue.elf`, `qemu-preempt-isr-sleep.elf`, `nano-rx.elf`,
    `qemu-capi.elf`, `qemu-irq-priority.elf`, `qemu-async-exec.elf`,
    `qemu-events-timeouts.elf`, `qemu-timers-exit.elf`,
-   `qemu-mpu-guard.elf`, and `qemu-watchdog.elf`.
+   `qemu-mpu-guard.elf`, `qemu-watchdog.elf`, and `robot_motor.elf`.
 3. Converts each ELF with `llvm-objcopy -O binary` to a matching `.bin` for
    size and structural verification (QEMU loads the ELF directly).
 4. Prints `llvm-size -A -x` section sizes for each image.
@@ -129,6 +129,25 @@ images:
 | `qemu-capi` | 26972 (`0x695C`) | 11244 (`.data=108`, `.bss=11136`) | C ABI and C demo |
 
 Full per-image section sizes and hashes are in `target/build-item6.log`; item 9
+refreshes every table below. QEMU execution remains **NOT RUN** because
+`qemu-system-arm` is not installed.
+
+### v1.0 item 7 size check (QEMU NOT RUN)
+
+The robot motor demo adds the hardware-independent `kernel::motor` helpers and
+the `robot_motor` image (one static 4 KiB task stack, 300-tick watchdog, and
+urgent Timer1 emergency-stop state). After item 7, `tools/build.ps1` built and
+structurally verified all 18 images:
+
+| Image | Flash (`.bin`) | Static RAM (`.data` + `.bss` + `.uninit`) | Notes |
+| --- | ---: | ---: | --- |
+| `robot_motor` | 22964 (`0x59B4`) | 6172 (`.data=108`, `.bss=6064`) | One static 4 KiB task stack; fixed-rate control and urgent stop |
+| `nano-rx` | 29736 (`0x7428`) | 22944 (`.data=116`, `.bss=22828`) | Product image; unchanged |
+| `qemu-watchdog` | 22328 (`0x5738`) | 10296 (`.data=112`, `.bss=10180`, `.uninit=4`) | Two static 4 KiB task stacks; `.uninit` reset marker |
+| `qemu-mpu-guard` | 22064 (`0x5630`) | 10264 (`.data=108`, `.bss=10156`) | Two static 4 KiB task stacks |
+| `qemu-capi` | 26972 (`0x695C`) | 11244 (`.data=108`, `.bss=11136`) | C ABI and C demo |
+
+Full per-image section sizes and hashes are in `target/build-item7.log`; item 9
 refreshes every table below. QEMU execution remains **NOT RUN** because
 `qemu-system-arm` is not installed.
 
@@ -432,6 +451,20 @@ self-tests, and returns so the default path requests `SYSRESETREQ`. A 4-byte
 path check in QEMU virtual time, not a real-time measurement; the image has
 not been executed here.
 
+`robot_motor` uses the 1 ms tick for its fixed-rate control loop and 300-tick
+watchdog. One task runs a 5-tick closed-loop position controller against the
+integer simulated motor/encoder plant. On iteration 6 it enters a kernel-aware
+`BASEPRI` critical section and pends urgent Timer1, which runs inside the
+section, stops/clears Timer1, records `BASEPRI`, and sets static atomic stop
+flags without calling kernel code. The task latches the emergency stop and
+commands zero output for the remaining iterations. The image checks that the
+loop made progress before the stop, kept 5-tick intervals with no missed
+deadlines, saw the urgent interrupt inside the critical section, latched one
+stop, issued zero post-stop commands, and coasted to zero velocity. It prints
+`ROBOT-MOTOR RESULT: PASS` and exits 0, or `FAIL` and exits 1. This is a
+functional virtual-time demonstration, not a hardware motor driver or a
+real-time measurement; the image has not been executed here.
+
 `qemu-async-exec` uses the same 1 ms tick for the watchdog and for timer
 bookkeeping. Its single executor task runs `AsyncExecutor<2>` with two pinned
 futures waiting for Timer0 interrupt events. Timer0 is armed for a 10 ms
@@ -472,7 +505,7 @@ After QEMU verification, the intended measurements are:
 - Executor pass overhead, idle wake-up latency, and notification latency.
 - Per-image feature-level code-size breakdown (total flash and static RAM are
   already recorded above).
-- Main-stack, idle-stack, and per-task stack high-water marks for all seventeen
+- Main-stack, idle-stack, and per-task stack high-water marks for all eighteen
   images, including the `nano-rx` `tasks` output.
 
 None of these runtime results exist yet.

@@ -20,6 +20,7 @@ pub mod context;
 pub mod diag;
 pub mod event;
 pub mod executor;
+pub mod motor;
 pub mod mutex;
 pub mod notification;
 pub mod platform;
@@ -41,6 +42,10 @@ pub use diag::{
 };
 pub use event::{EventError, EventState, EventWaitMode, EventWaitOutcome, MAX_EVENT_WAITERS};
 pub use executor::{Executor, RegisterError, StepOutcome};
+pub use motor::{
+    EncoderSample, FixedRateLoop, MotorController, MotorError, SimulatedEncoder,
+    MOTOR_DEFAULT_GAIN, MOTOR_DEFAULT_PERIOD_TICKS, MOTOR_MAX_COMMAND,
+};
 pub use mutex::{
     ExecutionContext, LockOutcome, MutexError, MutexState, MutexWaitOutcome, UnlockOutcome,
     MAX_MUTEX_WAITERS,

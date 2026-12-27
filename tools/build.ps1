@@ -35,7 +35,8 @@ $images = @(
     'qemu-events-timeouts',
     'qemu-timers-exit',
     'qemu-mpu-guard',
-    'qemu-watchdog'
+    'qemu-watchdog',
+    'robot_motor'
 )
 
 Push-Location $repoRoot

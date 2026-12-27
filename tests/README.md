@@ -2,7 +2,7 @@
 
 The project has three host-side verification layers, a build-time C ABI layout
 check, one emulator harness that is written but not yet executed for v0.2.0,
-and one firmware package built as seventeen images:
+and one firmware package built as eighteen images:
 
 1. **Host runtime/unit tests** in `tests/runtime/` and `kernel` exercise the
    hardware-independent kernel with a simulated clock and platform. The
@@ -16,11 +16,12 @@ and one firmware package built as seventeen images:
    cover the no-heap fixed-capacity executor and wake-set polling; the executor
    tests cover the cooperative compatibility path.
 2. **Firmware self-tests** in `kernel` and `platforms/mps2-an386` are real
-   startup tests compiled into all seventeen images
+   startup tests compiled into all eighteen images
    (`nano-rx`, `qemu-preempt-priority`, `qemu-preempt-mutex`,
    `qemu-preempt-queue`, `qemu-preempt-isr-sleep`, `qemu-preempt-sleep`,
    `qemu-preempt-slice`, `qemu-preempt-yield`, `qemu-preempt-overflow`,
-   `qemu-mpu-guard`, `qemu-watchdog`, `qemu-capi`, `qemu-irq-priority`,
+   `qemu-mpu-guard`, `qemu-watchdog`, `robot_motor`, `qemu-capi`,
+   `qemu-irq-priority`,
    `qemu-async-exec`, `qemu-events-timeouts`, `qemu-timers-exit`, and the
    cooperative compatibility image `qemu-m3`). The kernel cases also run as a host unit
    test; the MPS2 platform cases require MPS2 core registers, UART0, SysTick,
@@ -33,10 +34,10 @@ and one firmware package built as seventeen images:
    with the same Cortex-M4 hard-float ABI as Rust.
 4. **Host image verification** in `tests/verify_image.ps1` checks the structure
    of each built `target/firmware/*.{elf,bin}`.
-5. **QEMU regression harness** in `tools/test_qemu.ps1` runs the sixteen
+5. **QEMU regression harness** in `tools/test_qemu.ps1` runs the seventeen
    exit-based `target/firmware/*.elf` images (including `qemu-irq-priority`,
    `qemu-async-exec`, `qemu-events-timeouts`, `qemu-timers-exit`,
-   `qemu-mpu-guard`, and `qemu-watchdog`), checks
+   `qemu-mpu-guard`, `qemu-watchdog`, and `robot_motor`), checks
    output and exit code, drives `nano-rx` through serial stdin/stdout with a
    timeout, and writes all build and QEMU
    output to one log (`target/qemu-results.log` by default). It can use a
@@ -53,7 +54,7 @@ Run all workspace tests from the repository root:
 cargo test --workspace --locked
 ```
 
-This runs **134 tests**: 92 unit tests inside `kernel` plus 42 integration tests
+This runs **141 tests**: 99 unit tests inside `kernel` plus 42 integration tests
 in `tests/runtime/`. The integration package has no library or binary; it
 declares seven test targets:
 
@@ -67,7 +68,7 @@ declares seven test targets:
 | `tests/runtime/tests/sleep_wake_tests.rs` | Exact deadline expiry, simultaneous sleeping wake-ups in round-robin order, mixed timer/notification wake-ups, idle with only waiting tasks, zero-tick sleep as yield, and deadline anchored at action application rather than poll start. |
 | `tests/runtime/tests/timer_tests.rs` | Tick/ms conversion and saturation, `MAX_SLEEP_TICKS` clamp, wraparound-safe deadline arithmetic, a full sleep across the `u32` wrap, the exact-deadline boundary, mixed long/short deadlines, `MAX_SLEEP_TICKS`/`2^31`/`u32::MAX` boundary clamping, and a `2^31`-tick sleep request clamped through the executor. |
 
-The 92 `kernel` unit tests are:
+The 99 `kernel` unit tests are:
 
 | Module | Count | Focus |
 | --- | ---: | --- |
@@ -84,6 +85,7 @@ The 92 `kernel` unit tests are:
 | `kernel::scheduler::tests` | 9 | Running state until apply, no double selection, capacity exhaustion, invalid slot/state errors, zero-tick sleep as yield, pending notification preserved across sleep, oversized sleep clamping and deadline ordering. |
 | `kernel::time::tests` | 5 | Tick units, clamping to `MAX_SLEEP_TICKS`, wraparound ordering, exact deadline, maximum sleep not immediately expired. |
 | `kernel::watchdog::tests` | 5 | Register/check-in deadline refresh and expiry, invalid timeout/duplicate/capacity rejection, unregister/check-in/info missing-entry errors, slot-order polling with `u32` tick wraparound, and clear. |
+| `kernel::motor::tests` | 7 | Simulated encoder/plant stepping, command clamping, and delta reporting; saturating proportional controller output and limits; extreme-error overflow safety; latched emergency stop forcing zero output until cleared; fixed-rate loop scheduling, lateness, and missed deadlines; unstarted and wrapped-deadline behavior; and the full progress/latch/coast-to-rest demo scenario. |
 
 `tests/runtime/tests/common/mod.rs` provides:
 
@@ -118,7 +120,7 @@ failure or overflow prints `FAULT`; no passes or a required skip prints
 
 ### Kernel cases (`KERNEL_CASES`)
 
-Run on the MPS2 target by all seventeen images; also run by
+Run on the MPS2 target by all eighteen images; also run by
 `kernel::selftest::tests::kernel_cases_pass_on_host`.
 
 | Case | Focus |
@@ -132,7 +134,7 @@ Run on the MPS2 target by all seventeen images; also run by
 
 ### MPS2 platform cases (`mps2_an386::selftest::CASES`)
 
-Run by all seventeen images after the kernel cases. They touch real core
+Run by all eighteen images after the kernel cases. They touch real core
 registers, UART0, SysTick, and Timer0/NVIC. The `arch.critical_section` and
 `interrupt.timer0_nvic` cases intentionally test the cooperative-compatibility
 `PRIMASK` primitives, not the preemptive kernel's `BASEPRI` critical sections.
@@ -258,6 +260,16 @@ passed, 0 failed, 0 skipped before running its scenario.
   fields, active guard, diagnostics record, and self-tests, prints
   `QEMU-MPU-GUARD RESULT: PASS`, and exits 0; an unblocked store prints `FAIL`
   and exits 1. The guard protects only the 32-byte region below the stack.
+- `robot_motor`: one task runs a fixed-rate (5-tick) closed-loop position
+  controller against the simulated motor/encoder plant. On iteration 6 it
+  enters a kernel-aware `BASEPRI` critical section and pends urgent Timer1 as
+  an emergency-stop button; the urgent handler stops/clears Timer1, records
+  `BASEPRI`, and sets static atomics without calling any kernel code. The task
+  observes the latch, calls `MotorController::emergency_stop`, commands zero
+  output for the remaining iterations, and verifies closed-loop progress,
+  fixed-rate intervals, urgent execution inside the critical section, a single
+  latched stop, zero post-stop output, and coasting to zero velocity. Final
+  marker `ROBOT-MOTOR RESULT: PASS`; a hang hits the 300-tick watchdog.
 - `qemu-watchdog`: a higher-priority keeper task registers a 50-tick watchdog
   timeout and checks in every 3 ticks; a lower-priority critical task registers
   a 12-tick timeout, checks in once after 2 ticks, then stops checking in. On
@@ -312,7 +324,7 @@ not a substitute for QEMU.
 
 ### Running
 
-Build and verify all seventeen images:
+Build and verify all eighteen images:
 
 ```powershell
 powershell -NoProfile -ExecutionPolicy Bypass -File .\tools\build.ps1
@@ -432,6 +444,7 @@ with failure if any image timed out, exited non-zero, or missed its marker.
 | `qemu-timers-exit.elf` | Exit 0 | Same boot checks plus `QEMU-TIMERS-EXIT RESULT: PASS` after verifying one-shot/periodic software timers, stop/restart handle reuse, mutex-owner exit rejection, and task-slot reuse by replacement tasks. |
 | `qemu-mpu-guard.elf` | Exit 0 | Same boot checks plus `QEMU-MPU-GUARD RESULT: PASS` after verifying per-task MPU guard switching in `PendSV`, a `MemManage` fault (`DACCVIOL`/`MMARVALID`, `MMFAR` at task A's guard base) on a guard write before corruption, the active guard, diagnostics record, and self-tests. |
 | `qemu-watchdog.elf` | Exit 0 | Same boot checks plus `QEMU-WATCHDOG RESULT: PASS` on the second boot after verifying the critical task's missed check-in produced a `WatchdogTimeout` report/diagnostics record with the expected task ID, timeout, check-in, and deadline, the keeper task stayed healthy, the reporter wrote the `.uninit` reset marker, and the core reset via `SYSRESETREQ`. |
+| `robot_motor.elf` | Exit 0 | Same boot checks plus `ROBOT-MOTOR RESULT: PASS` after verifying the fixed-rate 5-tick control loop, closed-loop progress before the stop, urgent Timer1 execution inside the kernel `BASEPRI` critical section with `BASEPRI` still `0x80`, a single latched emergency stop, zero post-stop commands, and the simulated plant coasting to zero velocity. |
 | `nano-rx.elf` | Product run; exits 0 on `shutdown` | Short boot checks (`NANO-RX 0.2.0 (2026)`, `Boot self-tests: 12 passed, 0 failed`, `NANO-RX READY`, prompt, no per-test `[PASS]` lines), then `tasks` immediately after boot and after reboot followed by `uptime`; fail if any of the six percentages exceeds 100% or task plus idle ticks exceed uptime. Serial-driven replies for backspace-edited `help`, `version`, `errors` (0 kernel errors, 0 dropped/overrun), `demo` usage, `bogus` (unknown), and an 80-character line (too long). `demo start` must be acknowledged; polling `demo status` must show running, nonzero produced/consumed, and a checksum; `demo stop` then status must show stopped with nonzero counters. `reboot` must return to a fresh banner and prompt; `shutdown` must exit QEMU with status 0. Echo stops at 64 bytes; excess characters are not echoed. |
 
 The harness starts `nano-rx` with stdin/stdout pipes, sends commands one

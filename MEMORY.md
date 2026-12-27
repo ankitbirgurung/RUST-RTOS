@@ -2,11 +2,11 @@
 
 ## QEMU MPS2 AN386 memory
 
-The single firmware target is the QEMU **MPS2 AN386** machine, built as seventeen
+The single firmware target is the QEMU **MPS2 AN386** machine, built as eighteen
 images (`qemu-m3`, `qemu-preempt-yield`, `qemu-preempt-slice`,
 `qemu-preempt-sleep`, `qemu-preempt-overflow`, `qemu-preempt-priority`,
 `qemu-preempt-mutex`, `qemu-preempt-queue`, `qemu-preempt-isr-sleep`,
-`nano-rx`, `qemu-capi`, `qemu-irq-priority`, `qemu-async-exec`,
+`nano-rx`, `robot_motor`, `qemu-capi`, `qemu-irq-priority`, `qemu-async-exec`,
 `qemu-events-timeouts`, `qemu-timers-exit`, `qemu-mpu-guard`, and
 `qemu-watchdog`). It is an Arm Cortex-M4 board model, not an STM32 and not an
 x86 386.
@@ -50,7 +50,10 @@ the active guard state live in the existing runtime cell and diagnostics block.
 `qemu-watchdog` has two static 4 KiB task stacks, the fixed 8-slot watchdog
 table inside the existing runtime cell, and scenario flags in `.bss`; its
 4-byte reset-observation marker is placed in `.uninit` so it survives
-`SYSRESETREQ`.
+`SYSRESETREQ`. `robot_motor` has one static 4 KiB task stack, a 300-tick
+watchdog entry, and atomic motor/emergency-stop scenario state in `.bss`; the
+hardware-independent plant, controller, and fixed-rate loop helpers in
+`kernel::motor` are locals on that task stack, not static storage.
 
 - Initial MSP: `0x2040_0000` (`ORIGIN(RAM) + LENGTH(RAM)`).
 - Vector table: 16 core exceptions + 32 external interrupts = 48 entries
@@ -186,7 +189,7 @@ The runtime adds no heap:
   `qemu-irq-priority`, and `qemu-events-timeouts`; 4096 bytes for the single
   executor task in `qemu-async-exec`; 16384 bytes for the four stacks in
   `qemu-timers-exit`; 8192 bytes for two stacks in `qemu-mpu-guard` and
-  `qemu-watchdog`), the
+  `qemu-watchdog`; 4096 bytes for the single stack in `robot_motor`), the
   runtime's 1 KiB idle stack plus its 32-byte guard, platform statics, and
   small atomic scenario state (progress counters, wake/delta tables, error
   masks, canary address, queue state, and completion flags). `nano-rx`
@@ -209,7 +212,8 @@ The runtime adds no heap:
   `DIAGNOSTICS` plus an 8-byte static mutex); `qemu-capi`, queue, and
   ISR-sleep images keep the 108-byte default. `qemu-mpu-guard` keeps the
   108-byte `.data` default (`DIAGNOSTICS` only); `qemu-watchdog` adds a
-  nonzero-initialized 4-byte task-ID atomic for 112 bytes total.
+  nonzero-initialized 4-byte task-ID atomic for 112 bytes total; `robot_motor`
+  keeps the 108-byte default (`DIAGNOSTICS` only).
 - Cooperative task objects are borrowed for the executor's lifetime and
   completed cooperative slots remain occupied. Preemptive task exit releases
   its scheduler slot for reuse as described in item 3.
@@ -408,18 +412,36 @@ RAM 10264 bytes (`.data=108`, `.bss=10156`); and `qemu-capi` is flash 26972
 bytes and static RAM 11244 bytes (`.data=108`, `.bss=11136`). Full numbers and
 hashes are in `target/build-item6.log`; item 9 refreshes all tables. QEMU
 execution remains **NOT RUN** because `qemu-system-arm` is not installed.
+
+### v1.0 item 7 measurements (host static image check, QEMU NOT RUN)
+
+The robot motor demo adds the hardware-independent `kernel::motor` helpers and
+the `robot_motor` image with one static 4 KiB task stack, a 300-tick watchdog,
+and urgent Timer1 emergency-stop state; no heap or new region is added. After
+the item 7 change `tools/build.ps1` built and structurally verified all 18
+images: `robot_motor` is flash 22964 bytes (`0x59B4`) and static RAM 6172
+bytes (`.data=108`, `.bss=6064`, `.uninit=0`); `nano-rx` is unchanged at flash
+29736 bytes and static RAM 22944 bytes (`.data=116`, `.bss=22828`);
+`qemu-watchdog` is unchanged at flash 22328 bytes and static RAM 10296 bytes
+(`.data=112`, `.bss=10180`, `.uninit=4`); `qemu-mpu-guard` is unchanged at
+flash 22064 bytes and static RAM 10264 bytes; and `qemu-capi` is unchanged at
+flash 26972 bytes and static RAM 11244 bytes. Full numbers and hashes are in
+`target/build-item7.log`; item 9 refreshes all tables. QEMU execution remains
+**NOT RUN** because `qemu-system-arm` is not installed.
+
 ## Vector table
 
 The MPS2 AN386 vector table has 16 system exception entries followed by 32
 external interrupt entries, for 48 entries total (192 bytes). `device.x`
 provides weak aliases for all 32 IRQs; `src/vectors.rs` defines
-`__INTERRUPTS`; `src/interrupt.rs` declares the handler names. All seventeen
+`__INTERRUPTS`; `src/interrupt.rs` declares the handler names. All eighteen
 images override `SVCall`, `PendSV`, `SysTick` (core exceptions 11, 14, 15) and
 `TIMER0` (external IRQ 8). `nano-rx` also provides a strong `UART0RX` handler
-(external IRQ 0, vector index 16), and `qemu-capi` and `qemu-irq-priority`
-provide strong `TIMER1` handlers (external IRQ 9, vector index 17); the other
-images keep the weak default handlers at those slots and never enable those
-interrupts. Interrupt priorities are configured explicitly at boot (`0x40`
+(external IRQ 0, vector index 16), and `qemu-capi`, `qemu-irq-priority`, and
+`robot_motor` provide strong `TIMER1` handlers (external IRQ 9, vector index
+17); the other images keep the weak default handlers at those slots and never
+enable those interrupts. `robot_motor`'s urgent Timer1 handler only stops/clears
+Timer1, reads `BASEPRI`, and sets static atomics; it calls no kernel code. Interrupt priorities are configured explicitly at boot (`0x40`
 urgent for Timer1, `0x80` kernel-aware for SysTick/UART0/Timer0, `0x00` for
 faults/SVCall, `0xFF` for PendSV); priorities are runtime NVIC/SCB register
 state, not vector-table memory.
