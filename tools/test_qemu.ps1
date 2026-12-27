@@ -108,6 +108,226 @@ function Test-PassOutput {
            ($Text -match $Marker)
 }
 
+# The interactive shell image never exits on its own, so it is driven through
+# stdin and stdout pipes. Output is read asynchronously to avoid pipe stalls
+# while commands are sent one byte at a time.
+function Update-QemuShellOutput {
+    param([hashtable]$State)
+
+    if (-not $State.OutEof -and $null -eq $State.OutTask) {
+        $State.OutTask = $State.OutStream.ReadAsync($State.OutBuffer, 0, $State.OutBuffer.Length)
+    }
+    while ($null -ne $State.OutTask -and $State.OutTask.IsCompleted) {
+        $count = 0
+        try { $count = $State.OutTask.GetAwaiter().GetResult() } catch { $count = 0 }
+        $State.OutTask = $null
+        if ($count -gt 0) {
+            [void]$State.Output.Append([System.Text.Encoding]::ASCII.GetString($State.OutBuffer, 0, $count))
+            if (-not $State.OutEof) {
+                $State.OutTask = $State.OutStream.ReadAsync($State.OutBuffer, 0, $State.OutBuffer.Length)
+            }
+        } else {
+            $State.OutEof = $true
+        }
+    }
+
+    if (-not $State.ErrEof -and $null -eq $State.ErrTask) {
+        $State.ErrTask = $State.ErrStream.ReadAsync($State.ErrBuffer, 0, $State.ErrBuffer.Length)
+    }
+    while ($null -ne $State.ErrTask -and $State.ErrTask.IsCompleted) {
+        $count = 0
+        try { $count = $State.ErrTask.GetAwaiter().GetResult() } catch { $count = 0 }
+        $State.ErrTask = $null
+        if ($count -gt 0) {
+            [void]$State.Output.Append([System.Text.Encoding]::ASCII.GetString($State.ErrBuffer, 0, $count))
+            if (-not $State.ErrEof) {
+                $State.ErrTask = $State.ErrStream.ReadAsync($State.ErrBuffer, 0, $State.ErrBuffer.Length)
+            }
+        } else {
+            $State.ErrEof = $true
+        }
+    }
+}
+
+function Wait-QemuShellText {
+    param(
+        [hashtable]$State,
+        [string]$Pattern,
+        [int]$TimeoutMs
+    )
+    $deadline = [DateTime]::UtcNow.AddMilliseconds([Math]::Max(0, $TimeoutMs))
+    while ($true) {
+        Update-QemuShellOutput -State $State
+        if ($State.Output.ToString() -match $Pattern) {
+            return $true
+        }
+        if ($State.Process.HasExited) {
+            Update-QemuShellOutput -State $State
+            return ($State.Output.ToString() -match $Pattern)
+        }
+        if ([DateTime]::UtcNow -ge $deadline) {
+            return $false
+        }
+        Start-Sleep -Milliseconds 25
+    }
+}
+
+function Send-QemuShellText {
+    param(
+        [hashtable]$State,
+        [string]$Text,
+        [int]$ByteDelayMs = 2
+    )
+    # Pacing bytes keeps QEMU's Windows stdio backend from dropping input while
+    # the UART receive buffer is still full.
+    foreach ($character in $Text.ToCharArray()) {
+        $State.Process.StandardInput.Write($character)
+        $State.Process.StandardInput.Flush()
+        Start-Sleep -Milliseconds $ByteDelayMs
+    }
+}
+
+function Invoke-QemuShellTest {
+    param(
+        [Parameter(Mandatory = $true)][string]$Elf,
+        [Parameter(Mandatory = $true)][int]$Timeout
+    )
+
+    $psi = New-Object System.Diagnostics.ProcessStartInfo
+    $psi.FileName = $qemuPath
+    $psi.Arguments = @(
+        '-machine', 'mps2-an386',
+        '-cpu', 'cortex-m4',
+        '-display', 'none',
+        '-serial', 'stdio',
+        '-monitor', 'none',
+        '-semihosting-config', 'enable=on,target=native',
+        '-icount', 'shift=0,sleep=off',
+        '-kernel', ('"' + $Elf + '"')
+    ) -join ' '
+    $psi.UseShellExecute = $false
+    $psi.RedirectStandardInput = $true
+    $psi.RedirectStandardOutput = $true
+    $psi.RedirectStandardError = $true
+    $psi.CreateNoWindow = $true
+    $psi.StandardOutputEncoding = [System.Text.Encoding]::ASCII
+    $psi.StandardErrorEncoding = [System.Text.Encoding]::ASCII
+
+    $process = New-Object System.Diagnostics.Process
+    $process.StartInfo = $psi
+    if (-not $process.Start()) {
+        throw "failed to start QEMU for $Elf"
+    }
+
+    $state = @{
+        Process   = $process
+        Output    = New-Object System.Text.StringBuilder
+        OutStream = $process.StandardOutput.BaseStream
+        ErrStream = $process.StandardError.BaseStream
+        OutBuffer = New-Object byte[] 4096
+        ErrBuffer = New-Object byte[] 4096
+        OutTask   = $null
+        ErrTask   = $null
+        OutEof    = $false
+        ErrEof    = $false
+    }
+
+    $passed = $false
+    $failure = ''
+    $overallDeadline = [DateTime]::UtcNow.AddSeconds($Timeout)
+    $remaining = {
+        param([int]$CapMs)
+        $left = [int]([Math]::Max(0, ($overallDeadline - [DateTime]::UtcNow).TotalMilliseconds))
+        return [Math]::Min($left, $CapMs)
+    }
+
+    try {
+        if (-not (Wait-QemuShellText -State $state -Pattern 'QEMU-SHELL READY' -TimeoutMs (& $remaining 15000))) {
+            $failure = 'shell did not print QEMU-SHELL READY before timeout'
+        } else {
+            $bootText = $state.Output.ToString()
+            if ($bootText -notmatch 'NANO-RX OPERATING SYSTEM') {
+                $failure = 'boot banner missing'
+            } elseif ($bootText -notmatch 'Tests Failed\s*:\s*0') {
+                $failure = 'boot self-tests did not report zero failures'
+            } elseif ($bootText -notmatch 'System Status: READY') {
+                $failure = 'boot self-tests did not report READY'
+            } elseif ($bootText -notmatch 'nano-rx> ') {
+                $failure = 'shell prompt missing'
+            }
+        }
+
+        $commandChecks = @(
+            @{
+                Name = 'help via backspace edit'
+                Input = ('helx' + [char]8 + 'p' + "`n")
+                Pattern = 'help\s+- show this command list'
+            },
+            @{
+                Name = 'uptime'
+                Input = "uptime`n"
+                Pattern = 'Uptime:\s+\d+\s+ticks\s+\(\d+\s+ms\)'
+            },
+            @{
+                Name = 'tasks'
+                Input = "tasks`n"
+                Pattern = '(?s)Tasks:\s+3.*id=0\s+state=Running\s+priority=3\s+stack=[1-9]\d*/1024\s+words.*id=1\s+state=\w+\s+priority=2\s+stack=[1-9]\d*/1024\s+words.*id=2\s+state=\w+\s+priority=1\s+stack=[1-9]\d*/1024\s+words'
+            },
+            @{
+                Name = 'errors'
+                Input = "errors`n"
+                Pattern = '(?s)Kernel errors:\s+count=0.*last error:\s+none.*last fault:\s+none.*UART RX:\s+dropped=0\s+overrun=0'
+            },
+            @{
+                Name = 'unknown command'
+                Input = "bogus`n"
+                Pattern = 'unknown command:\s*bogus'
+            },
+            @{
+                Name = 'overlong line'
+                Input = ('x' * 80) + "`n"
+                Pattern = 'error:\s+line too long'
+            }
+        )
+
+        if ([string]::IsNullOrEmpty($failure)) {
+            foreach ($check in $commandChecks) {
+                Send-QemuShellText -State $state -Text $check.Input
+                if (-not (Wait-QemuShellText -State $state -Pattern $check.Pattern -TimeoutMs (& $remaining 5000))) {
+                    $failure = "missing reply for $($check.Name) (pattern: $($check.Pattern))"
+                    break
+                }
+            }
+        }
+
+        if ([string]::IsNullOrEmpty($failure)) {
+            $passed = $true
+        }
+    }
+    finally {
+        try {
+            if (-not $process.HasExited) {
+                $process.Kill()
+            }
+        } catch { }
+        try { [void]$process.WaitForExit(2000) } catch { }
+        $drainDeadline = [DateTime]::UtcNow.AddSeconds(1)
+        while ((-not $state.OutEof -or -not $state.ErrEof) -and [DateTime]::UtcNow -lt $drainDeadline) {
+            Update-QemuShellOutput -State $state
+            Start-Sleep -Milliseconds 25
+        }
+        Update-QemuShellOutput -State $state
+    }
+
+    $output = $state.Output.ToString()
+    $process.Dispose()
+    return [pscustomobject]@{
+        Passed  = $passed
+        Failure = $failure
+        Output  = $output
+    }
+}
+
 $logLines = New-Object System.Collections.Generic.List[string]
 $failed = $false
 $logLines.Add("NANO-RX QEMU results")
@@ -150,6 +370,43 @@ foreach ($image in $images) {
     $logLines.Add("")
 }
 
+# Interactive shell image: feed commands through serial stdin, check each reply,
+# then terminate QEMU when the command timeout expires (the shell has no exit
+# command).
+$shellName = 'qemu-shell'
+$shellStatus = 'FAIL'
+$shellOutput = ''
+try {
+    $shellElf = Join-Path $FirmwareDir "$shellName.elf"
+    if (-not (Test-Path -LiteralPath $shellElf)) {
+        throw "Missing firmware image: $shellElf. Run tools\build.ps1 first (or omit -SkipBuild)."
+    }
+    $shellResult = Invoke-QemuShellTest -Elf $shellElf -Timeout $TimeoutSeconds
+    $shellOutput = $shellResult.Output
+    if ($shellResult.Passed) {
+        $shellStatus = 'PASS'
+    } else {
+        $failed = $true
+        if (-not [string]::IsNullOrEmpty($shellResult.Failure)) {
+            $shellOutput = $shellOutput.TrimEnd() + "`nERROR: " + $shellResult.Failure
+        }
+    }
+}
+catch {
+    $shellOutput = "ERROR: $($_.Exception.Message)"
+    $failed = $true
+}
+
+Write-Host "----- $shellName output (interactive serial test, timeout $TimeoutSeconds s, $shellStatus) -----"
+Write-Host $shellOutput.TrimEnd()
+Write-Host "----- end $shellName output -----"
+
+$logLines.Add("===== $shellName =====")
+$logLines.Add("interactive serial test, timeout: $TimeoutSeconds s")
+$logLines.Add("status: $shellStatus")
+$logLines.Add($shellOutput.TrimEnd())
+$logLines.Add("")
+
 $logPath = Join-Path $repoRoot 'target\qemu-results.log'
 $logDir = Split-Path -Parent $logPath
 if (-not (Test-Path -LiteralPath $logDir)) {
@@ -162,4 +419,4 @@ Write-Host "Saved QEMU results to $logPath"
 if ($failed) {
     throw "one or more QEMU images failed; see $logPath"
 }
-Write-Host "PASS all QEMU images: booted, self-tests READY, scenario PASS, exit 0"
+Write-Host "PASS all QEMU images: booted, self-tests READY, scenario PASS (or shell commands answered)"
