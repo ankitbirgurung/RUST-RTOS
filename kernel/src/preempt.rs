@@ -68,6 +68,24 @@ impl TaskInfo {
     }
 }
 
+/// Returns the ticks elapsed from `last` to `now`, or `None` when `now` is
+/// behind `last`.
+///
+/// The subtraction uses a signed 32-bit difference, matching the deadline
+/// comparisons in [`crate::time`]. A normal `u32` wraparound yields the small
+/// positive elapsed count, while a backwards jump (for example a stale CPU
+/// baseline of 7 followed by a restarted timer tick of 1) returns `None`
+/// instead of a huge wrapped delta. Callers that receive `None` must
+/// re-baseline without adding CPU time.
+pub const fn elapsed_ticks(last: Tick, now: Tick) -> Option<u32> {
+    let elapsed = now.wrapping_sub(last);
+    if (elapsed as i32) < 0 {
+        None
+    } else {
+        Some(elapsed)
+    }
+}
+
 /// Scheduling state, saved stack pointers, stack bounds, fixed base and
 /// effective priorities, and mutex ownership for up to `N` preemptive tasks.
 pub struct PreemptScheduler<const N: usize> {
@@ -1348,5 +1366,16 @@ mod tests {
         scheduler.account_cpu(second, u32::MAX - 1);
         assert_eq!(scheduler.task_info(second).unwrap().cpu_ticks, 1);
         assert_eq!(scheduler.task_info(first).unwrap().cpu_ticks, 12);
+    }
+
+    #[test]
+    fn cpu_accounting_rejects_stale_baseline_tick_delta() {
+        // A boot self-test can leave a stale baseline of 7 while the timer
+        // restarts at 0. The next tick of 1 must not wrap into a huge delta.
+        assert_eq!(elapsed_ticks(7, 1), None);
+        assert_eq!(elapsed_ticks(7, 7), Some(0));
+        assert_eq!(elapsed_ticks(7, 8), Some(1));
+        // A real u32 tick wrap remains a small positive elapsed count.
+        assert_eq!(elapsed_ticks(u32::MAX, 0), Some(1));
     }
 }

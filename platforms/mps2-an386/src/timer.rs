@@ -64,9 +64,16 @@ impl Clock for SysTickClock {
 ///
 /// `syst` is the core SysTick peripheral returned by `cortex_m_arch::boot::init`.
 /// This must be called once before [`on_systick`] is expected to run. The
+/// counter and interrupt are stopped, the platform tick counter and the
+/// preemptive scheduler's kernel tick baseline are both reset to zero, then the
 /// counter is cleared and interrupts are enabled before the counter starts.
+/// Restarting the timer therefore cannot leave a stale kernel tick from boot
+/// self-tests in any image that calls this function.
 pub fn init(syst: &mut SYST) {
+    syst.disable_counter();
+    syst.disable_interrupt();
     TICKS.store(0, Ordering::Relaxed);
+    cortex_m_arch::preempt::reset_tick();
 
     syst.set_clock_source(SystClkSource::Core);
     syst.set_reload(SYSTICK_RELOAD);

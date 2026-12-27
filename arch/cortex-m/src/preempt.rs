@@ -16,7 +16,7 @@ use cortex_m::peripheral::SCB;
 use kernel::context::write_initial_frame;
 use kernel::diag::{ErrorCode, KernelError, DIAGNOSTICS};
 use kernel::mutex::{ExecutionContext, LockOutcome, MutexState, UnlockOutcome};
-use kernel::preempt::PreemptScheduler;
+use kernel::preempt::{elapsed_ticks, PreemptScheduler};
 use kernel::queue::{MessageQueue, ReceiveOutcome, SendOutcome};
 use kernel::scheduler::RegisterError;
 use kernel::stack::{StackBounds, IDLE_TASK_ID, MIN_STACK_WORDS, STACK_CANARY, STACK_FILL_PATTERN};
@@ -141,7 +141,13 @@ fn with_runtime<R>(f: impl FnOnce(&mut Runtime) -> R) -> R {
 /// (for example while interrupts are masked) are attributed to the outgoing
 /// context.
 fn account_elapsed_locked(runtime: &mut Runtime, now: Tick) {
-    let elapsed = now.wrapping_sub(runtime.last_cpu_tick);
+    let Some(elapsed) = elapsed_ticks(runtime.last_cpu_tick, now) else {
+        // The tick clock moved backwards (for example a timer restart left a
+        // stale baseline). Re-baseline without adding a wrapped negative delta
+        // to the outgoing context.
+        runtime.last_cpu_tick = now;
+        return;
+    };
     runtime.last_cpu_tick = now;
     if elapsed == 0 {
         return;
@@ -196,6 +202,19 @@ pub fn on_tick(now: Tick) {
 /// Returns the latest kernel tick recorded by [`on_tick`].
 pub fn now() -> Tick {
     TICK.load(Ordering::Relaxed)
+}
+
+/// Resets the recorded kernel tick and CPU-accounting baseline to zero.
+///
+/// Platform timer initialization calls this whenever it restarts its tick
+/// counter before the first task starts, so ticks from boot self-tests cannot
+/// become a stale CPU-accounting baseline for the first switch. It must not be
+/// called after [`start`]/[`try_start`] has begun.
+pub fn reset_tick() {
+    with_runtime(|runtime| {
+        TICK.store(0, Ordering::Relaxed);
+        runtime.last_cpu_tick = 0;
+    });
 }
 
 /// Built-in idle task: runs `WFI` until an interrupt and a PendSV switch give
