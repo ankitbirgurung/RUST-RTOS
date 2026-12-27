@@ -201,9 +201,10 @@ token on the wake channel and wakes the blocked executor task.
        unsafe { Waker::from_raw(RawWaker::new(self as *const Self as *const (), &VTABLE)) }
    }
 
-   unsafe fn wake_waker_by_ref(data: *const ()) {
-       // SAFETY: same static descriptor invariant as `wake_waker`.
-       let target = unsafe { &*(data as *const AsyncWakerData) };
+   fn wake_target(target: &AsyncWakerData) {
+       if crate::interrupt::in_urgent_interrupt() {
+           return;
+       }
        let _ = target.wake_set.wake(target.task_index);
        let _ = preempt::signal_async_wake();
    }
@@ -211,8 +212,10 @@ token on the wake channel and wakes the blocked executor task.
 
    Clone and drop only copy or ignore the static pointer; there is no
    allocation. The waker is safe from thread context and kernel-aware
-   interrupts. An urgent interrupt gets `QueueError::UrgentContext` from
-   `signal_async_wake()` and must not use it.
+   interrupts. An urgent wake is rejected before it marks the `WakeSet`, so it
+   leaves no stale bit and never touches scheduler state; `signal_async_wake()`
+   itself also returns `QueueError::UrgentContext`. The `qemu-irq-priority`
+   urgent Timer1 handler verifies both rejections.
 
 4. Blocking instead of spinning (`arch/cortex-m/src/preempt.rs`):
 

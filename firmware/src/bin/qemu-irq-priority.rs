@@ -27,7 +27,9 @@ use cortex_m::register::basepri;
 use cortex_m_arch::interrupt as arch_interrupt;
 use cortex_m_arch::interrupt::BASEPRI_THRESHOLD;
 use cortex_m_arch::preempt;
+use cortex_m_arch::waker::AsyncWakerData;
 use cortex_m_rt::{entry, exception};
+use kernel::async_exec::WakeSet;
 use kernel::diag::DIAGNOSTICS;
 use kernel::selftest::KERNEL_CASES;
 use kernel::task::TaskId;
@@ -51,6 +53,8 @@ static mut URGENT_SPAWN_STACK: AlignedStack = AlignedStack([0; 1024]);
 
 static QUEUE: preempt::Queue<1> = preempt::Queue::new();
 static MUTEX: preempt::Mutex = preempt::Mutex::new();
+static URGENT_WAKE_SET: WakeSet = WakeSet::new();
+static URGENT_WAKER: AsyncWakerData = AsyncWakerData::new(&URGENT_WAKE_SET, 0);
 
 static SCENARIO_ACTIVE: AtomicBool = AtomicBool::new(false);
 static FINISHED: AtomicBool = AtomicBool::new(false);
@@ -149,6 +153,11 @@ fn TIMER1() {
         && QUEUE.try_send(0) == Err(preempt::QueueError::UrgentContext);
     let mutex_ok = MUTEX.lock() == Err(preempt::MutexError::UrgentContext)
         && MUTEX.unlock() == Err(preempt::MutexError::UrgentContext);
+    // An async waker must reject an urgent wake completely: no WakeSet bit is
+    // set and the async wake channel is not touched.
+    URGENT_WAKER.waker().wake();
+    let async_ok = !URGENT_WAKE_SET.has_pending()
+        && preempt::signal_async_wake() == Err(preempt::QueueError::UrgentContext);
     let task_ok = preempt::sleep(1) == Err(preempt::TaskContextError::UrgentContext)
         && preempt::yield_now() == Err(preempt::TaskContextError::UrgentContext)
         && preempt::on_tick(1) == Err(preempt::TaskContextError::UrgentContext)
@@ -175,6 +184,7 @@ fn TIMER1() {
             && !saw_kernel
             && queue_ok
             && mutex_ok
+            && async_ok
             && task_ok
             && spawn_ok
             && read_only_ok,

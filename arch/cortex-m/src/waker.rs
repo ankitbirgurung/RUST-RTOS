@@ -40,8 +40,9 @@ impl AsyncWakerData {
     /// Must be called on a descriptor that lives in a `static` (or otherwise
     /// for `'static`), because the returned `Waker` keeps only its raw data
     /// pointer. The waker is safe to clone and call from thread context or a
-    /// kernel-aware interrupt handler; an urgent handler's wake is rejected by
-    /// the preemptive runtime and does not touch scheduler state.
+    /// kernel-aware interrupt handler. An urgent interrupt handler's wake is
+    /// rejected completely: it neither marks the [`WakeSet`] bit nor signals
+    /// the preemptive runtime, so it never touches scheduler state.
     pub fn waker(&'static self) -> Waker {
         // SAFETY: `self` is a `'static` `AsyncWakerData`, so the raw data
         // pointer stays valid for every clone and every use of the returned
@@ -66,14 +67,23 @@ unsafe fn wake_waker(data: *const ()) {
     // `Waker::from_raw`; wake consumes the waker but the descriptor itself is
     // static and remains valid.
     let target = unsafe { &*(data as *const AsyncWakerData) };
-    let _ = target.wake_set.wake(target.task_index);
-    let _ = preempt::signal_async_wake();
+    wake_target(target);
 }
 
 unsafe fn wake_waker_by_ref(data: *const ()) {
     // SAFETY: same static descriptor invariant as `wake_waker`; the waker is
     // only borrowed and no state is freed.
     let target = unsafe { &*(data as *const AsyncWakerData) };
+    wake_target(target);
+}
+
+fn wake_target(target: &AsyncWakerData) {
+    // Urgent handlers must never touch kernel state. Reject the whole wake
+    // before marking the WakeSet bit so a rejected urgent wake cannot leave a
+    // stale readiness bit behind while the executor task stays blocked.
+    if crate::interrupt::in_urgent_interrupt() {
+        return;
+    }
     let _ = target.wake_set.wake(target.task_index);
     let _ = preempt::signal_async_wake();
 }
