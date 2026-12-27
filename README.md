@@ -2,11 +2,12 @@
 
 NANO-RX is a minimal `#![no_std]` Rust RTOS. This repository contains **one
 firmware target** (the QEMU MPS2 AN386 in [`firmware/`](firmware/)) built as
-nine images:
+ten images:
 
 > **The firmware images to run are:**
 >
 > ```text
+> target\firmware\qemu-shell.elf              interactive UART shell (help, uptime, tasks, errors)
 > target\firmware\qemu-preempt-priority.elf   fixed-priority preemption test
 > target\firmware\qemu-preempt-mutex.elf      blocking mutex with priority inheritance
 > target\firmware\qemu-preempt-queue.elf      blocking queue and ISR-safe send test
@@ -25,8 +26,10 @@ nine images:
 The **preemptive scheduler is NANO-RX's main API**: static tasks with fixed
 priorities, `PendSV` context switching, tick-based sleep, a blocking mutex with
 priority inheritance, and a fixed-size message queue with an interrupt-safe
-send. The cooperative executor remains supported and working as a compatibility
-path; `qemu-m3` exercises it, and it has no new features. See
+send. On top of it, `qemu-shell` adds an interrupt-driven UART0 receive driver,
+a no-heap line editor and shell task, and read-only task/stack diagnostics. The
+cooperative executor remains supported and working as a compatibility path;
+`qemu-m3` exercises it, and it has no new features. See
 [Main API: preemptive tasks](#main-api-preemptive-tasks) below.
 
 To keep the project small and easy to track, the earlier STM32F446RE examples
@@ -43,13 +46,13 @@ the Arm `thumbv7em-none-eabihf` target.
 | Check | Status |
 | --- | --- |
 | `cargo fmt --all -- --check` | Passes |
-| `cargo test --workspace --locked` | Passes: 97 host tests (61 kernel unit + 36 integration) |
+| `cargo test --workspace --locked` | Passes: 104 host tests (68 kernel unit + 36 integration) |
 | `cargo clippy --workspace --release --locked -- -D warnings` | Passes |
-| Target clippy for the firmware | Passes (all nine binaries) |
-| `tools/build.ps1` | Passes: builds and verifies `qemu-m3`, `qemu-preempt-yield`, `qemu-preempt-slice`, `qemu-preempt-sleep`, `qemu-preempt-overflow`, `qemu-preempt-priority`, `qemu-preempt-mutex`, `qemu-preempt-queue`, and `qemu-preempt-isr-sleep` |
+| Target clippy for the firmware | Passes (all ten binaries) |
+| `tools/build.ps1` | Passes: builds and verifies `qemu-m3`, `qemu-preempt-yield`, `qemu-preempt-slice`, `qemu-preempt-sleep`, `qemu-preempt-overflow`, `qemu-preempt-priority`, `qemu-preempt-mutex`, `qemu-preempt-queue`, `qemu-preempt-isr-sleep`, and `qemu-shell` |
 | `tests/verify_image.ps1` | Passes for all built `target\firmware\*.{elf,bin}` |
 | `PendSV`/`SVCall` disassembly | Inspected with `llvm-objdump` in `qemu-preempt-sleep.elf`, `qemu-preempt-overflow.elf`, `qemu-preempt-priority.elf`, and `qemu-preempt-mutex.elf`; frame save/restore, BASEPRI start sequence, outgoing-stack canary/PSP checks, and priority selection path confirmed |
-| Execution in QEMU | **NOT RUN** here (`qemu-system-arm` is not installed). User-reported external QEMU 8.2.2 run: `qemu-m3`, `qemu-preempt-yield`, `qemu-preempt-slice`, `qemu-preempt-sleep` pass. `qemu-preempt-overflow`, `qemu-preempt-priority`, `qemu-preempt-mutex`, `qemu-preempt-queue`, and `qemu-preempt-isr-sleep` were added later and are **NOT RUN** externally. |
+| Execution in QEMU | **NOT RUN** here (`qemu-system-arm` is not installed). User-reported external QEMU 8.2.2 run: `qemu-m3`, `qemu-preempt-yield`, `qemu-preempt-slice`, `qemu-preempt-sleep` pass. `qemu-preempt-overflow`, `qemu-preempt-priority`, `qemu-preempt-mutex`, `qemu-preempt-queue`, `qemu-preempt-isr-sleep`, and `qemu-shell` were added later and are **NOT RUN** externally. |
 | Physical hardware | **Not applicable** — no hardware target is kept in this repository |
 
 The host tests execute on the x86_64 host. Target compilation only builds and
@@ -69,24 +72,31 @@ cargo fmt --all -- --check
 cargo test --workspace --locked
 cargo clippy --workspace --release --locked -- -D warnings
 
-# Build and verify all nine QEMU firmware images.
-# Output: target\firmware\{qemu-m3,qemu-preempt-yield,qemu-preempt-slice,qemu-preempt-sleep,qemu-preempt-overflow,qemu-preempt-priority,qemu-preempt-mutex,qemu-preempt-queue,qemu-preempt-isr-sleep}.elf
+# Build and verify all ten QEMU firmware images.
+# Output: target\firmware\{qemu-m3,qemu-preempt-yield,qemu-preempt-slice,qemu-preempt-sleep,qemu-preempt-overflow,qemu-preempt-priority,qemu-preempt-mutex,qemu-preempt-queue,qemu-preempt-isr-sleep,qemu-shell}.elf
 # (run the .elf files) and matching .bin files (inspection only).
 powershell -NoProfile -ExecutionPolicy Bypass -File .\tools\build.ps1
 ```
 
 ### Run in QEMU manually
 
-Use the same QEMU flags for any of the nine ELF files, for example the
-preemptive mutex image:
+Use the same QEMU flags for any of the nine exit-based ELF files, for example
+the preemptive mutex image:
 
 ```powershell
 qemu-system-arm -machine mps2-an386 -cpu cortex-m4 -display none -serial stdio -monitor none -semihosting-config enable=on,target=native -icount shift=0,sleep=off -kernel target\firmware\qemu-preempt-mutex.elf
 ```
 
-Or use the harness, which runs all nine images, applies a per-image timeout,
-continues after a failure, checks each output and exit code, and writes
-`target\qemu-results.log`:
+For the interactive shell, use the helper script (it builds unless `-SkipBuild`
+is passed and connects the terminal to the serial console):
+
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File .\tools\run_shell.ps1
+```
+
+Or use the harness, which runs the nine exit-based images plus an interactive
+serial test of `qemu-shell`, applies a timeout, continues after a failure,
+checks each output/reply, and writes `target\qemu-results.log`:
 
 ```powershell
 powershell -NoProfile -ExecutionPolicy Bypass -File .\tools\test_qemu.ps1
@@ -155,17 +165,28 @@ The preemptive images then print their own scenario summary and final marker:
   end of its stack and yields; `PendSV` must report `FaultCode::StackOverflow`
   with task A's ID and halt before task B runs; final marker
   `QEMU-PREEMPT-OVERFLOW RESULT: PASS`.
+- `qemu-shell`: boots the same 12 self-tests, enables the UART0 RX interrupt
+  (IRQ 0), and starts a highest-priority shell task plus two sleeping demo
+  tasks. The RX handler queues each received byte with `send_from_isr` and
+  counts dropped/overrun bytes. The shell task blocks on that queue and handles
+  echo, backspace, CR/LF/CRLF, overlong lines, and unknown commands with no
+  heap. Commands are `help`, `uptime`, `tasks` (ID, state, priority, and
+  fill-pattern peak stack use), and `errors` (kernel error/fault state and UART
+  RX loss counters). It prints `QEMU-SHELL READY` and a `nano-rx> ` prompt and
+  runs until QEMU is stopped; the automated harness feeds commands over serial
+  stdin, verifies each reply, then terminates QEMU at the test timeout.
 
 The cooperative compatibility image `qemu-m3` prints `QEMU-M3 RESULT: PASS`
 after its six-task cooperative scenario passes.
 
-Every image exits 0 only if its self-tests and scenario checks pass. These
+Every exit-based image exits 0 only if its self-tests and scenario checks pass;
+`qemu-shell` stays interactive and is checked by its serial transcript. These
 outputs have **not** been observed in this environment because QEMU is not
 installed. The user reported that `qemu-m3`, `qemu-preempt-yield`,
 `qemu-preempt-slice`, and `qemu-preempt-sleep` pass in an external QEMU 8.2.2
 run; `qemu-preempt-overflow`, `qemu-preempt-priority`, `qemu-preempt-mutex`,
-`qemu-preempt-queue`, and `qemu-preempt-isr-sleep` have not been run
-externally.
+`qemu-preempt-queue`, `qemu-preempt-isr-sleep`, and `qemu-shell` have not been
+run externally.
 
 ## Repository layout
 
@@ -183,7 +204,8 @@ externally.
 |       |-- preempt.rs         Safe preemptive scheduler state (Schedule + SPs/bounds/priorities/mutex blocking)
 |       |-- mutex.rs           Mutex owner/waiter state and error types
 |       |-- queue.rs           Fixed-size message queue state and error types
-|       |-- stack.rs           Stack bounds, canary, and overflow-check helpers
+|       |-- shell.rs           Fixed-buffer line editor and shell command parser
+|       |-- stack.rs           Stack bounds, canary, fill pattern, peak-use scan
 |       |-- context.rs         Safe Cortex-M initial stack frame builder
 |       |-- executor.rs        Cooperative executor (compatibility path), idle loop, step/run
 |       |-- notification.rs    IrqSignal mailbox and notification semantics
@@ -199,7 +221,7 @@ externally.
 |           |-- interrupt.rs   CortexMPlatform (PRIMASK critical sections)
 |           |-- idle.rs        WFI wrapper
 |           |-- context.rs     PendSV/SVCall context switch assembly
-|           |-- preempt.rs     Preemptive runtime, spawn/start/yield
+|           |-- preempt.rs     Preemptive runtime, spawn/start/yield, read-only task snapshots
 |           `-- fault.rs       [FAULT]/[STACK OVERFLOW]/[PANIC] capture, reporters, trampolines
 |-- platforms/
 |   `-- mps2-an386/            QEMU MPS2 AN386 platform crate (mps2_an386)
@@ -213,6 +235,8 @@ externally.
 |       |-- lib.rs
 |       |-- boot.rs            Shared boot preparation and self-tests
 |       |-- preempt_test.rs    Integer/FPU register-preservation probe assembly
+|       |-- uart_rx.rs         Interrupt-driven UART0 RX queue and loss counters
+|       |-- bin/qemu-shell.rs  Interactive shell image (shell + two demo tasks)
 |       |-- bin/qemu-preempt-priority.rs  Fixed-priority preemption test image
 |       |-- bin/qemu-preempt-mutex.rs     Blocking mutex priority-inheritance test image
 |       |-- bin/qemu-preempt-queue.rs     Blocking queue and ISR-safe send test image
@@ -227,8 +251,9 @@ externally.
 |   |-- verify_image.ps1       Host-only ELF/BIN structural checks
 |   `-- runtime/               Host integration tests for the kernel
 |-- tools/
-|   |-- build.ps1              Builds and verifies all nine QEMU images
-|   |-- test_qemu.ps1          Runs all nine images under QEMU, saves qemu-results.log
+|   |-- build.ps1              Builds and verifies all ten QEMU images
+|   |-- test_qemu.ps1          Runs nine exit images plus the interactive shell test, saves qemu-results.log
+|   |-- run_shell.ps1          Launches qemu-shell interactively on the terminal
 |   `-- common.ps1             Tool lookup helpers
 |-- README.md
 |-- ARCHITECTURE.md
@@ -284,6 +309,11 @@ preempt::start();
   non-blocking send safe from an interrupt (it returns `QueueError::Full` when
   full). Blocking operations from interrupt context return
   `QueueError::InterruptContext`.
+- `preempt::spawn` fills each static task stack with `STACK_FILL_PATTERN`
+  before writing the canary and initial frame. `preempt::task_count()` and
+  `preempt::task_info(TaskId)` expose a safe read-only snapshot (ID, state,
+  base/effective priority, and peak stack words/bytes scanned from the fill
+  pattern) without changing scheduler state.
 - When no task is ready, the runtime switches to its built-in idle task, which
   executes `WFI` on its own static stack.
 - Every `PendSV` switch checks the outgoing stack's low-end canary and saved
@@ -331,7 +361,7 @@ stack. There is still no heap, filesystem, networking, or bootloader.
 
 ## Firmware behavior
 
-All nine images run on the QEMU `mps2-an386` machine and share the boot path:
+All ten images run on the QEMU `mps2-an386` machine and share the boot path:
 
 1. `cortex-m-rt` initializes `.data`/`.bss`, enables the FPU, and calls `main`.
 2. `cortex_m_arch::boot::init()` sets VTOR, enables configurable fault
@@ -398,8 +428,20 @@ Then each image runs its own scenario:
   the `PendSV` pending bit and never overwrites LOW's recorded sleep action,
   LOW stays asleep and must resume at least 50 ticks later. It prints
   `QEMU-PREEMPT-ISR-SLEEP RESULT: PASS`/`FAIL` and exits 0/1.
+- `qemu-shell`: enables the UART0 RX interrupt and starts a highest-priority
+  shell task (priority 3) plus two sleeping demo tasks (priorities 2 and 1).
+  The `UART0RX` handler drains `RXFULL` into a 64-entry preemptive queue with
+  `send_from_isr`, counts full-queue drops and UART overruns, and clears the
+  latched `INTSTATUS.RX` bit. The shell task blocks on that queue and edits
+  lines with the fixed 64-byte `kernel::shell::LineEditor` (echo, backspace,
+  CR/LF/CRLF, overlong-line error, unknown-command reply). `help`, `uptime`,
+  `tasks`, and `errors` print kernel uptime, task snapshots with peak stack
+  use, and kernel/UART error counters. It prints `QEMU-SHELL READY` and a
+  prompt and runs until QEMU is stopped; the harness feeds commands through
+  serial stdin and checks each reply before terminating QEMU.
 
-All images exit through semihosting with status 0 on pass and 1 on failure.
+The nine exit-based images exit through semihosting with status 0 on pass and 1
+on failure. `qemu-shell` is interactive and has no exit command.
 
 ## Documentation map
 

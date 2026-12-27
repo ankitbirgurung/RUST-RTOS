@@ -1,25 +1,27 @@
 # Tests and Verification
 
 The project has three host-side verification layers, one emulator harness that
-is written but not yet executed, and one firmware package built as nine images:
+is written but not yet executed, and one firmware package built as ten images:
 
 1. **Host runtime/unit tests** in `tests/runtime/` and `kernel` exercise the
    hardware-independent kernel with a simulated clock and platform. The
    `kernel::preempt` tests cover the main preemptive scheduler API (priorities,
-   stack checks, sleep, mutex, queue); the executor tests cover the cooperative
-   compatibility path.
+   stack checks, fill-pattern stack peaks, read-only task snapshots, sleep,
+   mutex, queue); `kernel::shell` tests line editing and command parsing; the
+   executor tests cover the cooperative compatibility path.
 2. **Firmware self-tests** in `kernel` and `platforms/mps2-an386` are real
-   startup tests compiled into all nine images
-   (`qemu-preempt-priority`, `qemu-preempt-mutex`, `qemu-preempt-queue`,
-   `qemu-preempt-isr-sleep`, `qemu-preempt-sleep`, `qemu-preempt-slice`,
-   `qemu-preempt-yield`, `qemu-preempt-overflow`, and the cooperative
-   compatibility image `qemu-m3`). The kernel cases also run
-   as a host unit test; the MPS2 platform cases require MPS2 core registers,
-   UART0, SysTick, and Timer0/NVIC.
+   startup tests compiled into all ten images
+   (`qemu-shell`, `qemu-preempt-priority`, `qemu-preempt-mutex`,
+   `qemu-preempt-queue`, `qemu-preempt-isr-sleep`, `qemu-preempt-sleep`,
+   `qemu-preempt-slice`, `qemu-preempt-yield`, `qemu-preempt-overflow`, and the
+   cooperative compatibility image `qemu-m3`). The kernel cases also run as a
+   host unit test; the MPS2 platform cases require MPS2 core registers, UART0,
+   SysTick, and Timer0/NVIC.
 3. **Host image verification** in `tests/verify_image.ps1` checks the structure
    of each built `target/firmware/*.{elf,bin}`.
-4. **QEMU regression harness** in `tools/test_qemu.ps1` runs all nine
-   `target/firmware/*.elf` images, checks output and exit code, and writes
+4. **QEMU regression harness** in `tools/test_qemu.ps1` runs the nine
+   exit-based `target/firmware/*.elf` images, checks output and exit code,
+   drives `qemu-shell` through serial stdin/stdout with a timeout, and writes
    `target/qemu-results.log`. **It has not been executed against QEMU in this
    environment** because QEMU is not installed.
 
@@ -31,7 +33,7 @@ Run all workspace tests from the repository root:
 cargo test --workspace --locked
 ```
 
-This runs **97 tests**: 61 unit tests inside `kernel` plus 36 integration tests
+This runs **104 tests**: 68 unit tests inside `kernel` plus 36 integration tests
 in `tests/runtime/`. The integration package has no library or binary; it
 declares six test targets:
 
@@ -44,17 +46,18 @@ declares six test targets:
 | `tests/runtime/tests/sleep_wake_tests.rs` | Exact deadline expiry, simultaneous sleeping wake-ups in round-robin order, mixed timer/notification wake-ups, idle with only waiting tasks, zero-tick sleep as yield, and deadline anchored at action application rather than poll start. |
 | `tests/runtime/tests/timer_tests.rs` | Tick/ms conversion and saturation, `MAX_SLEEP_TICKS` clamp, wraparound-safe deadline arithmetic, a full sleep across the `u32` wrap, the exact-deadline boundary, mixed long/short deadlines, `MAX_SLEEP_TICKS`/`2^31`/`u32::MAX` boundary clamping, and a `2^31`-tick sleep request clamped through the executor. |
 
-The 61 `kernel` unit tests are:
+The 68 `kernel` unit tests are:
 
 | Module | Count | Focus |
 | --- | ---: | --- |
 | `kernel::diag::tests` | 9 | Error-code round trips/severity, `FaultCode` round trips/mapping/severity, fatal-error promotion to fault fields, diagnostics error and fault recording, task-state snapshots, read-only snapshots with self-test summary, runtime counter reset preserving errors/faults/self-tests, boot banner identity, diagnostics report formatting. |
 | `kernel::selftest::tests` | 10 | Report counts/readiness, required vs optional skips, no-pass degradation, overflow as failure, runner output, `SelfTestRunner` reporting, `READY`/`DEGRADED`/`FAULT` status mapping, and `KERNEL_CASES` passing/repeatability on the host. |
 | `kernel::context::tests` | 4 | Initial extended-frame layout, ARMv7-M basic-before-FP offsets from stack top (`r0 -0x68`, `lr -0x54`, `pc -0x50`, `xPSR -0x4C`, `s0-s15 -0x48..-0x0C`, `FPSCR -0x08`, reserved `-0x04`, saved PSP top `-0xD0`), `EXC_RETURN`/`xPSR`/PC/argument values, 8-byte PSP alignment, top-of-stack placement, and rejection of too-small or misaligned stacks. |
-| `kernel::preempt::tests` | 15 | `PreemptScheduler` start/switch rotation and saved stack pointers, capacity/empty-start errors, per-task stack-bounds and priority registration, stack-check detection of corrupted canaries and out-of-bounds saved SPs, sleep/deadline handling through `Schedule`, selection of idle when all tasks sleep followed by wake-up at the real tick passed to `switch_from_idle`, highest-priority selection and preemption of a lower-priority task when a higher-priority sleeper wakes, round-robin rotation among equal priorities, priority 0 running ahead of idle while idle wakes the highest-priority ready task, blocking mutex acquisition with owner priority inheritance and highest-priority handoff, equal-priority tie-breaking by task ID, rejection of recursive, nested, non-owner, and interrupt-context operations, queue blocking on empty receive/full send, highest-priority waiter wakeup, non-blocking send, and rejection of blocking queue operations from interrupt context. |
+| `kernel::preempt::tests` | 16 | `PreemptScheduler` start/switch rotation and saved stack pointers, capacity/empty-start errors, per-task stack-bounds and priority registration, stack-check detection of corrupted canaries and out-of-bounds saved SPs, sleep/deadline handling through `Schedule`, selection of idle when all tasks sleep followed by wake-up at the real tick passed to `switch_from_idle`, highest-priority selection and preemption of a lower-priority task when a higher-priority sleeper wakes, round-robin rotation among equal priorities, priority 0 running ahead of idle while idle wakes the highest-priority ready task, blocking mutex acquisition with owner priority inheritance and highest-priority handoff, equal-priority tie-breaking by task ID, rejection of recursive, nested, non-owner, and interrupt-context operations, queue blocking on empty receive/full send, highest-priority waiter wakeup, non-blocking send, rejection of blocking queue operations from interrupt context, and read-only `task_info` snapshots with fill-pattern stack peaks. |
 | `kernel::mutex::tests` | 2 | Owner/waiter bitmask round trips and rejection of out-of-range task IDs. |
 | `kernel::queue::tests` | 2 | FIFO ring-buffer behavior with wrap-around and full/empty handling, and separate send/receive waiter masks with out-of-range ID rejection. |
-| `kernel::stack::tests` | 5 | Stack-bounds validation, usable `[low + 4, high)` PSP range, intact-canary/in-bounds acceptance, corrupted-canary and out-of-bounds failures, and the 79-word minimum stack (1 canary + 52 initial-frame + 26 PendSV-save words). |
+| `kernel::shell::tests` | 5 | Printable ASCII storage/echo, backspace/delete editing without underflow, CR/LF/CRLF single termination, overlong-line flagging and backspace recovery, and exact command parsing with whitespace trimming and unknown commands. |
+| `kernel::stack::tests` | 6 | Stack-bounds validation, usable `[low + 4, high)` PSP range, intact-canary/in-bounds acceptance, corrupted-canary and out-of-bounds failures, fill-pattern peak word counting above the canary, and the 79-word minimum stack (1 canary + 52 initial-frame + 26 PendSV-save words). |
 | `kernel::scheduler::tests` | 9 | Running state until apply, no double selection, capacity exhaustion, invalid slot/state errors, zero-tick sleep as yield, pending notification preserved across sleep, oversized sleep clamping and deadline ordering. |
 | `kernel::time::tests` | 5 | Tick units, clamping to `MAX_SLEEP_TICKS`, wraparound ordering, exact deadline, maximum sleep not immediately expired. |
 
@@ -90,7 +93,7 @@ failure or overflow prints `FAULT`; no passes or a required skip prints
 
 ### Kernel cases (`KERNEL_CASES`)
 
-Run on the MPS2 target by all nine images; also run by
+Run on the MPS2 target by all ten images; also run by
 `kernel::selftest::tests::kernel_cases_pass_on_host`.
 
 | Case | Focus |
@@ -104,7 +107,7 @@ Run on the MPS2 target by all nine images; also run by
 
 ### MPS2 platform cases (`mps2_an386::selftest::CASES`)
 
-Run by all nine images after the kernel cases. They touch real core registers,
+Run by all ten images after the kernel cases. They touch real core registers,
 UART0, SysTick, and Timer0/NVIC.
 
 | Case | Focus |
@@ -169,6 +172,16 @@ passed, 0 failed, 0 skipped before running its scenario.
   recorded sleep, so LOW must resume at least 50 ticks later; final marker
   `QEMU-PREEMPT-ISR-SLEEP RESULT: PASS`. Fails before the `try_send` fix and
   passes after it.
+- `qemu-shell`: enables the UART0 RX interrupt and spawns a priority-3 shell
+  task plus priority-2 heartbeat and priority-1 worker demo tasks. `UART0RX`
+  queues each byte with `send_from_isr` into a 64-entry queue, counts full-queue
+  drops and UART overruns, and clears the latched RX status. The shell blocks on
+  the queue and uses the 64-byte `kernel::shell::LineEditor` for echo,
+  backspace, CR/LF/CRLF, overlong-line, and unknown-command handling. `help`,
+  `uptime`, `tasks` (ID, state, priority, peak stack use via
+  `preempt::task_info`), and `errors` (kernel diagnostics plus UART loss
+  counters) are checked through serial stdin/stdout by the harness; the image
+  runs until QEMU is stopped.
 
 ## Host-side image verification
 
@@ -178,7 +191,7 @@ not a substitute for QEMU.
 
 ### Running
 
-Build and verify all nine images:
+Build and verify all ten images:
 
 ```powershell
 powershell -NoProfile -ExecutionPolicy Bypass -File .\tools\build.ps1
@@ -287,6 +300,12 @@ out, exited non-zero, or missed its marker.
 | `qemu-preempt-mutex.elf` | Exit 0 | Same boot checks plus `QEMU-PREEMPT-MUTEX RESULT: PASS` after the priority-inheritance, handoff, error, and event-order checks. |
 | `qemu-preempt-queue.elf` | Exit 0 | Same boot checks plus `QEMU-PREEMPT-QUEUE RESULT: PASS` after the blocking send/receive and Timer0 interrupt-send checks. |
 | `qemu-preempt-isr-sleep.elf` | Exit 0 | Same boot checks plus `QEMU-PREEMPT-ISR-SLEEP RESULT: PASS` after verifying the ISR send preserved LOW's recorded sleep for at least 50 ticks. |
+| `qemu-shell.elf` | Interactive, stopped by test timeout | Boot checks plus `QEMU-SHELL READY`/`nano-rx> `, then serial-driven replies for backspace-edited `help`, `uptime`, `tasks` (3 tasks with states, priorities, nonzero peak stack), `errors` (0 kernel errors, 0 dropped/overrun), `bogus` (unknown), and an 80-character line (too long). |
+
+The harness starts `qemu-shell` with stdin/stdout pipes, sends commands one
+byte at a time with a short delay (QEMU's Windows stdio backend can drop input
+while the UART receive buffer is full), waits for each reply up to the overall
+timeout, and kills QEMU when the test completes. The shell has no exit command.
 
 **Current status:** QEMU is not installed in this environment, so the harness
 has been syntax-checked and run only far enough to confirm it reports the
@@ -295,7 +314,7 @@ missing executable cleanly. It has not run any image and has not produced
 `qemu-preempt-yield`, `qemu-preempt-slice`, and `qemu-preempt-sleep` pass in an
 external QEMU 8.2.2 run; they have not been run in this environment.
 `qemu-preempt-overflow`, `qemu-preempt-priority`, `qemu-preempt-mutex`,
-`qemu-preempt-queue`, `qemu-preempt-isr-sleep`, and images added/changed later
-are not covered by that external run. See
+`qemu-preempt-queue`, `qemu-preempt-isr-sleep`, `qemu-shell`, and images
+added/changed later are not covered by that external run. See
 [DEVELOPMENT.md](../DEVELOPMENT.md#qemu-regression) for the exact command, flags,
 and expected output.
