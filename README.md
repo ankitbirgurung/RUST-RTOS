@@ -30,7 +30,7 @@ the Arm `thumbv7em-none-eabihf` target.
 | Check | Status |
 | --- | --- |
 | `cargo fmt --all -- --check` | Passes |
-| `cargo test --workspace --locked` | Passes: 75 host tests (39 kernel unit + 36 integration) |
+| `cargo test --workspace --locked` | Passes: 76 host tests (40 kernel unit + 36 integration) |
 | `cargo clippy --workspace --release --locked -- -D warnings` | Passes |
 | Target clippy for the firmware | Passes (all three binaries) |
 | `tools/build.ps1` | Passes: builds and verifies `qemu-m3`, `qemu-preempt-yield`, and `qemu-preempt-slice` |

@@ -13,17 +13,24 @@
 //! | 1 | padding to keep the frame 8-byte aligned |
 //! | 2..18 | saved `s16`..`s31` (zeroed initially) |
 //! | 18..26 | saved `r4`..`r11` (zeroed initially) |
-//! | 26..42 | hardware-stacked `s0`..`s15` (zeroed initially) |
-//! | 42 | `FPSCR` (zero) |
-//! | 43 | reserved word (zero) |
-//! | 44 | `r0` (task argument) |
-//! | 45 | `r1` (zero) |
-//! | 46 | `r2` (zero) |
-//! | 47 | `r3` (zero) |
-//! | 48 | `r12` (zero) |
-//! | 49 | `lr` (zero; task entries never return) |
-//! | 50 | `pc` (entry point with the Thumb bit set) |
-//! | 51 | `xPSR` (`0x0100_0000`, Thumb state) |
+//! | 26 | `r0` (task argument) |
+//! | 27 | `r1` (zero) |
+//! | 28 | `r2` (zero) |
+//! | 29 | `r3` (zero) |
+//! | 30 | `r12` (zero) |
+//! | 31 | `lr` (zero; task entries never return) |
+//! | 32 | `pc` (entry point with the Thumb bit set) |
+//! | 33 | `xPSR` (`0x0100_0000`, Thumb state) |
+//! | 34..50 | hardware-stacked `s0`..`s15` (zeroed initially) |
+//! | 50 | `FPSCR` (zero) |
+//! | 51 | reserved word (zero) |
+//!
+//! The last 26 words are the ARMv7-M extended exception frame. Its basic
+//! registers (`r0`..`r3`, `r12`, `lr`, `pc`, `xPSR`) come first at the lowest
+//! addresses, followed by `s0`..`s15`, `FPSCR`, and the reserved word. The
+//! frame is 0xD0 bytes from the saved PSP to the stack top, so relative to the
+//! stack top the basic registers are at `r0 = -0x68`, `lr = -0x54`,
+//! `pc = -0x50`, and `xPSR = -0x4C`; `s0`..`s15` occupy `-0x48`..`-0x0C`.
 
 /// `EXC_RETURN` for a return to Thread mode using PSP with an extended
 /// floating-point frame (bit 4 clear, bit 2 set).
@@ -46,20 +53,22 @@ pub const WORD_PADDING: usize = 1;
 pub const WORD_S16_S31: usize = 2;
 /// Word offset of the first saved `r4` register (`r4`..`r11` follow).
 pub const WORD_R4_R11: usize = 18;
-/// Word offset of the first hardware-stacked `s0` register.
-pub const WORD_S0_S15: usize = 26;
-/// Word offset of `FPSCR`.
-pub const WORD_FPSCR: usize = 42;
-/// Word offset of the reserved hardware-frame word.
-pub const WORD_RESERVED: usize = 43;
 /// Word offset of `r0`.
-pub const WORD_R0: usize = 44;
+pub const WORD_R0: usize = 26;
+/// Word offset of `r12`.
+pub const WORD_R12: usize = 30;
 /// Word offset of `lr`.
-pub const WORD_LR: usize = 49;
+pub const WORD_LR: usize = 31;
 /// Word offset of `pc`.
-pub const WORD_PC: usize = 50;
+pub const WORD_PC: usize = 32;
 /// Word offset of `xPSR`.
-pub const WORD_XPSR: usize = 51;
+pub const WORD_XPSR: usize = 33;
+/// Word offset of the first hardware-stacked `s0` register.
+pub const WORD_S0_S15: usize = 34;
+/// Word offset of `FPSCR`.
+pub const WORD_FPSCR: usize = 50;
+/// Word offset of the reserved hardware-frame word.
+pub const WORD_RESERVED: usize = 51;
 
 /// Writes an initial extended exception frame at the top of `stack`.
 ///
@@ -111,16 +120,42 @@ mod tests {
         assert_eq!(frame[WORD_EXC_RETURN] & 0x10, 0);
         assert_eq!(frame[WORD_PADDING], 0);
         assert!(frame[WORD_S16_S31..WORD_R4_R11].iter().all(|&w| w == 0));
-        assert!(frame[WORD_R4_R11..WORD_S0_S15].iter().all(|&w| w == 0));
-        assert!(frame[WORD_S0_S15..WORD_FPSCR].iter().all(|&w| w == 0));
-        assert_eq!(frame[WORD_FPSCR], 0);
-        assert_eq!(frame[WORD_RESERVED], 0);
+        assert!(frame[WORD_R4_R11..WORD_R0].iter().all(|&w| w == 0));
         assert_eq!(frame[WORD_R0], 0xCAFE_BABE);
-        assert!(frame[WORD_R0 + 1..WORD_LR].iter().all(|&w| w == 0));
+        assert!(frame[WORD_R0 + 1..WORD_PC].iter().all(|&w| w == 0));
+        assert_eq!(frame[WORD_R12], 0);
         assert_eq!(frame[WORD_LR], 0);
         assert_eq!(frame[WORD_PC], 0x0000_1235);
         assert_eq!(frame[WORD_XPSR], INITIAL_XPSR);
         assert_eq!(frame[WORD_XPSR] & (1 << 24), 1 << 24);
+        assert!(frame[WORD_S0_S15..WORD_FPSCR].iter().all(|&w| w == 0));
+        assert_eq!(frame[WORD_FPSCR], 0);
+        assert_eq!(frame[WORD_RESERVED], 0);
+    }
+
+    #[test]
+    fn initial_frame_matches_arm_extended_frame_offsets() {
+        let mut stack = AlignedStack([0; 1024]);
+        let top = stack.0.as_ptr() as usize + core::mem::size_of_val(&stack.0);
+        let sp = write_initial_frame(&mut stack.0, 0x0000_1234, 0xCAFE_BABE).unwrap();
+
+        // The extended frame is 0x68 bytes: basic registers at the low end,
+        // then s0-s15, FPSCR, and the reserved word at the high end.
+        assert_eq!(top - sp, 0xD0);
+        assert_eq!(sp + WORD_EXC_RETURN * 4, top - 0xD0);
+        assert_eq!(sp + WORD_R0 * 4, top - 0x68);
+        assert_eq!(sp + (WORD_R0 + 1) * 4, top - 0x64);
+        assert_eq!(sp + WORD_R12 * 4, top - 0x58);
+        assert_eq!(sp + WORD_LR * 4, top - 0x54);
+        assert_eq!(sp + WORD_PC * 4, top - 0x50);
+        assert_eq!(sp + WORD_XPSR * 4, top - 0x4C);
+        assert_eq!(sp + WORD_S0_S15 * 4, top - 0x48);
+        assert_eq!(sp + WORD_FPSCR * 4, top - 0x08);
+        assert_eq!(sp + WORD_RESERVED * 4, top - 0x04);
+        assert_eq!(WORD_R0, WORD_R4_R11 + 8);
+        assert_eq!(WORD_XPSR + 1, WORD_S0_S15);
+        assert_eq!(WORD_FPSCR + 1, WORD_RESERVED);
+        assert_eq!(WORD_RESERVED + 1, INITIAL_FRAME_WORDS);
     }
 
     #[test]

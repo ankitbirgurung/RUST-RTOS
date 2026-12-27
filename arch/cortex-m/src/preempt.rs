@@ -80,9 +80,10 @@ pub fn start() -> ! {
 
     // SAFETY: `initial_sp` was built by `kernel::context::write_initial_frame`
     // for this architecture, points to a persistent static task stack, and
-    // `start` is called once after all tasks are registered with interrupts
-    // masked. The assembly sets PSP, enables interrupts, and exception-returns
-    // into the task using its saved EXC_RETURN.
+    // `start` is called once after all tasks are registered. The assembly
+    // masks interrupts, sets PSP and BASEPRI so PendSV cannot run before the
+    // task starts, enables interrupts, and exception-returns into the task
+    // through SVCall using its saved EXC_RETURN.
     unsafe {
         cortex_m_arch_start_first_task(initial_sp);
     }

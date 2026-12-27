@@ -26,7 +26,7 @@ Run all workspace tests from the repository root:
 cargo test --workspace --locked
 ```
 
-This runs **75 tests**: 39 unit tests inside `kernel` plus 36 integration tests
+This runs **76 tests**: 40 unit tests inside `kernel` plus 36 integration tests
 in `tests/runtime/`. The integration package has no library or binary; it
 declares six test targets:
 
@@ -39,13 +39,13 @@ declares six test targets:
 | `tests/runtime/tests/sleep_wake_tests.rs` | Exact deadline expiry, simultaneous sleeping wake-ups in round-robin order, mixed timer/notification wake-ups, idle with only waiting tasks, zero-tick sleep as yield, and deadline anchored at action application rather than poll start. |
 | `tests/runtime/tests/timer_tests.rs` | Tick/ms conversion and saturation, `MAX_SLEEP_TICKS` clamp, wraparound-safe deadline arithmetic, a full sleep across the `u32` wrap, the exact-deadline boundary, mixed long/short deadlines, `MAX_SLEEP_TICKS`/`2^31`/`u32::MAX` boundary clamping, and a `2^31`-tick sleep request clamped through the executor. |
 
-The 39 `kernel` unit tests are:
+The 40 `kernel` unit tests are:
 
 | Module | Count | Focus |
 | --- | ---: | --- |
 | `kernel::diag::tests` | 9 | Error-code round trips/severity, `FaultCode` round trips/mapping/severity, fatal-error promotion to fault fields, diagnostics error and fault recording, task-state snapshots, read-only snapshots with self-test summary, runtime counter reset preserving errors/faults/self-tests, boot banner identity, diagnostics report formatting. |
 | `kernel::selftest::tests` | 10 | Report counts/readiness, required vs optional skips, no-pass degradation, overflow as failure, runner output, `SelfTestRunner` reporting, `READY`/`DEGRADED`/`FAULT` status mapping, and `KERNEL_CASES` passing/repeatability on the host. |
-| `kernel::context::tests` | 3 | Initial extended-frame layout, `EXC_RETURN`/`xPSR`/PC/argument values, 8-byte PSP alignment, top-of-stack placement, and rejection of too-small or misaligned stacks. |
+| `kernel::context::tests` | 4 | Initial extended-frame layout, ARMv7-M basic-before-FP offsets from stack top (`r0 -0x68`, `lr -0x54`, `pc -0x50`, `xPSR -0x4C`, `s0-s15 -0x48..-0x0C`, `FPSCR -0x08`, reserved `-0x04`, saved PSP top `-0xD0`), `EXC_RETURN`/`xPSR`/PC/argument values, 8-byte PSP alignment, top-of-stack placement, and rejection of too-small or misaligned stacks. |
 | `kernel::preempt::tests` | 3 | `PreemptScheduler` start/switch rotation and saved stack pointers, capacity/empty-start errors, and sleep/deadline handling through `Schedule`. |
 | `kernel::scheduler::tests` | 9 | Running state until apply, no double selection, capacity exhaustion, invalid slot/state errors, zero-tick sleep as yield, pending notification preserved across sleep, oversized sleep clamping and deadline ordering. |
 | `kernel::time::tests` | 5 | Tick units, clamping to `MAX_SLEEP_TICKS`, wraparound ordering, exact deadline, maximum sleep not immediately expired. |

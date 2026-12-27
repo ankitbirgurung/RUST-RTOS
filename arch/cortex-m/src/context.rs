@@ -9,9 +9,10 @@
 //! 1. `EXC_RETURN` and an alignment padding word,
 //! 2. `s16`..`s31` when `EXC_RETURN` bit 4 is clear (FP frame present),
 //! 3. `r4`..`r11`,
-//! 4. the hardware exception frame (`s0`..`s15`, `FPSCR`, reserved, and
-//!    `r0`..`r3`, `r12`, `lr`, `pc`, `xPSR` when FP is active; otherwise the
-//!    basic eight-word frame).
+//! 4. the hardware exception frame, in ARMv7-M order: the basic eight words
+//!    (`r0`..`r3`, `r12`, `lr`, `pc`, `xPSR`) at the lowest addresses, then
+//!    `s0`..`s15`, `FPSCR`, and the reserved word when FP is active. Without
+//!    FP, only the basic eight-word frame is present.
 //!
 //! The kernel builds the initial version of this frame in safe code; see
 //! `kernel::context`.
@@ -21,6 +22,14 @@
 //! pushed onto MSP and does not disturb the task frame. `SVCall` then loads
 //! the task frame from PSP and returns with the task's saved `EXC_RETURN`,
 //! which switches Thread mode to PSP and restores the extended frame.
+//!
+//! Before re-enabling interrupts, `nano_rx_start_first_task` raises `BASEPRI`
+//! to `0x80`. `PendSV` (priority `0xFF`) is then masked during the window
+//! between `cpsie i` and `svc 0`, while `SVCall` (priority 0) still executes
+//! with `PRIMASK` clear. This prevents a pending `PendSV` from running against
+//! the not-yet-started first task and avoids executing `svc` with `PRIMASK`
+//! set, which would escalate to `HardFault`. `SVCall` clears `BASEPRI` before
+//! returning to the first task.
 
 core::arch::global_asm!(
     r#"
@@ -38,6 +47,8 @@ SVCall:
 .Lsvc_no_fp:
     ldmia r0!, {{r4-r11}}
     msr psp, r0
+    movs r1, #0
+    msr basepri, r1
     isb
     bx lr
     .size SVCall, . - SVCall
@@ -72,7 +83,11 @@ PendSV:
     .global nano_rx_start_first_task
     .type nano_rx_start_first_task,%function
 nano_rx_start_first_task:
+    cpsid i
     msr psp, r0
+    isb
+    movs r1, #0x80
+    msr basepri, r1
     isb
     cpsie i
     svc 0

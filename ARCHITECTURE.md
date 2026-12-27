@@ -66,20 +66,27 @@ Separation rules:
 selection and lifecycle rules, adding only a saved stack pointer per task and
 the current task ID. `kernel::context::write_initial_frame` builds a task's
 initial extended exception frame in safe Rust at the top of a caller-provided
-stack slice (52 words / 208 bytes, 8-byte aligned): saved `EXC_RETURN`
-(`0xFFFF_FFED`), padding, zeroed `s16`..`s31`, zeroed `r4`..`r11`, the
-hardware FP frame (`s0`..`s15`, `FPSCR`, reserved), and the basic frame
-(`r0` = task argument, `r1`..`r12` = 0, `lr` = 0, `pc` = entry with Thumb bit,
-`xPSR` = `0x0100_0000`).
+stack slice (52 words / 0xD0 bytes, 8-byte aligned): saved `EXC_RETURN`
+(`0xFFFF_FFED`), padding, zeroed `s16`..`s31`, zeroed `r4`..`r11`, and the
+ARMv7-M extended hardware frame. In the hardware frame the basic registers come
+first at the lowest addresses (`r0` = task argument, `r1`..`r3` = 0,
+`r12` = 0, `lr` = 0, `pc` = entry with Thumb bit, `xPSR` = `0x0100_0000`),
+followed by `s0`..`s15`, `FPSCR`, and the reserved word. Relative to the stack
+top, `r0` is at `-0x68`, `lr` at `-0x54`, `pc` at `-0x50`, `xPSR` at `-0x4C`,
+`s0`..`s15` at `-0x48`..`-0x0C`, `FPSCR` at `-0x08`, and the reserved word at
+`-0x04`; the saved PSP is at top `-0xD0`.
 
 `cortex_m_arch::preempt` holds a fixed-capacity `PreemptScheduler<8>` runtime.
 `spawn` builds the frame and registers the task; `start` selects the first
 task and enters it through `SVCall`; `yield_now` and SysTick `request_switch`
-pend `PendSV`. `nano_rx_start_first_task` writes the initial PSP and executes
-`svc 0` while Thread mode still uses MSP, so the SVC entry frame is pushed on
-MSP; `SVCall` then loads the task frame from PSP and returns with the task's
-saved `EXC_RETURN`, which switches Thread mode to PSP and restores the
-extended frame.
+pend `PendSV`. `nano_rx_start_first_task` masks interrupts, writes the initial
+PSP, raises `BASEPRI` to `0x80` (masking `PendSV` at priority `0xFF`), clears
+`PRIMASK`, and executes `svc 0` while Thread mode still uses MSP. This rules
+out a pending `PendSV` running between enabling interrupts and `svc 0` against
+the not-yet-started first task, while avoiding `svc` with `PRIMASK` set (which
+would escalate to `HardFault`). `SVCall` (priority 0) then loads the task frame
+from PSP, clears `BASEPRI`, and returns with the task's saved `EXC_RETURN`,
+which switches Thread mode to PSP and restores the extended frame.
 
 Cortex-M context switching lives in `arch/cortex-m/src/context.rs`:
 
