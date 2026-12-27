@@ -25,5 +25,6 @@ pub use diag::{
 pub use executor::{Executor, RegisterError, StepOutcome};
 pub use notification::IrqSignal;
 pub use platform::Platform;
+pub use scheduler::Schedule;
 pub use task::{Task, TaskAction, TaskContext, TaskId, TaskState};
 pub use time::{Clock, Tick};

@@ -27,7 +27,7 @@ the Arm `thumbv7em-none-eabihf` target.
 | Check | Status |
 | --- | --- |
 | `cargo fmt --all -- --check` | Passes |
-| `cargo test --workspace --locked` | Passes: 68 host tests (32 kernel unit + 36 integration) |
+| `cargo test --workspace --locked` | Passes: 69 host tests (33 kernel unit + 36 integration) |
 | `cargo clippy --workspace --release --locked -- -D warnings` | Passes |
 | Target clippy for the firmware | Passes |
 | `tools/build.ps1` | Passes: builds and verifies `qemu-m3` |
@@ -111,7 +111,7 @@ installed.
 |   `-- src/
 |       |-- lib.rs             Kernel root (#![forbid(unsafe_code)])
 |       |-- task.rs            Task trait, actions, context, TaskId, TaskState
-|       |-- scheduler.rs       Fixed-capacity task table and round-robin state
+|       |-- scheduler.rs       Pure Schedule state + cooperative task storage
 |       |-- executor.rs        Cooperative executor, idle loop, step/run
 |       |-- notification.rs    IrqSignal mailbox and notification semantics
 |       |-- time.rs            Tick/ms conversion, MAX_SLEEP_TICKS, deadlines

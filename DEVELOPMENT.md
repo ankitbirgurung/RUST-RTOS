@@ -18,7 +18,7 @@ Verification levels are kept separate:
 
 | Level | What it means here | Status |
 | --- | --- | --- |
-| Host-tested | Hardware-independent kernel logic exercised on the host with `SimClock` and `TestPlatform`, plus unit tests for diagnostics, `FaultCode`, `RuntimeDiagnostics`, and the self-test framework. | Passes (68 tests) |
+| Host-tested | Hardware-independent kernel logic exercised on the host with `SimClock` and `TestPlatform`, plus unit tests for diagnostics, `FaultCode`, `RuntimeDiagnostics`, and the self-test framework. | Passes (69 tests) |
 | Target-compiled | `qemu-m3` compiled and linked for `thumbv7em-none-eabihf`; ELF/BIN structurally verified on host against the MPS2 map. | Passes |
 | QEMU-verified | `qemu-m3.elf` executed under `qemu-system-arm` and checked by `tools/test_qemu.ps1`. | **Not run** (QEMU not installed) |
 
@@ -155,7 +155,7 @@ Run all host tests with:
 cargo test --workspace --locked
 ```
 
-This runs **68 tests**: 32 unit tests inside `kernel` and 36 integration tests
+This runs **69 tests**: 33 unit tests inside `kernel` and 36 integration tests
 in `tests/runtime/`. The integration package has no library or binary; it
 declares six test targets:
 
@@ -168,7 +168,7 @@ declares six test targets:
 | `tests/runtime/tests/sleep_wake_tests.rs` | Exact deadline expiry, simultaneous sleeping wake-ups in round-robin order, mixed timer/notification wake-ups, idle with only waiting tasks, zero-tick sleep as yield, deadline anchored at action application rather than poll start. |
 | `tests/runtime/tests/timer_tests.rs` | Tick/ms conversion and saturation, `MAX_SLEEP_TICKS` clamp, deadline wraparound arithmetic, full sleep across `u32` wrap, exact deadline boundary, mixed long/short deadlines, `MAX_SLEEP_TICKS`/`2^31`/`u32::MAX` boundary clamping, and a `2^31`-tick sleep request clamped through the executor. |
 
-The 32 kernel unit tests cover:
+The 33 kernel unit tests cover:
 
 - `diag` (9): error-code round trips and severity, `FaultCode` round trips,
   mapping, and severity, fatal-error promotion to fault fields vs recoverable
@@ -179,10 +179,10 @@ The 32 kernel unit tests cover:
   degradation, overflow as failure, runner output, `SelfTestRunner` reporting,
   `READY`/`DEGRADED`/`FAULT` status mapping, and `KERNEL_CASES` passing and
   repeatability on the host.
-- `scheduler` (8): selected task running state, no double selection, capacity
-  exhaustion, invalid slot/state errors, zero-tick sleep as yield, pending
-  notification preserved across sleep, oversized sleep clamping and deadline
-  ordering.
+- `scheduler` (9): `Schedule` logic without task storage, selected task running
+  state, no double selection, capacity exhaustion, invalid slot/state errors,
+  zero-tick sleep as yield, pending notification preserved across sleep,
+  oversized sleep clamping and deadline ordering.
 - `time` (5): tick units, clamping, wraparound ordering, exact deadline,
   maximum sleep not immediately expired.
 
@@ -340,7 +340,7 @@ simulated time; neither replaces QEMU execution.
 
 Host-side implementation work is complete:
 
-1. The required release workspace build, 68 host tests, host clippy, fmt, and
+1. The required release workspace build, 69 host tests, host clippy, fmt, and
    target clippy pass.
 2. `qemu-m3` compiles and passes structural image verification against the MPS2
    map.

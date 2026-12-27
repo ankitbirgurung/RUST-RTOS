@@ -57,10 +57,19 @@ Separation rules:
 
 ## Cooperative round-robin scheduling
 
-`Executor<'a, const N: usize>` owns a fixed `Scheduler<'a, N>` containing
-`[TaskSlot<'a>; N]`. Each slot holds an optional `&'a mut dyn Task`, a
-`TaskState`, a deadline tick, and a one-bit notification flag. There is no heap
-and no dynamic task creation.
+Scheduling state is separated from cooperative task storage so a future
+preemptive scheduler can reuse it:
+
+- `Schedule<const N: usize>` is the pure scheduling logic. It owns the
+  per-slot `TaskState`, deadline tick, one-bit notification flag, occupancy,
+  and round-robin cursor, and implements registration, notifications, deadline
+  expiry, task selection, and action application. It stores no task objects
+  and touches no hardware or clock.
+- `Scheduler<'a, N>` is the cooperative storage wrapper. It pairs a
+  `Schedule<N>` with `[Option<&'a mut dyn Task>; N]` and delegates all
+  scheduling decisions to the `Schedule`.
+- `Executor<'a, const N: usize>` owns a fixed `Scheduler<'a, N>`. There is no
+  heap and no dynamic task creation.
 
 Registration assigns IDs in registration order (`TaskId(0)`, `TaskId(1)`, ...).
 When all `N` slots are occupied, `register` returns `Err(RegisterError::Full)`

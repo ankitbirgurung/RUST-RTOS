@@ -49,8 +49,9 @@ top. There is no guard page or stack-overflow detection.
 Milestone 3 adds no heap and no per-task stacks:
 
 - `Executor<'a, const N: usize>` contains a fixed-size `Scheduler<'a, N>` with
-  a `[TaskSlot<'a>; N]` array. `N` is chosen at compile time. There is no
-  `Box`, `Vec`, `String`, or allocator.
+  a pure `Schedule<N>` (states, deadlines, notification flags, cursor) and a
+  `[Option<&'a mut dyn Task>; N]` storage array. `N` is chosen at compile time.
+  There is no `Box`, `Vec`, `String`, or allocator.
 - `kernel::diag::DIAGNOSTICS` is a 108-byte (`0x6c`) static block with nonzero
   initial values (`u32::MAX` current/last task sentinels and `u8::MAX`
   task-state slots). It is therefore placed in `.data`, with a load image in

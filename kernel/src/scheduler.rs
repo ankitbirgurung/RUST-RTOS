@@ -1,8 +1,13 @@
-//! Deterministic round-robin scheduler state and task storage.
+//! Deterministic round-robin scheduling logic and cooperative task storage.
 //!
-//! The scheduler owns the statically sized task table. It has no knowledge of
-//! hardware, clocks, or interrupts: the executor passes in a time snapshot and
-//! applies the actions returned by tasks.
+//! [`Schedule`] owns the hardware-independent scheduling state: task states,
+//! sleep deadlines, notification flags, and the round-robin cursor. It has no
+//! knowledge of tasks, hardware, clocks, or interrupts: the caller supplies a
+//! time snapshot and applies task actions. A preemptive scheduler can reuse
+//! [`Schedule`] directly with its own task control blocks.
+//!
+//! [`Scheduler`] is the cooperative storage wrapper that pairs a [`Schedule`]
+//! with statically borrowed `&mut dyn Task` references.
 
 use crate::diag::{ErrorCode, KernelError};
 use crate::task::{Task, TaskAction, TaskContext, TaskId, TaskState};
@@ -15,84 +20,93 @@ pub enum RegisterError {
     Full,
 }
 
-pub(crate) struct TaskSlot<'a> {
-    task: Option<&'a mut dyn Task>,
+#[derive(Clone, Copy)]
+struct ScheduleSlot {
     state: TaskState,
     deadline: Tick,
     notified: bool,
+    occupied: bool,
 }
 
-impl<'a> TaskSlot<'a> {
+impl ScheduleSlot {
     const fn empty() -> Self {
         Self {
-            task: None,
             state: TaskState::Completed,
             deadline: 0,
             notified: false,
+            occupied: false,
         }
-    }
-
-    fn is_occupied(&self) -> bool {
-        self.task.is_some()
     }
 }
 
-pub(crate) struct Scheduler<'a, const N: usize> {
-    slots: [TaskSlot<'a>; N],
+/// Pure scheduling state for up to `N` tasks.
+///
+/// Tracks occupancy, lifecycle state, sleep deadlines, pending notification
+/// flags, and the round-robin cursor. It does not store tasks or touch
+/// hardware, so both the cooperative [`Scheduler`] and a future preemptive
+/// scheduler can share the same rules.
+pub struct Schedule<const N: usize> {
+    slots: [ScheduleSlot; N],
     cursor: usize,
 }
 
-impl<'a, const N: usize> Scheduler<'a, N> {
-    pub(crate) const fn new() -> Self {
+impl<const N: usize> Schedule<N> {
+    /// Creates an empty schedule with capacity for `N` tasks.
+    pub const fn new() -> Self {
         Self {
-            slots: [const { TaskSlot::empty() }; N],
+            slots: [ScheduleSlot::empty(); N],
             cursor: 0,
         }
     }
 
-    /// Registers `task` in the first free slot.
+    /// Reserves the first free slot and marks it `Ready`.
     ///
     /// The returned ID is the slot index. If all slots are occupied, no state
-    /// is changed and [`RegisterError::Full`] is returned.
-    pub(crate) fn register(&mut self, task: &'a mut dyn Task) -> Result<TaskId, RegisterError> {
-        let Some(index) = self.slots.iter().position(|slot| !slot.is_occupied()) else {
+    /// is changed and [`RegisterError::Full`] is returned. Slots are never
+    /// reclaimed, including completed slots.
+    pub fn register(&mut self) -> Result<TaskId, RegisterError> {
+        let Some(index) = self.slots.iter().position(|slot| !slot.occupied) else {
             return Err(RegisterError::Full);
         };
 
-        self.slots[index] = TaskSlot {
-            task: Some(task),
+        self.slots[index] = ScheduleSlot {
             state: TaskState::Ready,
             deadline: 0,
             notified: false,
+            occupied: true,
         };
         Ok(TaskId::from_index(index))
     }
 
-    pub(crate) fn state(&self, id: TaskId) -> Option<TaskState> {
+    /// Returns the state of a registered task, or `None` for an empty or
+    /// out-of-range slot.
+    pub fn state(&self, id: TaskId) -> Option<TaskState> {
         let slot = self.slots.get(id.index())?;
-        slot.is_occupied().then_some(slot.state)
+        slot.occupied.then_some(slot.state)
     }
 
-    pub(crate) fn has_tasks(&self) -> bool {
-        self.slots.iter().any(TaskSlot::is_occupied)
+    /// Returns whether any slot is occupied, including completed tasks.
+    pub fn has_tasks(&self) -> bool {
+        self.slots.iter().any(|slot| slot.occupied)
     }
 
-    pub(crate) fn has_active(&self) -> bool {
+    /// Returns whether any occupied slot has not completed.
+    pub fn has_active(&self) -> bool {
         self.slots
             .iter()
-            .any(|slot| slot.is_occupied() && slot.state != TaskState::Completed)
+            .any(|slot| slot.occupied && slot.state != TaskState::Completed)
     }
 
     /// Number of occupied task slots, including completed tasks.
-    pub(crate) fn task_count(&self) -> usize {
-        self.slots.iter().filter(|slot| slot.is_occupied()).count()
+    pub fn task_count(&self) -> usize {
+        self.slots.iter().filter(|slot| slot.occupied).count()
     }
 
     /// Number of registered tasks with a pending notification flag.
-    pub(crate) fn pending_notifications(&self) -> u32 {
+    pub fn pending_notifications(&self) -> u32 {
         self.slots
             .iter()
-            .filter(|slot| slot.is_occupied() && slot.notified)
+            .filter(|slot| slot.occupied && slot.notified)
             .count() as u32
     }
 
@@ -102,11 +116,11 @@ impl<'a, const N: usize> Scheduler<'a, N> {
     /// - `Sleeping` wakes and records a pending notification.
     /// - `Ready`/`Running` records a pending notification.
     /// - `Completed` and unregistered IDs are rejected.
-    pub(crate) fn notify(&mut self, id: TaskId) -> bool {
+    pub fn notify(&mut self, id: TaskId) -> bool {
         let Some(slot) = self.slots.get_mut(id.index()) else {
             return false;
         };
-        if !slot.is_occupied() {
+        if !slot.occupied {
             return false;
         }
 
@@ -129,10 +143,10 @@ impl<'a, const N: usize> Scheduler<'a, N> {
     /// same future window.
     ///
     /// [`MAX_SLEEP_TICKS`]: crate::time::MAX_SLEEP_TICKS
-    pub(crate) fn next_deadline(&self, now: Tick) -> Option<Tick> {
+    pub fn next_deadline(&self, now: Tick) -> Option<Tick> {
         let mut earliest: Option<Tick> = None;
         for slot in &self.slots {
-            if !slot.is_occupied() || slot.state != TaskState::Sleeping {
+            if !slot.occupied || slot.state != TaskState::Sleeping {
                 continue;
             }
             earliest = Some(match earliest {
@@ -152,11 +166,9 @@ impl<'a, const N: usize> Scheduler<'a, N> {
     }
 
     /// Moves every sleeping task whose deadline has been reached to `Ready`.
-    pub(crate) fn wake_expired(&mut self, now: Tick) {
+    pub fn wake_expired(&mut self, now: Tick) {
         for slot in &mut self.slots {
-            if slot.is_occupied()
-                && slot.state == TaskState::Sleeping
-                && has_reached(now, slot.deadline)
+            if slot.occupied && slot.state == TaskState::Sleeping && has_reached(now, slot.deadline)
             {
                 slot.state = TaskState::Ready;
             }
@@ -165,7 +177,7 @@ impl<'a, const N: usize> Scheduler<'a, N> {
 
     /// Selects the next `Ready` task in round-robin order and marks it
     /// `Running`.
-    pub(crate) fn pick_next(&mut self) -> Option<TaskId> {
+    pub fn pick_next(&mut self) -> Option<TaskId> {
         if N == 0 {
             return None;
         }
@@ -173,7 +185,7 @@ impl<'a, const N: usize> Scheduler<'a, N> {
         for offset in 0..N {
             let index = (self.cursor + offset) % N;
             let slot = &mut self.slots[index];
-            if slot.is_occupied() && slot.state == TaskState::Ready {
+            if slot.occupied && slot.state == TaskState::Ready {
                 slot.state = TaskState::Running;
                 self.cursor = (index + 1) % N;
                 return Some(TaskId::from_index(index));
@@ -182,39 +194,18 @@ impl<'a, const N: usize> Scheduler<'a, N> {
         None
     }
 
-    /// Polls the task selected by [`Self::pick_next`].
-    ///
-    /// The task runs outside any critical section; the caller must have marked
-    /// it `Running` first. Returns `None` if `id` does not refer to a task that
-    /// is currently `Running`, so an internal executor error cannot silently
-    /// masquerade as a task action.
-    pub(crate) fn poll(&mut self, id: TaskId, now: Tick) -> Option<TaskAction> {
-        let slot = self.slots.get_mut(id.index())?;
-        if !slot.is_occupied() || slot.state != TaskState::Running {
-            return None;
-        }
-        let task = slot.task.as_mut()?;
-        let mut ctx = TaskContext::new(now, &mut slot.notified);
-        Some(task.poll(&mut ctx))
-    }
-
     /// Applies the action returned by a task that was `Running`.
     ///
     /// Returns a structured error instead of silently ignoring an unknown task
     /// ID or an action for a task that is not `Running`.
-    pub(crate) fn apply(
-        &mut self,
-        id: TaskId,
-        action: TaskAction,
-        now: Tick,
-    ) -> Result<(), KernelError> {
+    pub fn apply(&mut self, id: TaskId, action: TaskAction, now: Tick) -> Result<(), KernelError> {
         let Some(slot) = self.slots.get_mut(id.index()) else {
             return Err(KernelError::new(
                 ErrorCode::SchedulerInvalidSlot,
                 id.index() as u32,
             ));
         };
-        if !slot.is_occupied() || slot.state != TaskState::Running {
+        if !slot.occupied || slot.state != TaskState::Running {
             return Err(KernelError::new(
                 ErrorCode::SchedulerInvalidState,
                 id.index() as u32,
@@ -256,6 +247,115 @@ impl<'a, const N: usize> Scheduler<'a, N> {
         }
         Ok(())
     }
+
+    /// Returns the notification flag of a task that is currently `Running`.
+    pub(crate) fn running_notified_mut(&mut self, id: TaskId) -> Option<&mut bool> {
+        let slot = self.slots.get_mut(id.index())?;
+        if !slot.occupied || slot.state != TaskState::Running {
+            return None;
+        }
+        Some(&mut slot.notified)
+    }
+}
+
+impl<const N: usize> Default for Schedule<N> {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+/// Cooperative scheduler: a [`Schedule`] paired with borrowed task objects.
+pub(crate) struct Scheduler<'a, const N: usize> {
+    schedule: Schedule<N>,
+    tasks: [Option<&'a mut dyn Task>; N],
+}
+
+impl<'a, const N: usize> Scheduler<'a, N> {
+    pub(crate) const fn new() -> Self {
+        Self {
+            schedule: Schedule::new(),
+            tasks: [const { None }; N],
+        }
+    }
+
+    /// Registers `task` in the first free slot.
+    ///
+    /// The returned ID is the slot index. If all slots are occupied, no state
+    /// is changed and [`RegisterError::Full`] is returned.
+    pub(crate) fn register(&mut self, task: &'a mut dyn Task) -> Result<TaskId, RegisterError> {
+        let id = self.schedule.register()?;
+        self.tasks[id.index()] = Some(task);
+        Ok(id)
+    }
+
+    pub(crate) fn state(&self, id: TaskId) -> Option<TaskState> {
+        self.schedule.state(id)
+    }
+
+    pub(crate) fn has_tasks(&self) -> bool {
+        self.schedule.has_tasks()
+    }
+
+    pub(crate) fn has_active(&self) -> bool {
+        self.schedule.has_active()
+    }
+
+    /// Number of occupied task slots, including completed tasks.
+    pub(crate) fn task_count(&self) -> usize {
+        self.schedule.task_count()
+    }
+
+    /// Number of registered tasks with a pending notification flag.
+    pub(crate) fn pending_notifications(&self) -> u32 {
+        self.schedule.pending_notifications()
+    }
+
+    /// Applies a notification to a registered, unfinished task.
+    pub(crate) fn notify(&mut self, id: TaskId) -> bool {
+        self.schedule.notify(id)
+    }
+
+    /// Returns the earliest deadline among sleeping tasks, if any.
+    pub(crate) fn next_deadline(&self, now: Tick) -> Option<Tick> {
+        self.schedule.next_deadline(now)
+    }
+
+    /// Moves every sleeping task whose deadline has been reached to `Ready`.
+    pub(crate) fn wake_expired(&mut self, now: Tick) {
+        self.schedule.wake_expired(now);
+    }
+
+    /// Selects the next `Ready` task in round-robin order and marks it
+    /// `Running`.
+    pub(crate) fn pick_next(&mut self) -> Option<TaskId> {
+        self.schedule.pick_next()
+    }
+
+    /// Polls the task selected by [`Self::pick_next`].
+    ///
+    /// The task runs outside any critical section; the caller must have marked
+    /// it `Running` first. Returns `None` if `id` does not refer to a task that
+    /// is currently `Running`, so an internal executor error cannot silently
+    /// masquerade as a task action.
+    pub(crate) fn poll(&mut self, id: TaskId, now: Tick) -> Option<TaskAction> {
+        let notified = self.schedule.running_notified_mut(id)?;
+        let task = self.tasks.get_mut(id.index())?.as_mut()?;
+        let mut ctx = TaskContext::new(now, notified);
+        Some(task.poll(&mut ctx))
+    }
+
+    /// Applies the action returned by a task that was `Running`.
+    ///
+    /// Returns a structured error instead of silently ignoring an unknown task
+    /// ID or an action for a task that is not `Running`.
+    pub(crate) fn apply(
+        &mut self,
+        id: TaskId,
+        action: TaskAction,
+        now: Tick,
+    ) -> Result<(), KernelError> {
+        self.schedule.apply(id, action, now)
+    }
 }
 
 #[cfg(test)]
@@ -286,6 +386,32 @@ mod tests {
         scheduler
             .apply(id, returned, now)
             .expect("apply must succeed");
+    }
+
+    #[test]
+    fn schedule_runs_without_task_storage() {
+        let mut schedule = Schedule::<2>::new();
+        let first = schedule.register().unwrap();
+        let second = schedule.register().unwrap();
+        assert_eq!(first.index(), 0);
+        assert_eq!(second.index(), 1);
+        assert_eq!(schedule.register(), Err(RegisterError::Full));
+
+        assert!(schedule.notify(second));
+        assert_eq!(schedule.pending_notifications(), 1);
+        assert_eq!(schedule.pick_next(), Some(first));
+        assert_eq!(schedule.state(first), Some(TaskState::Running));
+        schedule.apply(first, TaskAction::Yield, 10).unwrap();
+        assert_eq!(schedule.state(first), Some(TaskState::Ready));
+
+        assert_eq!(schedule.pick_next(), Some(second));
+        schedule
+            .apply(second, TaskAction::Sleep { ticks: 5 }, 10)
+            .unwrap();
+        assert_eq!(schedule.state(second), Some(TaskState::Sleeping));
+        assert_eq!(schedule.next_deadline(10), Some(15));
+        schedule.wake_expired(15);
+        assert_eq!(schedule.state(second), Some(TaskState::Ready));
     }
 
     #[test]

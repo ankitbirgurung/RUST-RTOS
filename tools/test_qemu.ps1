@@ -70,6 +70,7 @@ function Invoke-QemuImage {
         )
         $process = Start-Process -FilePath $qemuPath -ArgumentList $arguments -PassThru -NoNewWindow `
             -RedirectStandardOutput $stdoutFile -RedirectStandardError $stderrFile
+        $null = $process.Handle
         if (-not $process.WaitForExit($Timeout * 1000)) {
             try { $process.Kill() } catch { }
             throw "QEMU timed out after $Timeout s while running $Elf"
