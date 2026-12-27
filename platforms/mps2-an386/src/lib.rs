@@ -46,12 +46,17 @@ pub const STACK_TOP: u32 = RAM_BASE + RAM_SIZE;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[repr(u16)]
 pub enum Interrupt {
+    /// UART0 receive interrupt, wired to external interrupt 0 on MPS2 AN386.
+    UART0RX = 0,
+    /// UART0 transmit interrupt, wired to external interrupt 1 on MPS2 AN386.
+    UART0TX = 1,
     /// CMSDK APB Timer0, wired to external interrupt 8 on MPS2 AN386.
     Timer0 = 8,
 }
 
 // SAFETY: `Interrupt` is a fieldless enum of distinct MPS2 AN386 external
-// interrupt numbers; `Timer0` is IRQ 8 as wired by QEMU's hw/arm/mps2.c.
+// interrupt numbers; UART0RX is IRQ 0, UART0TX is IRQ 1, and Timer0 is IRQ 8
+// as wired by QEMU's hw/arm/mps2.c.
 unsafe impl cortex_m::interrupt::InterruptNumber for Interrupt {
     fn number(self) -> u16 {
         self as u16
