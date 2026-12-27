@@ -2,7 +2,9 @@
 
 These notes explain the v0.2.0 stages and the v1.0 additions in plain language
 and point to the few code lines that matter most. Each section ends with one
-small exercise you can try on the host or in a QEMU image.
+small exercise you can try on the host or in a QEMU image. The last section
+covers how flash, RAM, and stack numbers are measured without making
+real-time claims.
 
 ## Stage 1: Urgent Interrupts
 
@@ -586,3 +588,37 @@ compile and run inside the critical section.
    `NANO_RX_ERR_INVALID_ARGUMENT`. Host tests (142) and the C layout probe
    pass; QEMU execution of `qemu-capi` and the shell commands is **NOT RUN**
    here because `qemu-system-arm` is not installed.
+
+## v1.0 item 9: Measuring flash, RAM, and stacks honestly
+
+1. **Count the bytes the linker actually placed.** The flat `.bin` size is the
+   code-region image: `.vector_table + .text + .rodata + .data`. The `.data`
+   bytes are stored in the code region as a load image and copied to RAM before
+   `main`, so they count once in flash and once in static RAM. Static RAM is
+   `.data + .bss + .uninit` from the ELF; the ELF file size on disk is much
+   larger because `debug = true` keeps DWARF sections that never run on the
+   target. Keeping these three numbers separate prevents accidental
+   double-counting or comparing an ELF file with a 4 MiB region.
+
+2. **Static stack reservations are not stack usage.** Each task stack is a
+   fixed static array (4 KiB for most tasks; 256 words for the C demo's
+   ephemeral/holder tasks; 88 words minimum for the C minimum-stack task and
+   validation stack). The first 8 words (32 bytes) are the MPU guard, word 8 is
+   the canary, and the rest is the usable stack. The runtime's idle stack is
+   264 words (1,056 bytes total: 8 guard words + 256-word slice). Adding those
+   arrays gives a configured reservation, not a high-water mark. The kernel
+   fills usable stacks with `0xA5A5_A5A5` and `task_info`/`tasks` can report
+   how deep each task actually went, but that requires a running target.
+
+3. **Never turn static numbers into real-time claims.** Without QEMU or
+   hardware execution, there is no measured interrupt latency, context-switch
+   cost, timer jitter, CPU share, or stack high-water mark. The docs therefore
+   label all image numbers as static host-side measurements, report QEMU as
+   **NOT RUN**, and keep nominal virtual-time descriptions clearly separated
+   from measurements.
+
+4. **Try it:** from the repository root, run `tools/build.ps1` and check that
+   `nano-rx.bin` equals `192 + .text + .rodata + .data` for that build, and that
+   static RAM equals `.data + .bss + .uninit`. Then explain why adding a new
+   global to `.bss` changes the "free before stack" number but does not change
+   the `.bin` size, while adding a string literal changes the `.bin` size.

@@ -62,6 +62,14 @@ As of 2026-12-27:
   start <ticks> [periodic]|stop`, and `watchdog`/`watchdog
   register|kick|unregister`; `kernel::shell` parser tests cover them (100
   kernel unit tests total, 142 host tests including 42 integration tests).
+- Final flash/RAM/stack measurements are recorded for all 18 images in
+  `MEMORY.md` and `BENCHMARKS.md` (static host-side ELF measurements; QEMU
+  execution remains **NOT RUN** here). The docs distinguish configured static
+  stack reservations (task stacks plus the 264-word/1,056-byte idle stack,
+  including the 32-byte MPU guard in each) from runtime stack high-water marks,
+  which have not been observed because QEMU is not installed. No real-time
+  latency, context-switch, timer-jitter, CPU-share, or stack-margin claim is
+  made from static numbers.
 - CPU-accounting tick reset remains covered: the MPS2 `timer::init` resets the
   platform tick counter and the preemptive kernel tick baseline together on
   every timer restart; `kernel::preempt::elapsed_ticks` rejects backwards
@@ -80,9 +88,9 @@ As of 2026-12-27:
   strips debug sections, fails if the ELF still contains `C:\Users` or the
   repository path, and writes `target\dist\nano-rx-v0.2.0.zip` with
   `nano-rx.elf`, `LICENSE-MIT`, `LICENSE-APACHE`, and `RUNNING.md`. The
-  packaging script has been run locally: the stripped ELF is 151768 bytes
-  (SHA-256 `1359c25111e40244a79f41c060717816beed3063fcc4f83e5fd40892c9f1686b`)
-  and the zip is 32054 bytes; the archive was re-opened and checked.
+  packaging script has been run locally: the stripped ELF is 155364 bytes
+  (SHA-256 `1d68141c766f9efb35d212fc1a5fedd569e128c1b5f7fe817c9acd1c4fa5f9d3`)
+  and the zip is 39030 bytes; the archive was re-opened and checked.
 - The C ABI build-time layout check passes: `capi/build.rs` compiles a C11
   `_Static_assert` probe against `include/nano_rx.h` with Arm GNU GCC
   16.2.1, and Rust const asserts compare the opaque C storage to `Mutex`,
@@ -123,9 +131,11 @@ As of 2026-12-27:
   after failure and writes all build and QEMU output to one log
   (`target/qemu-results.log` by default, or `-LogPath`). Passing an explicit
   `-FirmwareDir` (a copied directory of ELF files) or `-SkipBuild` uses the
-  existing ELFs without building. It has been syntax-checked and fails cleanly
-  when `qemu-system-arm` is missing (still writing the log with
-  `overall: NOT RUN`), but its image-execution path has not run.
+  existing ELFs without building. The default and copied-ELF paths have both
+  been exercised with `qemu-system-arm` missing: each writes its log
+  (including `overall: NOT RUN (QEMU executable not found)`) and fails cleanly,
+  while the copied-directory run records `skip build: True` without building.
+  Its image-execution path has not run because QEMU is unavailable.
 - **User-reported external QEMU 8.2.2 results (separate from the above):** the
   user reported that the prior stage's ten exit-based images (`qemu-m3`,
   `qemu-preempt-yield`, `qemu-preempt-slice`, `qemu-preempt-sleep`,

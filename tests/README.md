@@ -463,9 +463,14 @@ QEMU through `shutdown` and semihosting, so a passing run ends with exit code 0
 rather than a harness kill.
 
 **Current status:** QEMU is not installed in this environment, so the harness
-has been syntax-checked and run only far enough to confirm it reports the
-missing executable cleanly and writes a log with `overall: NOT RUN`. It has
-not run any image. The user reported that an external QEMU 8.2.2 run on the
+has been run only through its missing-executable paths (default `target/firmware`
+and an explicit copied `-FirmwareDir` with `-LogPath`); each writes a log with
+`overall: NOT RUN (QEMU executable not found)` and exits with an error, and the
+copied-directory path records `skip build: True` without building. It has not
+run any image. Final static flash/RAM/stack measurements for all 18 images are
+in [MEMORY.md](../MEMORY.md) and [BENCHMARKS.md](../BENCHMARKS.md); they are
+host-side ELF measurements with no runtime or real-time claim. The user
+reported that an external QEMU 8.2.2 run on the
 previous stage (commit `d4fe6db`) passed all ten exit-based images then present
 (`qemu-m3`, `qemu-preempt-yield`, `qemu-preempt-slice`, `qemu-preempt-sleep`,
 `qemu-preempt-overflow`, `qemu-preempt-priority`, `qemu-preempt-mutex`,

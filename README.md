@@ -160,6 +160,9 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\tools\test_qemu.ps1
 
 See [tests/README.md](tests/README.md) and [DEVELOPMENT.md](DEVELOPMENT.md) for
 the detailed test matrix, image verification rules, and QEMU harness behavior.
+Final static flash/RAM/stack measurements for all 18 images are in
+[MEMORY.md](MEMORY.md) and [BENCHMARKS.md](BENCHMARKS.md); they are host-side
+ELF measurements, and QEMU execution is **NOT RUN** in this environment.
 
 ## Shell commands
 

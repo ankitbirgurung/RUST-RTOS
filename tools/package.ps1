@@ -169,6 +169,13 @@ needed; ``shutdown`` exits QEMU through semihosting with status 0.
 | ``demo start`` | Start the producer/consumer demo (queue + mutex). |
 | ``demo stop`` | Stop the demo without flooding the console. |
 | ``demo status`` | Show running state, queue length, produced/consumed counts, and checksum. |
+| ``events`` / ``event status`` | Show the shell event group's latched bits and waiter count. |
+| ``event set <mask>`` / ``event clear <mask>`` | Set or clear event bits (decimal or ``0x`` hex). |
+| ``event wait <mask> <ticks>`` | Wait up to ``ticks`` for any of ``mask`` (Any mode). |
+| ``timers`` | List bound software timer slots and the shell timer callback count. |
+| ``timer start <ticks> [periodic]`` / ``timer stop`` | Start a one-shot or periodic shell timer, or stop it. |
+| ``watchdog`` | List critical-task watchdog entries. |
+| ``watchdog register <ticks>`` / ``kick`` / ``unregister`` | Register the shell task, check in, or remove its watchdog entry. |
 | ``reboot`` | Request a Cortex-M system reset and return to a fresh boot prompt. |
 | ``shutdown`` | Exit QEMU with semihosting status 0. |
 

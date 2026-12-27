@@ -146,17 +146,20 @@ from each other or from kernel memory.
 
 **Verification status:** host tests (142: 100 kernel unit + 42 integration),
 formatting, host clippy, target clippy, target compilation, host-side image
-verification, the C ABI layout checks, and packaging checks pass. The v0.2.0
-images have **not** been executed in QEMU in this environment because
-`qemu-system-arm` is not installed. Separately, the user reported that an
-external QEMU 8.2.2 run on the prior stage (commit `d4fe6db`) passed all ten
-exit-based images then present (`qemu-m3`, `qemu-preempt-yield`,
-`qemu-preempt-slice`, `qemu-preempt-sleep`, `qemu-preempt-overflow`,
-`qemu-preempt-priority`, `qemu-preempt-mutex`, `qemu-preempt-queue`,
-`qemu-preempt-isr-sleep`, and `qemu-capi`) three runs each. That run predates
-v0.1.0 and v0.2.0, including the BASEPRI priority model, ABI v2/v3/v4, and
-`qemu-irq-priority` and `qemu-async-exec`; the current v0.2.0 images are
-**NOT RUN** here or externally.
+verification, the C ABI layout checks, packaging checks, and the final static
+flash/RAM/stack measurements for all 18 images pass. The v0.2.0 images have
+**not** been executed in QEMU in this environment because
+`qemu-system-arm` is not installed. The measurement tables in `MEMORY.md` and
+`BENCHMARKS.md` are static ELF measurements and make no runtime or real-time
+claim. Separately, the user reported that an external QEMU 8.2.2 run on the
+prior stage (commit `d4fe6db`) passed all ten exit-based images then present
+(`qemu-m3`, `qemu-preempt-yield`, `qemu-preempt-slice`, `qemu-preempt-sleep`,
+`qemu-preempt-overflow`, `qemu-preempt-priority`, `qemu-preempt-mutex`,
+`qemu-preempt-queue`, `qemu-preempt-isr-sleep`, and `qemu-capi`) three runs
+each. That run predates v0.1.0 and v0.2.0, including the BASEPRI priority
+model, ABI v2/v3/v4, events/timeouts, software timers/task exit, MPU guards,
+watchdog reset, robot motor demo, async executor, and shell commands; the
+current v0.2.0 images are **NOT RUN** here or externally.
 
 ## Layers
 
