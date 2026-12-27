@@ -84,6 +84,8 @@ struct Runtime {
     idle_sp: u32,
     in_idle: bool,
     idle_switches: u32,
+    last_cpu_tick: Tick,
+    idle_cpu_ticks: u32,
 }
 
 struct RuntimeCell(UnsafeCell<Runtime>);
@@ -104,6 +106,8 @@ static RUNTIME: RuntimeCell = RuntimeCell(UnsafeCell::new(Runtime {
     idle_sp: 0,
     in_idle: false,
     idle_switches: 0,
+    last_cpu_tick: 0,
+    idle_cpu_ticks: 0,
 }));
 
 /// Latest kernel tick supplied by the platform timer interrupt.
@@ -125,6 +129,28 @@ fn with_runtime<R>(f: impl FnOnce(&mut Runtime) -> R) -> R {
         let runtime = unsafe { &mut *RUNTIME.0.get() };
         f(runtime)
     })
+}
+
+/// Attributes the ticks elapsed since the previous switch to the context that
+/// was running during them: the current task, or the built-in idle context.
+///
+/// Must be called with interrupts masked from the PendSV switch path. Tick
+/// accounting is deliberately done only at context switches, so all updates
+/// are serialized by the runtime critical section and no timer interrupt can
+/// observe a half-updated total. Multiple ticks that elapse before one switch
+/// (for example while interrupts are masked) are attributed to the outgoing
+/// context.
+fn account_elapsed_locked(runtime: &mut Runtime, now: Tick) {
+    let elapsed = now.wrapping_sub(runtime.last_cpu_tick);
+    runtime.last_cpu_tick = now;
+    if elapsed == 0 {
+        return;
+    }
+    if runtime.in_idle {
+        runtime.idle_cpu_ticks = runtime.idle_cpu_ticks.wrapping_add(elapsed);
+    } else if let Some(current) = runtime.scheduler.current() {
+        runtime.scheduler.account_cpu(current, elapsed);
+    }
 }
 
 /// Pends PendSV without changing the recorded pending action.
@@ -276,6 +302,8 @@ pub fn try_start() -> Result<(), StartError> {
         let Some(sp) = runtime.scheduler.start().map(|(_, sp)| sp) else {
             return Err(StartError::NoReadyTask);
         };
+        runtime.last_cpu_tick = TICK.load(Ordering::Relaxed);
+        runtime.idle_cpu_ticks = 0;
         STARTED.store(true, Ordering::SeqCst);
         Ok(sp)
     });
@@ -352,6 +380,16 @@ pub fn sleep(ticks: u32) -> Result<(), TaskContextError> {
 /// Returns how many times the runtime has switched from a task to idle.
 pub fn idle_switches() -> u32 {
     with_runtime(|runtime| runtime.idle_switches)
+}
+
+/// Returns the number of kernel ticks attributed to the built-in idle context
+/// since the scheduler started.
+///
+/// Per-task CPU ticks are available from [`TaskInfo::cpu_ticks`] via
+/// [`task_info`]. Together with this value they account for the ticks elapsed
+/// since [`start`]/[`try_start`] at context-switch resolution.
+pub fn idle_cpu_ticks() -> u32 {
+    with_runtime(|runtime| runtime.idle_cpu_ticks)
 }
 
 /// Returns the number of registered preemptive tasks, including completed
@@ -712,6 +750,7 @@ pub extern "C" fn nano_rx_pendsv_switch(current_sp: u32) -> u32 {
         // Read the tick inside the runtime critical section so SysTick cannot
         // update it between this snapshot and the scheduling decision.
         let now = TICK.load(Ordering::Relaxed);
+        account_elapsed_locked(runtime, now);
         let action = core::mem::replace(
             &mut runtime.pending_action,
             PendingAction::Task(TaskAction::Yield),

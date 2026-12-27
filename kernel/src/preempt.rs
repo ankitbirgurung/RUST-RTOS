@@ -52,6 +52,8 @@ pub struct TaskInfo {
     pub stack_used_words: u32,
     /// Total number of 32-bit words in the task's stack, including the canary.
     pub stack_total_words: u32,
+    /// Kernel ticks attributed to this task since the scheduler started.
+    pub cpu_ticks: u32,
 }
 
 impl TaskInfo {
@@ -76,6 +78,7 @@ pub struct PreemptScheduler<const N: usize> {
     base_priority: [Priority; N],
     effective_priority: [Priority; N],
     holds_mutex: [bool; N],
+    cpu_ticks: [u32; N],
     current: Option<TaskId>,
 }
 
@@ -90,6 +93,7 @@ impl<const N: usize> PreemptScheduler<N> {
             base_priority: [DEFAULT_PRIORITY; N],
             effective_priority: [DEFAULT_PRIORITY; N],
             holds_mutex: [false; N],
+            cpu_ticks: [0; N],
             current: None,
         }
     }
@@ -173,7 +177,23 @@ impl<const N: usize> PreemptScheduler<N> {
             effective_priority: self.effective_priority[index],
             stack_used_words,
             stack_total_words,
+            cpu_ticks: self.cpu_ticks[index],
         })
+    }
+
+    /// Adds `ticks` to the CPU time attributed to a registered task.
+    ///
+    /// Architecture code calls this with the elapsed tick count when a task
+    /// stops running. Unknown task IDs are ignored, and the counter wraps after
+    /// `u32::MAX` ticks like the kernel tick clock.
+    pub fn account_cpu(&mut self, id: TaskId, ticks: u32) {
+        if ticks == 0 || self.schedule.state(id).is_none() {
+            return;
+        }
+        let index = id.index();
+        if index < N {
+            self.cpu_ticks[index] = self.cpu_ticks[index].wrapping_add(ticks);
+        }
     }
 
     /// Returns a task's lifecycle state.
@@ -1284,6 +1304,7 @@ mod tests {
         assert_eq!(before.stack_total_words, 128);
         assert_eq!(before.stack_used_bytes(), 112);
         assert_eq!(before.stack_total_bytes(), 512);
+        assert_eq!(before.cpu_ticks, 0);
 
         // Repeated snapshots are identical and do not mutate the scheduler.
         assert_eq!(scheduler.task_info(task), Some(before));
@@ -1301,5 +1322,31 @@ mod tests {
         assert_eq!(running.state, TaskState::Running);
         assert_eq!(running.stack_used_words, 28);
         assert_eq!(scheduler.state(task), Some(TaskState::Running));
+    }
+
+    #[test]
+    fn cpu_ticks_accumulate_per_registered_task_and_wrap() {
+        let mut scheduler = PreemptScheduler::<2>::new();
+        let first = scheduler
+            .register(0x1000, bounds(0), DEFAULT_PRIORITY)
+            .unwrap();
+        let second = scheduler
+            .register(0x2000, bounds(0), DEFAULT_PRIORITY)
+            .unwrap();
+
+        scheduler.account_cpu(first, 0);
+        scheduler.account_cpu(TaskId::from_index(9), 5);
+        assert_eq!(scheduler.task_info(first).unwrap().cpu_ticks, 0);
+        assert_eq!(scheduler.task_info(second).unwrap().cpu_ticks, 0);
+
+        scheduler.account_cpu(first, 7);
+        scheduler.account_cpu(second, 3);
+        scheduler.account_cpu(first, 5);
+        assert_eq!(scheduler.task_info(first).unwrap().cpu_ticks, 12);
+        assert_eq!(scheduler.task_info(second).unwrap().cpu_ticks, 3);
+
+        scheduler.account_cpu(second, u32::MAX - 1);
+        assert_eq!(scheduler.task_info(second).unwrap().cpu_ticks, 1);
+        assert_eq!(scheduler.task_info(first).unwrap().cpu_ticks, 12);
     }
 }
