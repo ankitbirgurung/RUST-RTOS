@@ -214,16 +214,16 @@ fn main() -> ! {
         "Boot stage     : starting preemptive sleep scenario"
     );
 
-    // SAFETY: `main` runs once and each static stack is borrowed exactly once
-    // by `preempt::spawn`; the tasks own them for the rest of the program.
-    let stack_a = unsafe { &mut *core::ptr::addr_of_mut!(STACK_A) };
+    // SAFETY: `main` runs once; `STACK_A` is a static stack borrowed exactly
+    // once here and moved into `preempt::spawn`, which owns it for `'static`.
+    let stack_a: &'static mut [u32] = unsafe { &mut (*core::ptr::addr_of_mut!(STACK_A)).0 };
     // SAFETY: as above, `STACK_B` is borrowed once for task B.
-    let stack_b = unsafe { &mut *core::ptr::addr_of_mut!(STACK_B) };
+    let stack_b: &'static mut [u32] = unsafe { &mut (*core::ptr::addr_of_mut!(STACK_B)).0 };
 
-    if preempt::spawn(&mut stack_a.0, task_a, 0).is_err() {
+    if preempt::spawn(stack_a, task_a, 0).is_err() {
         fail(1);
     }
-    if preempt::spawn(&mut stack_b.0, task_b, 1).is_err() {
+    if preempt::spawn(stack_b, task_b, 1).is_err() {
         fail(2);
     }
 

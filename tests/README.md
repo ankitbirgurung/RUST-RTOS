@@ -243,8 +243,9 @@ out, exited non-zero, or missed its marker.
 **Current status:** QEMU is not installed in this environment, so the harness
 has been syntax-checked and run only far enough to confirm it reports the
 missing executable cleanly. It has not run any image and has not produced
-`target/qemu-results.log`. Earlier revisions of `qemu-m3`, `qemu-preempt-yield`,
-and `qemu-preempt-slice` were run externally by the user in QEMU 8.2.2; the
-current binaries, including `qemu-preempt-sleep`, have not been run here. See
+`target/qemu-results.log`. The user reported that all four images (`qemu-m3`,
+`qemu-preempt-yield`, `qemu-preempt-slice`, `qemu-preempt-sleep`) pass in an
+external QEMU 8.2.2 run; they have not been run in this environment. Images
+added later are not covered by that external run. See
 [DEVELOPMENT.md](../DEVELOPMENT.md#qemu-regression) for the exact command, flags,
 and expected output.

@@ -12,12 +12,12 @@
 | Profile | `release` with `opt-level = "z"`, `lto = true`, `codegen-units = 1`, `panic = "abort"`, `debug = true` |
 | Measurement date | 2026-12-27 |
 
-**No QEMU run was performed for these images in this environment.** All numbers
-below are static image measurements made on the host. Runtime timing figures
-are nominal calculations, not observations. Earlier revisions of the images were
-run externally in QEMU 8.2.2 (see [README.md](README.md)); the current images,
-including the sleep/idle image and the frame-layout and start-race fixes, have
-not been run here.
+**No QEMU run was performed in this environment.** All numbers below are static
+image measurements made on the host. Runtime timing figures are nominal
+calculations, not observations. The user reported that the four images built
+before the spawn-lifetime change pass in an external QEMU 8.2.2 run (see
+[README.md](README.md)); images added or changed afterward have not been run
+here.
 
 ## Method
 
@@ -70,7 +70,7 @@ host and are not part of the flat binary.
 | Metric | `qemu-m3` | `qemu-preempt-yield` | `qemu-preempt-slice` | `qemu-preempt-sleep` |
 | --- | ---: | ---: | ---: | ---: |
 | Flat binary (`.bin`, inspection only) | 21440 bytes (`0x53c0`) | 18368 bytes (`0x47c0`) | 18756 bytes (`0x4944`) | 18300 bytes (`0x477c`) |
-| ELF on disk (`.elf`) | 603728 bytes | 546640 bytes | 549252 bytes | 550944 bytes |
+| ELF on disk (`.elf`) | 603728 bytes | 546704 bytes | 549316 bytes | 551004 bytes |
 | `llvm-size -B` `text` | 21332 | 18260 | 18648 | 18192 |
 | `llvm-size -B` `data` | 108 | 108 | 108 | 108 |
 | `llvm-size -B` `bss` | 1188 | 9404 | 9396 | 9416 |
@@ -118,9 +118,9 @@ Notes:
 | File | SHA-256 |
 | --- | --- |
 | `qemu-m3.bin` | `490d751639ef0dd5312e365f513a0b8ecbe5ec89116afaddc780dca8d5235892` |
-| `qemu-preempt-yield.bin` | `76c91c4e17bde3f096f21a6cb6b46e33f48bd1f274b2477e91dafad66afb4a0e` |
-| `qemu-preempt-slice.bin` | `2a22a7433f05c59fc8fd5f606d6bd6acf38fb377c797115bea06a42c6437943f` |
-| `qemu-preempt-sleep.bin` | `54556f14d13f61b0787005d4f37129a58e2be5c2a3289718441a0b9acaa8d1fe` |
+| `qemu-preempt-yield.bin` | `62c77a11b5cc9b66fca2dda6a3241e650b4574a9a022d5e7381398c4d8c4403a` |
+| `qemu-preempt-slice.bin` | `2d019f08deb82a5c31d864cd7c55e6621704f5a1376bad14673d377777297cfd` |
+| `qemu-preempt-sleep.bin` | `59354be455bb4ea9c96f694ebd7a2cea03ef3e29581e4993d9a0acad7f57f16f` |
 
 The hashes identify the binaries built for this report; they will change
 whenever source, linker inputs, or toolchain versions change. QEMU runs the

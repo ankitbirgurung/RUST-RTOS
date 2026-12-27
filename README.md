@@ -37,7 +37,7 @@ the Arm `thumbv7em-none-eabihf` target.
 | `tools/build.ps1` | Passes: builds and verifies `qemu-m3`, `qemu-preempt-yield`, `qemu-preempt-slice`, and `qemu-preempt-sleep` |
 | `tests/verify_image.ps1` | Passes for all built `target\firmware\*.{elf,bin}` |
 | `PendSV`/`SVCall` disassembly | Inspected with `llvm-objdump` in `qemu-preempt-sleep.elf`; frame save/restore, BASEPRI start sequence, and vector table entries confirmed |
-| Execution in QEMU | **NOT RUN** here for the current images; `qemu-system-arm` is not installed. Earlier revisions were run externally by the user in QEMU 8.2.2: `qemu-m3` passed, while `qemu-preempt-yield` and `qemu-preempt-slice` hit the first-task-start UsageFault that commit `3d6dc50` fixes. Those two images have not been re-run after the fix, and `qemu-preempt-sleep` has not been run. |
+| Execution in QEMU | **NOT RUN** here (`qemu-system-arm` is not installed). User-reported external QEMU 8.2.2 run: all four images (`qemu-m3`, `qemu-preempt-yield`, `qemu-preempt-slice`, `qemu-preempt-sleep`) pass. |
 | Physical hardware | **Not applicable** — no hardware target is kept in this repository |
 
 The host tests execute on the x86_64 host. Target compilation only builds and
@@ -118,13 +118,10 @@ scenario summary and final marker:
   task is ready; final marker `QEMU-PREEMPT-SLEEP RESULT: PASS`.
 
 Every image exits 0 only if its self-tests and scenario checks pass. These
-outputs have **not** been observed in this environment for the current images
-because QEMU is not installed. The user's external QEMU 8.2.2 run of the
-earlier `qemu-m3` image passed; the earlier `qemu-preempt-yield` and
-`qemu-preempt-slice` images failed at first task start with a UsageFault
-(`CFSR 0x00020000`) until the initial frame offsets were corrected. The fixed
-preemptive images and the new `qemu-preempt-sleep` image still need an external
-QEMU run.
+outputs have **not** been observed in this environment because QEMU is not
+installed. The user reported that all four images pass in an external QEMU
+8.2.2 run (including the fixed `qemu-preempt-yield`/`qemu-preempt-slice` and
+the new `qemu-preempt-sleep`).
 
 ## Repository layout
 

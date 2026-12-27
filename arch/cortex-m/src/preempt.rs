@@ -96,10 +96,11 @@ extern "C" fn idle_entry(_arg: u32) -> ! {
 
 /// Builds an initial task frame at the top of `stack` and registers the task.
 ///
-/// The stack must be at least 208 bytes and the frame start must be 8-byte
-/// aligned. `arg` is passed to `entry` in `r0`.
+/// The stack is borrowed for `'static`, so the caller cannot drop, reuse, or
+/// alias it while the task may run. It must be at least 208 bytes and the frame
+/// start must be 8-byte aligned. `arg` is passed to `entry` in `r0`.
 pub fn spawn(
-    stack: &mut [u32],
+    stack: &'static mut [u32],
     entry: extern "C" fn(u32) -> !,
     arg: u32,
 ) -> Result<TaskId, SpawnError> {

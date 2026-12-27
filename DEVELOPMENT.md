@@ -19,12 +19,11 @@ As of 2026-12-27:
   `target/qemu-results.log`; it has been syntax-checked and fails cleanly when
   `qemu-system-arm` is missing, but its image-execution path has not run.
 - **User-reported external QEMU 8.2.2 results (separate from the above):**
-  the earlier `qemu-m3` image passed. The earlier `qemu-preempt-yield` and
-  `qemu-preempt-slice` images hit a UsageFault (`CFSR 0x00020000`) at first
-  task start; the user confirmed that correcting the frame offsets in memory
-  made both pass. The images built from commit `3d6dc50` onward (with the
-  frame-layout fix and BASEPRI start guard) and the new `qemu-preempt-sleep`
-  image have not yet been run externally.
+  all four images (`qemu-m3`, `qemu-preempt-yield`, `qemu-preempt-slice`,
+  `qemu-preempt-sleep`) pass. Earlier, `qemu-preempt-yield` and
+  `qemu-preempt-slice` hit a first-task-start UsageFault (`CFSR 0x00020000`)
+  that the frame-layout/BASEPRI commit fixed. Images added in later commits are
+  not covered by this external run and are marked NOT RUN here.
 - The STM32 hardware target and auxiliary firmware images were removed at the
   user's request so there is one firmware package to track and run.
 
@@ -35,7 +34,7 @@ Verification levels are kept separate:
 | Host-tested | Hardware-independent kernel logic exercised on the host with `SimClock` and `TestPlatform`, plus unit tests for diagnostics, `FaultCode`, `RuntimeDiagnostics`, the self-test framework, initial task frames, and preemptive scheduling state including idle selection and real-tick wake-ups. | Passes (77 tests) |
 | Target-compiled | `qemu-m3`, `qemu-preempt-yield`, `qemu-preempt-slice`, and `qemu-preempt-sleep` compiled and linked for `thumbv7em-none-eabihf`; ELF/BIN structurally verified on host against the MPS2 map. | Passes |
 | Disassembly-inspected | `PendSV`/`SVCall`/start-first-task code in `qemu-preempt-sleep.elf` inspected with `llvm-objdump`. | Passes (static inspection only) |
-| QEMU-verified | Current four `.elf` images executed under `qemu-system-arm` and checked by `tools/test_qemu.ps1`. | **NOT RUN** here (QEMU not installed). User-reported external QEMU 8.2.2 run of earlier images: `qemu-m3` PASS; pre-fix `qemu-preempt-yield`/`qemu-preempt-slice` UsageFault at first task start, fixed by the frame-layout commit. |
+| QEMU-verified | Current `.elf` images executed under `qemu-system-arm` and checked by `tools/test_qemu.ps1`. | **NOT RUN** here (QEMU not installed). User-reported external QEMU 8.2.2 run: all four images (`qemu-m3`, `qemu-preempt-yield`, `qemu-preempt-slice`, `qemu-preempt-sleep`) PASS. Images added after that run are NOT RUN. |
 
 ## Prerequisites
 

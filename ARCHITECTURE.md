@@ -37,12 +37,10 @@ filesystems, networking, a bootloader, or motor control.
 
 **Verification status:** host tests, target compilation, host-side image
 verification, and `llvm-objdump` inspection of the `PendSV`/`SVCall`/start code
-pass. None of the four current images has been executed in QEMU in this
-environment because `qemu-system-arm` is not installed. Separately, the user
-ran earlier revisions externally in QEMU 8.2.2: `qemu-m3` passed, while
-`qemu-preempt-yield` and `qemu-preempt-slice` hit the first-task-start UsageFault
-fixed by the frame-layout/start-guard commit. The fixed preemptive images and
-`qemu-preempt-sleep` still need an external QEMU run.
+pass. None of the images has been executed in QEMU in this environment because
+`qemu-system-arm` is not installed. Separately, the user reported that all four
+images pass in an external QEMU 8.2.2 run. Images added later are not covered by
+that external run.
 
 ## Layers
 
@@ -83,8 +81,10 @@ top, `r0` is at `-0x68`, `lr` at `-0x54`, `pc` at `-0x50`, `xPSR` at `-0x4C`,
 `-0x04`; the saved PSP is at top `-0xD0`.
 
 `cortex_m_arch::preempt` holds a fixed-capacity `PreemptScheduler<8>` runtime.
-`spawn` builds the frame and registers the task; `start` initializes the
-built-in idle stack, selects the first task, and enters it through `SVCall`;
+`spawn` takes a `&'static mut [u32]` stack (so the stack cannot be dropped or
+reused while the task may run), builds the frame, and registers the task;
+`start` initializes the built-in idle stack, selects the first task, and enters
+it through `SVCall`;
 `yield_now`, `sleep(ticks)`, and SysTick `request_switch` pend `PendSV`.
 `set_tick(now)` is called by SysTick with the platform's real tick count, and
 `now()` returns that value. `sleep` records a pending `Sleep` action before
@@ -506,7 +506,7 @@ safety comment.
 | `arch/cortex-m/src/context.rs` | `global_asm!` PendSV/SVCall/start-first-task context switch | Assembly only saves/restores the documented task frame on PSP/MSP, reads/writes PSP, and calls the Rust scheduler with a saved PSP; `PendSV` has lowest priority. |
 | `arch/cortex-m/src/preempt.rs` | `UnsafeCell` runtime cell with `unsafe impl Sync`; static scheduler/pending-action/idle-context access; calling `nano_rx_start_first_task` | Single-core Cortex-M: thread access is PRIMASK-masked and handler access is only the non-reentrant PendSV handler; SysTick touches only the separate atomic tick and pends PendSV. The idle frame is built by `kernel::context` on the runtime's 8-byte-aligned static 1 KiB stack. The start assembly is called once with a frame built on a persistent task stack. |
 | `firmware/src/preempt_test.rs` | `global_asm!` register probes and calls into them | Assembly loads/checks `r4`..`r11` and `s16`..`s31`, reads 16 words from the static `FP_PATTERN`, preserves all callee-saved registers it uses, keeps the stack 8-byte aligned, and calls only `nano_rx_yield_now` (or spins while preemptible). |
-| `firmware/src/bin/qemu-preempt-yield.rs`, `qemu-preempt-slice.rs`, `qemu-preempt-sleep.rs` | `static mut` task stacks borrowed with `addr_of_mut!` | Each image runs once; each static 8-byte-aligned 4 KiB stack is borrowed exactly once in `main` and passed to `preempt::spawn`, which owns it for the rest of the program. |
+| `firmware/src/bin/qemu-preempt-yield.rs`, `qemu-preempt-slice.rs`, `qemu-preempt-sleep.rs` | `static mut` task stacks borrowed with `addr_of_mut!` as `&'static mut [u32]` | Each image runs once; each static 8-byte-aligned 4 KiB stack is borrowed exactly once in `main` and moved into `preempt::spawn`, which requires a `'static` borrow and owns it for the rest of the program. |
 | `arch/cortex-m/src/fault.rs` | `SHCSR` write in `enable_configurable_faults`; `transmute` of stored reporter/exit hook pointers; `&*SCB::PTR` reads; `HardFault` `unsafe fn`; `global_asm!` trampolines | Called once at boot before interrupts; only the three enable bits are set. Hooks are stored only as valid function pointers and read with acquire ordering. SCB is a fixed core peripheral and only status registers are read. Trampolines only pass the stacked frame to Rust. |
 | `platforms/mps2-an386/src/lib.rs` | `unsafe impl InterruptNumber for Interrupt` | `Interrupt` is a fieldless enum of distinct MPS2 external interrupt numbers; `Timer0 = 8` matches QEMU's wiring. |
 | `platforms/mps2-an386/src/uart.rs` | Volatile MMIO reads/writes to UART0 | Fixed MPS2 AN386 peripheral at documented offsets; TX writes only after `TXFULL` clears. |
