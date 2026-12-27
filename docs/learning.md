@@ -1,0 +1,268 @@
+# Learning Notes: Urgent Interrupts and the Async Executor
+
+These notes explain the two v0.2.0 stages in plain language and point to the
+few code lines that matter most. Each stage ends with one small exercise you can
+try on the host or in a QEMU image.
+
+## Stage 1: Urgent Interrupts
+
+### The simple idea
+
+A Cortex-M interrupt priority is a number where **smaller means more urgent**.
+NANO-RX uses two levels for device interrupts:
+
+- **Urgent** (`0x40`, e.g. Timer1): the kernel must never delay it. It may run
+  even while the kernel is in the middle of updating scheduler state.
+- **Kernel-aware** (`0x80`, e.g. SysTick, UART0, Timer0): the kernel is allowed
+  to mask it briefly with `BASEPRI` while it updates shared scheduler state.
+
+`BASEPRI = 0x80` masks priorities `0x80` and lower-urgency values, but leaves
+`0x40` (and higher-urgency exceptions such as faults and `SVCall`) enabled.
+That gives the kernel a critical section that does **not** block urgent
+interrupts.
+
+Because an urgent interrupt can run in the middle of a kernel critical section,
+it must not touch the scheduler, call blocking kernel functions, or print to the
+console. If it tries, every fallible kernel entry point detects the urgent
+context and returns an `UrgentContext` error instead of corrupting state.
+
+### Key code lines
+
+1. The priority constants and the mask rule
+   (`arch/cortex-m/src/interrupt.rs`):
+
+   ```rust
+   pub const PRIORITY_URGENT: u8 = 0x40;
+   pub const PRIORITY_KERNEL_AWARE: u8 = 0x80;
+   pub const BASEPRI_THRESHOLD: u8 = PRIORITY_KERNEL_AWARE;
+
+   const fn effective_mask(previous: u8) -> u8 {
+       if previous == 0 || previous > BASEPRI_THRESHOLD {
+           BASEPRI_THRESHOLD
+       } else {
+           previous
+       }
+   }
+   ```
+
+   The critical section writes `BASEPRI = effective_mask(previous)` and restores
+   `previous` on drop. It never weakens a mask that was already stronger.
+
+2. How urgent context is detected (`arch/cortex-m/src/interrupt.rs`):
+
+   ```rust
+   pub fn in_urgent_interrupt() -> bool {
+       let exception = read_ipsr();
+       exception != 0 && active_exception_priority(exception) < BASEPRI_THRESHOLD
+   }
+   ```
+
+   `read_ipsr()` returns `0` in Thread mode. In Handler mode it returns the
+   active exception number; the code looks up that exception's configured
+   priority and compares it with `0x80`.
+
+3. The guard that keeps urgent handlers out of the scheduler
+   (`arch/cortex-m/src/preempt.rs`):
+
+   ```rust
+   fn with_runtime<R>(f: impl FnOnce(&mut Runtime) -> R) -> R {
+       debug_assert!(
+           !interrupt::in_urgent_interrupt(),
+           "urgent interrupt handler must not access the kernel runtime"
+       );
+       interrupt::critical_section(|| {
+           // SAFETY: kernel-aware interrupts and PendSV are masked by BASEPRI,
+           // and urgent handlers are rejected before reaching this function.
+           let runtime = unsafe { &mut *RUNTIME.0.get() };
+           f(runtime)
+       })
+   }
+   ```
+
+   The public functions check `in_urgent_interrupt()` first and return an error
+   before calling `with_runtime`. Read-only accessors return neutral values
+   instead of borrowing the runtime.
+
+4. Setting every priority explicitly at boot
+   (`arch/cortex-m/src/boot.rs` and `platforms/mps2-an386/src/lib.rs`):
+
+   ```rust
+   scb.set_priority(SystemHandler::SVCall, PRIORITY_SVCALL);        // 0x00
+   scb.set_priority(SystemHandler::SysTick, PRIORITY_KERNEL_AWARE); // 0x80
+   scb.set_priority(SystemHandler::PendSV, PRIORITY_PENDSV);        // 0xFF
+   ```
+
+   MPS2 sets Timer1 to `0x40` and Timer0 to `0x80`. The `qemu-irq-priority`
+   image demonstrates the ordering: a task holds `BASEPRI = 0x80`, pends both
+   timers, and Timer1 runs immediately while Timer0 waits until the section
+   ends.
+
+### Exercise
+
+In `kernel::preempt` (host-testable, no hardware needed), add a small check or
+trace showing that a mutex/queue operation called from urgent context returns
+`UrgentContext` **without** changing the owner, waiter mask, queue length, or
+`pending_action`. Then extend `qemu-irq-priority` so its urgent Timer1 handler
+also calls a read-only accessor and verifies it returns the neutral value.
+
+## Stage 2: No-Heap Async Executor
+
+### The simple idea
+
+Rust `async` code is a state machine: each `async` block becomes a `Future`, and
+the runtime polls it by calling `poll(cx)`. A future returns:
+
+- `Poll::Ready(())` when it is done, or
+- `Poll::Pending` when it cannot continue yet.
+
+When a future returns `Pending`, it stores `cx.waker().clone()` somewhere (for
+example in an interrupt handler's shared state). Later, an interrupt calls
+`waker.wake()`. That must eventually cause the future to be polled again.
+
+NANO-RX's stage 2 executor has three rules:
+
+1. **No heap:** futures are pinned on the stack of one preemptive task and
+   borrowed by `AsyncExecutor<N>`; the capacity `N` is a compile-time constant.
+2. **Poll only what is ready:** a `WakeSet` is an atomic bitmask. A waker sets
+   one bit, and `poll_ready()` polls newly registered tasks plus tasks whose bit
+   is set. A pending task with no wake is not polled again.
+3. **No busy polling:** when all tasks are pending, `poll_ready()` returns
+   `PollOutcome::Pending`. The preemptive task then calls
+   `preempt::wait_async_wake()`, which blocks on a one-message queue. The
+   scheduler switches to the idle task and executes `WFI` until a kernel-aware
+   interrupt (or another task) wakes the executor task.
+
+The kernel side stays safe Rust (`#![forbid(unsafe_code)]`). Constructing a
+`core::task::Waker` from a raw vtable requires `unsafe`, so that tiny boundary
+lives in `arch/cortex-m/src/waker.rs`. The architecture waker marks the task's
+bit in the `WakeSet` and calls `preempt::signal_async_wake()`, which queues a
+token on the wake channel and wakes the blocked executor task.
+
+### Key code lines
+
+1. The wake bitmask (`kernel/src/async_exec.rs`):
+
+   ```rust
+   pub struct WakeSet {
+       ready: AtomicU32,
+   }
+
+   impl WakeSet {
+       pub fn wake(&self, index: usize) -> bool {
+           if index >= MAX_WAKE_TASKS {
+               return false;
+           }
+           self.ready.fetch_or(1u32 << index, Ordering::Release);
+           true
+       }
+
+       pub fn take_ready(&self) -> u32 {
+           self.ready.swap(0, Ordering::AcqRel)
+       }
+   }
+   ```
+
+   Multiple interrupts before the next poll coalesce into one bit. `swap(0)`
+   takes and clears all ready bits atomically.
+
+2. Polling only ready tasks (`kernel/src/async_exec.rs`):
+
+   ```rust
+   loop {
+       let ready = wake.take_ready();
+       for (index, slot) in self.slots.iter_mut().enumerate() {
+           let Some(slot) = slot.as_mut() else { continue; };
+           if slot.completed { continue; }
+           let woken = (ready & (1u32 << index)) != 0;
+           if slot.started && !woken { continue; }
+           slot.started = true;
+           let waker = slot.waker.clone();
+           let mut context = Context::from_waker(&waker);
+           if slot.future.as_mut().poll(&mut context).is_ready() {
+               slot.completed = true;
+           }
+       }
+       if wake.has_pending() { continue; }
+       break;
+   }
+   ```
+
+   The outer loop handles a wake that arrives while a task is being polled,
+   including a future that wakes itself. If no new bit appeared, the loop exits
+   and the caller gets `Pending` or `Complete`.
+
+3. The Cortex-M waker boundary (`arch/cortex-m/src/waker.rs`):
+
+   ```rust
+   pub fn waker(&'static self) -> Waker {
+       // SAFETY: `self` is a `'static` AsyncWakerData, so the raw data
+       // pointer stays valid for every clone and every use of the returned
+       // `Waker`. Clone and drop do not allocate or deallocate.
+       unsafe { Waker::from_raw(RawWaker::new(self as *const Self as *const (), &VTABLE)) }
+   }
+
+   unsafe fn wake_waker_by_ref(data: *const ()) {
+       // SAFETY: same static descriptor invariant as `wake_waker`.
+       let target = unsafe { &*(data as *const AsyncWakerData) };
+       let _ = target.wake_set.wake(target.task_index);
+       let _ = preempt::signal_async_wake();
+   }
+   ```
+
+   Clone and drop only copy or ignore the static pointer; there is no
+   allocation. The waker is safe from thread context and kernel-aware
+   interrupts. An urgent interrupt gets `QueueError::UrgentContext` from
+   `signal_async_wake()` and must not use it.
+
+4. Blocking instead of spinning (`arch/cortex-m/src/preempt.rs`):
+
+   ```rust
+   static ASYNC_WAKE_QUEUE: Queue<1> = Queue::new();
+
+   pub fn signal_async_wake() -> Result<(), QueueError> {
+       ASYNC_WAKE_QUEUE.try_send(1)
+   }
+
+   pub fn wait_async_wake() -> Result<(), QueueError> {
+       ASYNC_WAKE_QUEUE.receive().map(|_| ())
+   }
+   ```
+
+   `wait_async_wake()` marks the executor task `Waiting` and pends `PendSV`, so
+   the idle task runs `WFI`. A later interrupt wake queues a token and wakes the
+   task. If the interrupt fires before the task calls `wait_async_wake()`, the
+   token is already in the one-message queue and `receive()` returns
+   immediately, so no wake-up is lost.
+
+5. The firmware pattern (`firmware/src/bin/qemu-async-exec.rs`):
+
+   ```rust
+   let mut executor = AsyncExecutor::<2>::new();
+   let mut future0 = core::pin::pin!(wait_event(0));
+   let mut future1 = core::pin::pin!(wait_event(1));
+   executor.register(future0.as_mut(), WAKER0.waker())?;
+   executor.register(future1.as_mut(), WAKER1.waker())?;
+
+   loop {
+       match executor.poll_ready(&WAKE_SET) {
+           PollOutcome::Complete => break,
+           PollOutcome::Pending => {
+               preempt::wait_async_wake()?;
+           }
+       }
+   }
+   ```
+
+   Each Timer0 interrupt sets one event flag and calls that task's static waker.
+   The image checks that each future was polled exactly twice (once initially
+   and once after its interrupt), the idle task ran while the executor was
+   blocked, and all boot self-tests passed.
+
+### Exercise
+
+Write a host test in `tests/runtime/tests/async_executor_tests.rs` with a future
+that returns `Pending` once, wakes itself during that poll, and then returns
+`Ready`. Register it with a `WakeSet`, call `poll_ready()` once, and assert that
+the future was polled twice in that single call and the result is
+`PollOutcome::Complete`. Then add a second task that stays pending and assert
+that a wake for the first task does not increment the second task's poll count.

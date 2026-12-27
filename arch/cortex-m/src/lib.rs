@@ -18,6 +18,7 @@ pub mod fault;
 pub mod idle;
 pub mod interrupt;
 pub mod preempt;
+pub mod waker;
 
 pub use interrupt::CortexMPlatform;
 

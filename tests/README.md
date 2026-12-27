@@ -2,7 +2,7 @@
 
 The project has three host-side verification layers, a build-time C ABI layout
 check, one emulator harness that is written but not yet executed for v0.2.0,
-and one firmware package built as twelve images:
+and one firmware package built as thirteen images:
 
 1. **Host runtime/unit tests** in `tests/runtime/` and `kernel` exercise the
    hardware-independent kernel with a simulated clock and platform. The
@@ -10,16 +10,18 @@ and one firmware package built as twelve images:
    stack checks, fill-pattern stack peaks, read-only task snapshots, per-task
    CPU tick accounting, sleep, mutex, queue, and urgent-context rejection);
    `kernel::shell` tests line editing and command parsing (including `version`,
-   `reboot`, `shutdown`, and `demo` subcommands); the executor tests cover the
-   cooperative compatibility path.
+   `reboot`, `shutdown`, and `demo` subcommands); the async executor tests
+   cover the no-heap fixed-capacity executor and wake-set polling; the executor
+   tests cover the cooperative compatibility path.
 2. **Firmware self-tests** in `kernel` and `platforms/mps2-an386` are real
-   startup tests compiled into all twelve images
+   startup tests compiled into all thirteen images
    (`nano-rx`, `qemu-preempt-priority`, `qemu-preempt-mutex`,
    `qemu-preempt-queue`, `qemu-preempt-isr-sleep`, `qemu-preempt-sleep`,
    `qemu-preempt-slice`, `qemu-preempt-yield`, `qemu-preempt-overflow`,
-   `qemu-capi`, `qemu-irq-priority`, and the cooperative compatibility image
-   `qemu-m3`). The kernel cases also run as a host unit test; the MPS2 platform
-   cases require MPS2 core registers, UART0, SysTick, and Timer0/NVIC.
+   `qemu-capi`, `qemu-irq-priority`, `qemu-async-exec`, and the cooperative
+   compatibility image `qemu-m3`). The kernel cases also run as a host unit
+   test; the MPS2 platform cases require MPS2 core registers, UART0, SysTick,
+   and Timer0/NVIC.
 3. **C ABI build-time layout check** in `capi/build.rs` compiles a generated
    C11 `_Static_assert` probe against `include/nano_rx.h` with
    `arm-none-eabi-gcc` and compares it to `capi/src/layout.rs`; Rust const
@@ -28,11 +30,15 @@ and one firmware package built as twelve images:
    with the same Cortex-M4 hard-float ABI as Rust.
 4. **Host image verification** in `tests/verify_image.ps1` checks the structure
    of each built `target/firmware/*.{elf,bin}`.
-5. **QEMU regression harness** in `tools/test_qemu.ps1` runs the eleven
-   exit-based `target/firmware/*.elf` images (including `qemu-irq-priority`),
-   checks output and exit code, drives `nano-rx` through serial stdin/stdout
-   with a timeout, and writes `target/qemu-results.log`. **It has not been
-   executed against QEMU in this environment** because QEMU is not installed.
+5. **QEMU regression harness** in `tools/test_qemu.ps1` runs the twelve
+   exit-based `target/firmware/*.elf` images (including `qemu-irq-priority`
+   and `qemu-async-exec`), checks output and exit code, drives `nano-rx`
+   through serial stdin/stdout with a timeout, and writes all build and QEMU
+   output to one log (`target/qemu-results.log` by default). It can use a
+   copied directory of ELF files without building (`-FirmwareDir <dir>` or
+   `-SkipBuild`). **It has not been executed against QEMU in this environment**
+   because QEMU is not installed; it writes `overall: NOT RUN` to the log and
+   exits with an error.
 
 ## Host tests
 
@@ -42,12 +48,13 @@ Run all workspace tests from the repository root:
 cargo test --workspace --locked
 ```
 
-This runs **107 tests**: 71 unit tests inside `kernel` plus 36 integration tests
+This runs **113 tests**: 71 unit tests inside `kernel` plus 42 integration tests
 in `tests/runtime/`. The integration package has no library or binary; it
-declares six test targets:
+declares seven test targets:
 
 | Test target | Focus |
 | --- | --- |
+| `tests/runtime/tests/async_executor_tests.rs` | No-heap async executor: interrupt wake polls only after wake, selective polling of the woken task, self-wake repolled in the same pass, coalesced wakes, fixed capacity and completed slots not reused, and out-of-range wake-set indices. |
 | `tests/runtime/tests/diagnostics_tests.rs` | Public-API diagnostics snapshots: self-test summary storage, read-only snapshots, task states/counts, scheduler/poll/idle/timer/notification counters, `FaultCode` classification, fatal-fault retention, and preservation of the self-test summary. |
 | `tests/runtime/tests/executor_tests.rs` | Round-robin order, cooperative yield, completed tasks, empty executor, idle until a sleep deadline, idle waking on an interrupt-safe signal, `run()` returning after all tasks complete. |
 | `tests/runtime/tests/task_tests.rs` | Task registration and unique IDs, capacity exhaustion, zero capacity, completed slots not reused, and state transitions for yield/sleep/wait/complete. |
@@ -103,7 +110,7 @@ failure or overflow prints `FAULT`; no passes or a required skip prints
 
 ### Kernel cases (`KERNEL_CASES`)
 
-Run on the MPS2 target by all twelve images; also run by
+Run on the MPS2 target by all thirteen images; also run by
 `kernel::selftest::tests::kernel_cases_pass_on_host`.
 
 | Case | Focus |
@@ -117,7 +124,7 @@ Run on the MPS2 target by all twelve images; also run by
 
 ### MPS2 platform cases (`mps2_an386::selftest::CASES`)
 
-Run by all twelve images after the kernel cases. They touch real core
+Run by all thirteen images after the kernel cases. They touch real core
 registers, UART0, SysTick, and Timer0/NVIC. The `arch.critical_section` and
 `interrupt.timer0_nvic` cases intentionally test the cooperative-compatibility
 `PRIMASK` primitives, not the preemptive kernel's `BASEPRI` critical sections.
@@ -213,6 +220,16 @@ passed, 0 failed, 0 skipped before running its scenario.
   `InterruptContext`, and deliver a message with `send_from_isr`; final marker
   `QEMU-IRQ-PRIORITY RESULT: PASS`. This checks ordering and masking behavior
   only; no real-time latency is claimed from QEMU.
+- `qemu-async-exec`: one preemptive task runs `AsyncExecutor<2>` with two
+  pinned `async` futures, each waiting for a Timer0 interrupt event. The task
+  blocks in `preempt::wait_async_wake()` while both are pending, so idle runs
+  `WFI` instead of busy-polling. Each Timer0 interrupt stops the timer, sets its
+  event flag, and wakes the matching static `AsyncWakerData` (marking a
+  `WakeSet` bit and signaling the one-message wake queue). The image checks
+  each future was polled exactly twice, exactly two waits and two Timer0
+  interrupts occurred, both events were consumed, `idle_switches() > 0`, all 12
+  boot self-tests passed, and zero kernel errors were recorded; final marker
+  `QEMU-ASYNC-EXEC RESULT: PASS`, a hang hits the 300-tick watchdog.
 - `nano-rx`: the product image. It prints a compact two-line identification,
   runs the 12 boot self-tests silently, prints one summary line
   (`Boot self-tests: 12 passed, 0 failed`), then `NANO-RX READY` and the
@@ -245,7 +262,7 @@ not a substitute for QEMU.
 
 ### Running
 
-Build and verify all twelve images:
+Build and verify all thirteen images:
 
 ```powershell
 powershell -NoProfile -ExecutionPolicy Bypass -File .\tools\build.ps1
@@ -328,8 +345,11 @@ accepts both the 5-column and
 powershell -NoProfile -ExecutionPolicy Bypass -File .\tools\test_qemu.ps1
 ```
 
-Options: `-Qemu <path>`, `-SkipBuild`, `-FirmwareDir <dir>` (default
-`target\firmware`), `-TimeoutSeconds <n>` (default 30).
+Options: `-Qemu <path>`, `-SkipBuild` (alias `-NoBuild`), `-FirmwareDir <dir>`
+(default `target\firmware`), `-LogPath <file>` (default
+`target\qemu-results.log`), `-TimeoutSeconds <n>` (default 30). Passing an
+explicit `-FirmwareDir` uses the ELF files already in that directory without
+building, so a copied directory of ELF files can be tested directly.
 
 The harness runs each image ELF with:
 
@@ -340,9 +360,9 @@ qemu-system-arm -machine mps2-an386 -cpu cortex-m4 -display none -serial stdio
 ```
 
 A per-image timeout kills a stuck run, the harness continues to the next
-image, and all captured output and statuses are written to
-`target/qemu-results.log`. The harness exits with failure if any image timed
-out, exited non-zero, or missed its marker.
+image, and all build output plus captured image output and statuses are written
+to the single log (`target/qemu-results.log` by default). The harness exits
+with failure if any image timed out, exited non-zero, or missed its marker.
 
 | Image | Expected result | Checks |
 | --- | --- | --- |
@@ -357,6 +377,7 @@ out, exited non-zero, or missed its marker.
 | `qemu-preempt-isr-sleep.elf` | Exit 0 | Same boot checks plus `QEMU-PREEMPT-ISR-SLEEP RESULT: PASS` after verifying the ISR send preserved LOW's recorded sleep for at least 50 ticks. |
 | `qemu-capi.elf` | Exit 0 | Same boot checks plus `QEMU-CAPI RESULT: PASS` after the C tasks pass pre-start yield/sleep rejection, pointer/argument validation, task create/start (including a minimum 80-word stack task), sleep, yield, mutex, queue, kernel-aware Timer0 interrupt-context, full-queue, and wakeup checks, plus the urgent Timer1 `NANO_RX_ERR_URGENT_CONTEXT` checks, with zero kernel errors. |
 | `qemu-irq-priority.elf` | Exit 0 | Same boot checks plus `QEMU-IRQ-PRIORITY RESULT: PASS` after verifying urgent Timer1 runs inside the kernel `BASEPRI` critical section, gets urgent-context errors, and kernel-aware Timer0 waits until the section ends and then sends from ISR. |
+| `qemu-async-exec.elf` | Exit 0 | Same boot checks plus `QEMU-ASYNC-EXEC RESULT: PASS` after verifying each async future is polled exactly twice, Timer0 interrupts wake the executor task through static wakers, the task blocks instead of busy-polling (`idle_switches() > 0`), and zero kernel errors occurred. |
 | `nano-rx.elf` | Product run; exits 0 on `shutdown` | Short boot checks (`NANO-RX 0.2.0 (2026)`, `Boot self-tests: 12 passed, 0 failed`, `NANO-RX READY`, prompt, no per-test `[PASS]` lines), then `tasks` immediately after boot and after reboot followed by `uptime`; fail if any of the six percentages exceeds 100% or task plus idle ticks exceed uptime. Serial-driven replies for backspace-edited `help`, `version`, `errors` (0 kernel errors, 0 dropped/overrun), `demo` usage, `bogus` (unknown), and an 80-character line (too long). `demo start` must be acknowledged; polling `demo status` must show running, nonzero produced/consumed, and a checksum; `demo stop` then status must show stopped with nonzero counters. `reboot` must return to a fresh banner and prompt; `shutdown` must exit QEMU with status 0. Echo stops at 64 bytes; excess characters are not echoed. |
 
 The harness starts `nano-rx` with stdin/stdout pipes, sends commands one
@@ -368,14 +389,14 @@ rather than a harness kill.
 
 **Current status:** QEMU is not installed in this environment, so the harness
 has been syntax-checked and run only far enough to confirm it reports the
-missing executable cleanly. It has not run any image and has not produced
-`target/qemu-results.log` for v0.2.0. The user reported that an external QEMU
-8.2.2 run on the previous stage (commit `d4fe6db`) passed all ten exit-based
-images then present (`qemu-m3`, `qemu-preempt-yield`, `qemu-preempt-slice`,
-`qemu-preempt-sleep`, `qemu-preempt-overflow`, `qemu-preempt-priority`,
-`qemu-preempt-mutex`, `qemu-preempt-queue`, `qemu-preempt-isr-sleep`, and
-`qemu-capi`) three runs each. That run predates v0.1.0 and v0.2.0, including
-the BASEPRI priority model, ABI v2, and `qemu-irq-priority`. The current v0.2.0
+missing executable cleanly and writes a log with `overall: NOT RUN`. It has
+not run any image. The user reported that an external QEMU 8.2.2 run on the
+previous stage (commit `d4fe6db`) passed all ten exit-based images then present
+(`qemu-m3`, `qemu-preempt-yield`, `qemu-preempt-slice`, `qemu-preempt-sleep`,
+`qemu-preempt-overflow`, `qemu-preempt-priority`, `qemu-preempt-mutex`,
+`qemu-preempt-queue`, `qemu-preempt-isr-sleep`, and `qemu-capi`) three runs
+each. That run predates v0.1.0 and v0.2.0, including the BASEPRI priority
+model, ABI v2, `qemu-irq-priority`, and `qemu-async-exec`. The current v0.2.0
 images are **NOT RUN** here or externally. See
 [DEVELOPMENT.md](../DEVELOPMENT.md#qemu-regression) for the exact command, flags,
 and expected output.

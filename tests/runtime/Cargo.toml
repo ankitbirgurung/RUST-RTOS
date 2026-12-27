@@ -9,6 +9,10 @@ autolib = false
 autotests = false
 
 [[test]]
+name = "async_executor_tests"
+path = "tests/async_executor_tests.rs"
+
+[[test]]
 name = "executor_tests"
 path = "tests/executor_tests.rs"
 

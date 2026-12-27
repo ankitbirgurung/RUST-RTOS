@@ -2,12 +2,12 @@
 
 ## QEMU MPS2 AN386 memory
 
-The single firmware target is the QEMU **MPS2 AN386** machine, built as twelve
+The single firmware target is the QEMU **MPS2 AN386** machine, built as thirteen
 images (`qemu-m3`, `qemu-preempt-yield`, `qemu-preempt-slice`,
 `qemu-preempt-sleep`, `qemu-preempt-overflow`, `qemu-preempt-priority`,
 `qemu-preempt-mutex`, `qemu-preempt-queue`, `qemu-preempt-isr-sleep`,
-`nano-rx`, `qemu-capi`, and `qemu-irq-priority`). It is an Arm Cortex-M4 board
-model, not an STM32 and not an x86 386.
+`nano-rx`, `qemu-capi`, `qemu-irq-priority`, and `qemu-async-exec`). It is an
+Arm Cortex-M4 board model, not an STM32 and not an x86 386.
 
 | Region | Address range | Size | Use |
 | --- | --- | --- | --- |
@@ -29,6 +29,12 @@ stacks, the 80-word (320-byte) minimum-stack task, the 80-word validation
 stack, the C-owned mutex/queue objects, and the scenario flags all live in
 `.bss`; the C demo object's `.rodata` (expected values) is in the code region.
 There is no heap and no C runtime allocation.
+
+The `qemu-async-exec` image also adds no new memory region: its one static
+4 KiB executor task stack, the runtime's 1 KiB idle stack, the 4-byte atomic
+`WakeSet`, static `AsyncWakerData` descriptors, and the one-message async wake
+queue live in `.bss`. The `AsyncExecutor<2>` value and the two pinned futures
+are local to the executor task and live on its task stack, not in `.bss`.
 
 - Initial MSP: `0x2040_0000` (`ORIGIN(RAM) + LENGTH(RAM)`).
 - Vector table: 16 core exceptions + 32 external interrupts = 48 entries
@@ -110,6 +116,13 @@ The runtime adds no heap:
   `Queue<2>`, `qemu-preempt-isr-sleep` and `qemu-irq-priority` use `Queue<1>`,
   and `nano-rx` uses `Queue<64>` (256 bytes of message slots plus bookkeeping)
   as static values; no heap is used.
+- The async executor (`kernel::async_exec`) stores no heap data: `WakeSet` is a
+  single `AtomicU32`, and `AsyncExecutor<'a, N>` is a fixed array of `N`
+  `Option<TaskSlot>` values holding pinned future borrows, cloned `Waker`s, and
+  two flags per slot. `AsyncWakerData` is a static descriptor, the waker vtable
+  clone/drop operations allocate nothing, and `preempt`'s async wake channel is
+  a static `Queue<1>`. The kernel stays `#![forbid(unsafe_code)]`; the raw
+  `Waker` vtable lives in `arch/cortex-m/src/waker.rs`.
 - The shell line editor (`kernel::shell::LineEditor`) is a fixed 64-byte buffer
   and length/state fields held on the shell task's stack; `parse_command`
   returns a borrowed command slice. No `String`, `Vec`, or allocator is used.
@@ -149,13 +162,17 @@ The runtime adds no heap:
   `qemu-preempt-priority`; 12288 bytes for three tasks in
   `qemu-preempt-mutex`; 20480 bytes for five tasks in `nano-rx`; 8192 bytes
   for two tasks in `qemu-preempt-queue`, `qemu-preempt-isr-sleep`, and
-  `qemu-irq-priority`), the runtime's 1 KiB idle stack, platform statics, and
+  `qemu-irq-priority`; 4096 bytes for the single executor task in
+  `qemu-async-exec`), the runtime's 1 KiB idle stack, platform statics, and
   small atomic scenario state (progress counters, wake/delta tables, error
   masks, canary address, queue state, and completion flags). `nano-rx`
   additionally stores `uart_rx`'s `Queue<64>`, the 8-entry demo queue, RX loss
   counters, and the shell/demo state in `.bss`. `qemu-irq-priority` stores its
   1-message queue and urgent/kernel-aware scenario flags in `.bss`; its
-  `URGENT_SPAWN_STACK` is the second static 4 KiB task stack. `qemu-capi`
+  `URGENT_SPAWN_STACK` is the second static 4 KiB task stack. `qemu-async-exec`
+  stores its `WakeSet`, static waker descriptors, async wake queue, and
+  scenario flags in `.bss`; its `AsyncExecutor<2>` and pinned futures live on
+  the executor task stack. `qemu-capi`
   stores two 4 KiB C task stacks (8192 bytes), two 80-word stacks (640 bytes
   total: the minimum-stack task and the validation stack), a 64-byte probe
   buffer, C mutex/queue objects, and scenario flags in `.bss`. In
@@ -181,17 +198,17 @@ Measured from the release images built on `rustc 1.101.0` (see
 [BENCHMARKS.md](BENCHMARKS.md) for exact commands, file sizes, and hashes).
 QEMU was **not** run for v0.2.0 in this environment.
 
-| Section | `qemu-m3` | `qemu-preempt-yield` | `qemu-preempt-slice` | `qemu-preempt-sleep` | `qemu-preempt-overflow` | `qemu-preempt-priority` | `qemu-preempt-mutex` | `qemu-preempt-queue` | `qemu-preempt-isr-sleep` | `nano-rx` | `qemu-capi` | `qemu-irq-priority` | Notes |
-| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | --- |
-| `.vector_table` | 192 (`0xc0`) | 192 (`0xc0`) | 192 (`0xc0`) | 192 (`0xc0`) | 192 (`0xc0`) | 192 (`0xc0`) | 192 (`0xc0`) | 192 (`0xc0`) | 192 (`0xc0`) | 192 (`0xc0`) | 192 (`0xc0`) | 192 (`0xc0`) | 48 entries x 4 bytes at `0x0000_0000`. |
-| `.text` | 18236 (`0x473c`) | 16480 (`0x4060`) | 16700 (`0x413c`) | 16404 (`0x4014`) | 15888 (`0x3e10`) | 16972 (`0x424c`) | 17904 (`0x45f0`) | 17768 (`0x4568`) | 16868 (`0x41e4`) | 22632 (`0x5868`) | 20892 (`0x519c`) | 19140 (`0x4ac4`) | Reset/boot, kernel, architecture, MPS2 platform, firmware code; `nano-rx` adds the product shell, CPU reporting, demo, reboot, and shutdown; `qemu-capi` adds the C ABI and C demo object; `qemu-irq-priority` adds the urgent/kernel-aware interrupt priority scenario. |
-| `.rodata` | 4368 (`0x1110`) | 3920 (`0xf50`) | 4060 (`0xfdc`) | 3968 (`0xf80`) | 3744 (`0xea0`) | 3948 (`0xf6c`) | 3912 (`0xf48`) | 3896 (`0xf38`) | 3872 (`0xf20`) | 4772 (`0x12a4`) | 3680 (`0xe60`) | 3928 (`0xf58`) | Strings, test names, and tables. |
-| `.gnu.sgstubs` | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | No secure gateway veneers. |
-| `.data` | 108 (`0x6c`) | 108 (`0x6c`) | 108 (`0x6c`) | 108 (`0x6c`) | 112 (`0x70`) | 112 (`0x70`) | 124 (`0x7c`) | 108 (`0x6c`) | 108 (`0x6c`) | 116 (`0x74`) | 108 (`0x6c`) | 116 (`0x74`) | Kernel `DIAGNOSTICS`; overflow, priority, and mutex images add nonzero-initialized atomics; `nano-rx` adds the 8-byte `DEMO_LOCK`; `qemu-irq-priority` adds its 8-byte `MUTEX`. |
-| `.bss` | 1432 (`0x598`) | 9648 (`0x25b0`) | 9640 (`0x25a8`) | 9660 (`0x25bc`) | 9620 (`0x2594`) | 17888 (`0x45e0`) | 13796 (`0x35e4`) | 9688 (`0x25d8`) | 9652 (`0x25b4`) | 22264 (`0x56f8`) | 10536 (`0x2928`) | 9660 (`0x25bc`) | Platform/firmware statics and runtime idle stack; preemptive images also include static 4 KiB task stacks (two in yield/slice/sleep/overflow/queue/isr-sleep/irq-priority, four in priority, three in mutex, five in `nano-rx`); `qemu-capi` has two 4 KiB C stacks, two 80-word stacks (minimum-stack task and validation), probe bytes, and C objects. |
-| `.uninit` | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | No uninitialized static data. |
-| **Flat binary (inspection only)** | **22904 (`0x5978`)** | **20700 (`0x50dc`)** | **21060 (`0x5244`)** | **20672 (`0x50c0`)** | **19936 (`0x4de0`)** | **21224 (`0x52e8`)** | **22132 (`0x5674`)** | **21964 (`0x55cc`)** | **21040 (`0x5230`)** | **27712 (`0x6c40`)** | **24872 (`0x6128`)** | **23376 (`0x5b50`)** | QEMU loads the ELF, not these `.bin` files. |
-| **ELF file** | 635184 bytes on disk | 585788 bytes on disk | 587800 bytes on disk | 590572 bytes on disk | 582016 bytes on disk | 597572 bytes on disk | 551596 bytes on disk | 625088 bytes on disk | 611500 bytes on disk | 717684 bytes on disk | 645044 bytes on disk | 664632 bytes on disk | Includes debug sections. |
+| Section | `qemu-m3` | `qemu-preempt-yield` | `qemu-preempt-slice` | `qemu-preempt-sleep` | `qemu-preempt-overflow` | `qemu-preempt-priority` | `qemu-preempt-mutex` | `qemu-preempt-queue` | `qemu-preempt-isr-sleep` | `nano-rx` | `qemu-capi` | `qemu-irq-priority` | `qemu-async-exec` | Notes |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | --- |
+| `.vector_table` | 192 (`0xc0`) | 192 (`0xc0`) | 192 (`0xc0`) | 192 (`0xc0`) | 192 (`0xc0`) | 192 (`0xc0`) | 192 (`0xc0`) | 192 (`0xc0`) | 192 (`0xc0`) | 192 (`0xc0`) | 192 (`0xc0`) | 192 (`0xc0`) | 192 (`0xc0`) | 48 entries x 4 bytes at `0x0000_0000`. |
+| `.text` | 18236 (`0x473c`) | 16480 (`0x4060`) | 16700 (`0x413c`) | 16404 (`0x4014`) | 15888 (`0x3e10`) | 16972 (`0x424c`) | 17904 (`0x45f0`) | 17768 (`0x4568`) | 16852 (`0x41d4`) | 22632 (`0x5868`) | 20888 (`0x5198`) | 19164 (`0x4adc`) | 17440 (`0x4420`) | Reset/boot, kernel, architecture, MPS2 platform, firmware code; `nano-rx` adds the product shell, CPU reporting, demo, reboot, and shutdown; `qemu-capi` adds the C ABI and C demo object; `qemu-irq-priority` adds the urgent/kernel-aware interrupt priority scenario; `qemu-async-exec` adds the no-heap async executor scenario. |
+| `.rodata` | 4368 (`0x1110`) | 3920 (`0xf50`) | 4060 (`0xfdc`) | 3968 (`0xf80`) | 3744 (`0xea0`) | 3948 (`0xf6c`) | 3912 (`0xf48`) | 3896 (`0xf38`) | 3872 (`0xf20`) | 4772 (`0x12a4`) | 3680 (`0xe60`) | 3928 (`0xf58`) | 4020 (`0xfb4`) | Strings, test names, and tables. |
+| `.gnu.sgstubs` | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | No secure gateway veneers. |
+| `.data` | 108 (`0x6c`) | 108 (`0x6c`) | 108 (`0x6c`) | 108 (`0x6c`) | 112 (`0x70`) | 112 (`0x70`) | 124 (`0x7c`) | 108 (`0x6c`) | 108 (`0x6c`) | 116 (`0x74`) | 108 (`0x6c`) | 116 (`0x74`) | 108 (`0x6c`) | Kernel `DIAGNOSTICS`; overflow, priority, and mutex images add nonzero-initialized atomics; `nano-rx` adds the 8-byte `DEMO_LOCK`; `qemu-irq-priority` adds its 8-byte `MUTEX`. |
+| `.bss` | 1432 (`0x598`) | 9648 (`0x25b0`) | 9640 (`0x25a8`) | 9660 (`0x25bc`) | 9620 (`0x2594`) | 17888 (`0x45e0`) | 13796 (`0x35e4`) | 9688 (`0x25d8`) | 9652 (`0x25b4`) | 22264 (`0x56f8`) | 10536 (`0x2928`) | 9660 (`0x25bc`) | 5568 (`0x15c0`) | Platform/firmware statics and runtime idle stack; preemptive images also include static 4 KiB task stacks (two in yield/slice/sleep/overflow/queue/isr-sleep/irq-priority, one in `qemu-async-exec`, four in priority, three in mutex, five in `nano-rx`); `qemu-capi` has two 4 KiB C stacks, two 80-word stacks (minimum-stack task and validation), probe bytes, and C objects. |
+| `.uninit` | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | No uninitialized static data. |
+| **Flat binary (inspection only)** | **22904 (`0x5978`)** | **20700 (`0x50dc`)** | **21060 (`0x5244`)** | **20672 (`0x50c0`)** | **19936 (`0x4de0`)** | **21224 (`0x52e8`)** | **22132 (`0x5674`)** | **21964 (`0x55cc`)** | **21024 (`0x5220`)** | **27712 (`0x6c40`)** | **24868 (`0x6124`)** | **23400 (`0x5b68`)** | **21760 (`0x5500`)** | QEMU loads the ELF, not these `.bin` files. |
+| **ELF file** | 635852 bytes on disk | 586456 bytes on disk | 588468 bytes on disk | 591240 bytes on disk | 582680 bytes on disk | 598240 bytes on disk | 552264 bytes on disk | 625132 bytes on disk | 610312 bytes on disk | 718644 bytes on disk | 645968 bytes on disk | 665012 bytes on disk | 629700 bytes on disk | Includes debug sections. |
 
 Section addresses:
 
@@ -205,10 +222,11 @@ Section addresses:
 | `qemu-preempt-priority` | `0x0000_0000` | `0x0000_00c0` | `0x0000_430C` | `0x2000_0000` / `0x0000_5278` | `0x2000_0070` |
 | `qemu-preempt-mutex` | `0x0000_0000` | `0x0000_00c0` | `0x0000_46B0` | `0x2000_0000` / `0x0000_55F8` | `0x2000_0080` |
 | `qemu-preempt-queue` | `0x0000_0000` | `0x0000_00c0` | `0x0000_4628` | `0x2000_0000` / `0x0000_5560` | `0x2000_0070` |
-| `qemu-preempt-isr-sleep` | `0x0000_0000` | `0x0000_00c0` | `0x0000_42A4` | `0x2000_0000` / `0x0000_51C4` | `0x2000_0070` |
+| `qemu-preempt-isr-sleep` | `0x0000_0000` | `0x0000_00c0` | `0x0000_4294` | `0x2000_0000` / `0x0000_51B4` | `0x2000_0070` |
 | `nano-rx` | `0x0000_0000` | `0x0000_00c0` | `0x0000_5928` | `0x2000_0000` / `0x0000_6BCC` | `0x2000_0078` |
-| `qemu-capi` | `0x0000_0000` | `0x0000_00c0` | `0x0000_525C` | `0x2000_0000` / `0x0000_60BC` | `0x2000_0070` |
-| `qemu-irq-priority` | `0x0000_0000` | `0x0000_00c0` | `0x0000_4B84` | `0x2000_0000` / `0x0000_5ADC` | `0x2000_0078` |
+| `qemu-capi` | `0x0000_0000` | `0x0000_00c0` | `0x0000_5258` | `0x2000_0000` / `0x0000_60B8` | `0x2000_0070` |
+| `qemu-irq-priority` | `0x0000_0000` | `0x0000_00c0` | `0x0000_4B9C` | `0x2000_0000` / `0x0000_5AF4` | `0x2000_0078` |
+| `qemu-async-exec` | `0x0000_0000` | `0x0000_00c0` | `0x0000_44E0` | `0x2000_0000` / `0x0000_5494` | `0x2000_0070` |
 
 Notes on the table:
 
@@ -228,14 +246,16 @@ Notes on the table:
     `dec = 35928`.
   - `qemu-preempt-queue`: `text = 21856`, `data = 108`, `bss = 9688`,
     `dec = 31652`.
-  - `qemu-preempt-isr-sleep`: `text = 20932`, `data = 108`, `bss = 9652`,
-    `dec = 30692`.
+  - `qemu-preempt-isr-sleep`: `text = 20916`, `data = 108`, `bss = 9652`,
+    `dec = 30676`.
   - `nano-rx`: `text = 27596`, `data = 116`, `bss = 22264`,
     `dec = 49976`.
-  - `qemu-capi`: `text = 24764`, `data = 108`, `bss = 10536`,
-    `dec = 35408`.
-  - `qemu-irq-priority`: `text = 23260`, `data = 116`, `bss = 9660`,
-    `dec = 33036`.
+  - `qemu-capi`: `text = 24760`, `data = 108`, `bss = 10536`,
+    `dec = 35404`.
+  - `qemu-irq-priority`: `text = 23284`, `data = 116`, `bss = 9660`,
+    `dec = 33060`.
+  - `qemu-async-exec`: `text = 21652`, `data = 108`, `bss = 5568`,
+    `dec = 27328`.
   `llvm-size`'s `text` column includes `.vector_table`, `.text`, and `.rodata`,
   but not the `.data` load image in the code region.
 - The ELF `Total` from `llvm-size -A -x` includes `.debug_*`, `.comment`, and
@@ -263,10 +283,11 @@ Notes on the table:
 | `qemu-preempt-priority` | 21224 bytes (`0x52e8`) | 4194304 bytes | 4173080 bytes | 0.506% |
 | `qemu-preempt-mutex` | 22132 bytes (`0x5674`) | 4194304 bytes | 4172172 bytes | 0.528% |
 | `qemu-preempt-queue` | 21964 bytes (`0x55cc`) | 4194304 bytes | 4172340 bytes | 0.524% |
-| `qemu-preempt-isr-sleep` | 21040 bytes (`0x5230`) | 4194304 bytes | 4173264 bytes | 0.502% |
+| `qemu-preempt-isr-sleep` | 21024 bytes (`0x5220`) | 4194304 bytes | 4173280 bytes | 0.501% |
 | `nano-rx` | 27712 bytes (`0x6c40`) | 4194304 bytes | 4166592 bytes | 0.661% |
-| `qemu-capi` | 24872 bytes (`0x6128`) | 4194304 bytes | 4169432 bytes | 0.593% |
-| `qemu-irq-priority` | 23376 bytes (`0x5b50`) | 4194304 bytes | 4170928 bytes | 0.557% |
+| `qemu-capi` | 24868 bytes (`0x6124`) | 4194304 bytes | 4169436 bytes | 0.593% |
+| `qemu-irq-priority` | 23400 bytes (`0x5b68`) | 4194304 bytes | 4170904 bytes | 0.558% |
+| `qemu-async-exec` | 21760 bytes (`0x5500`) | 4194304 bytes | 4172544 bytes | 0.519% |
 
 ### RAM
 
@@ -284,6 +305,7 @@ Notes on the table:
 | `nano-rx` | 116 | 22264 | 0 | 22380 bytes | 4171924 bytes (of 4194304) | `0x2040_0000` |
 | `qemu-capi` | 108 | 10536 | 0 | 10644 bytes | 4183660 bytes (of 4194304) | `0x2040_0000` |
 | `qemu-irq-priority` | 116 | 9660 | 0 | 9776 bytes | 4184528 bytes (of 4194304) | `0x2040_0000` |
+| `qemu-async-exec` | 108 | 5568 | 0 | 5676 bytes | 4188628 bytes (of 4194304) | `0x2040_0000` |
 
 - Static RAM usage is measured exactly from the ELF sections. Actual stack
   high-water use has **not** been measured in this environment because QEMU is
@@ -294,7 +316,8 @@ Notes on the table:
 - `qemu-m3` has no per-task stacks; all cooperative tasks share MSP. All images
   include the preemptive runtime's 1 KiB idle stack in `.bss`. The yield,
   slice, sleep, overflow, queue, isr-sleep, and irq-priority images also place
-  two static 4 KiB task stacks (8192 bytes) in `.bss`;
+  two static 4 KiB task stacks (8192 bytes) in `.bss`; `qemu-async-exec` places
+  one static 4 KiB executor task stack (4096 bytes);
   `qemu-preempt-priority` places four (16384 bytes);
   `qemu-preempt-mutex` places three (12288 bytes); `nano-rx` places five
   (20480 bytes). `qemu-capi` places two static 4 KiB C task stacks (8192
@@ -309,7 +332,7 @@ Notes on the table:
 The MPS2 AN386 vector table has 16 system exception entries followed by 32
 external interrupt entries, for 48 entries total (192 bytes). `device.x`
 provides weak aliases for all 32 IRQs; `src/vectors.rs` defines
-`__INTERRUPTS`; `src/interrupt.rs` declares the handler names. All twelve
+`__INTERRUPTS`; `src/interrupt.rs` declares the handler names. All thirteen
 images override `SVCall`, `PendSV`, `SysTick` (core exceptions 11, 14, 15) and
 `TIMER0` (external IRQ 8). `nano-rx` also provides a strong `UART0RX` handler
 (external IRQ 0, vector index 16), and `qemu-capi` and `qemu-irq-priority`
@@ -320,18 +343,18 @@ urgent for Timer1, `0x80` kernel-aware for SysTick/UART0/Timer0, `0x00` for
 faults/SVCall, `0xFF` for PendSV); priorities are runtime NVIC/SCB register
 state, not vector-table memory.
 
-| Field | `qemu-m3` | `qemu-preempt-yield` | `qemu-preempt-slice` | `qemu-preempt-sleep` | `qemu-preempt-overflow` | `qemu-preempt-priority` | `qemu-preempt-mutex` | `qemu-preempt-queue` | `qemu-preempt-isr-sleep` | `nano-rx` | `qemu-capi` | `qemu-irq-priority` |
-| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| Initial MSP | `0x2040_0000` | `0x2040_0000` | `0x2040_0000` | `0x2040_0000` | `0x2040_0000` | `0x2040_0000` | `0x2040_0000` | `0x2040_0000` | `0x2040_0000` | `0x2040_0000` | `0x2040_0000` | `0x2040_0000` |
-| Reset vector | `0x0000_00c1` | `0x0000_00c1` | `0x0000_00c1` | `0x0000_00c1` | `0x0000_00c1` | `0x0000_00c1` | `0x0000_00c1` | `0x0000_00c1` | `0x0000_00c1` | `0x0000_00c1` | `0x0000_00c1` | `0x0000_00c1` |
-| HardFault vector | `0x0000_47DB` | `0x0000_4101` | `0x0000_41DD` | `0x0000_40B5` | `0x0000_3EAF` | `0x0000_42ED` | `0x0000_4691` | `0x0000_4609` | `0x0000_4285` | `0x0000_5909` | `0x0000_523B` | `0x0000_4B63` |
-| SVCall vector | `0x0000_0161` | `0x0000_0161` | `0x0000_0161` | `0x0000_0161` | `0x0000_0161` | `0x0000_0161` | `0x0000_0161` | `0x0000_0161` | `0x0000_0161` | `0x0000_0161` | `0x0000_0161` | `0x0000_0161` |
-| PendSV vector | `0x0000_0187` | `0x0000_0187` | `0x0000_0187` | `0x0000_0187` | `0x0000_0187` | `0x0000_0187` | `0x0000_0187` | `0x0000_0187` | `0x0000_0187` | `0x0000_0187` | `0x0000_0187` | `0x0000_0187` |
-| SysTick vector | `0x0000_01E9` | `0x0000_0411` | `0x0000_0411` | `0x0000_01E9` | `0x0000_01E9` | `0x0000_01E9` | `0x0000_01E9` | `0x0000_01E9` | `0x0000_01E9` | `0x0000_01E9` | `0x0000_01E9` | `0x0000_01E9` |
-| UART0RX vector (IRQ 0) | `0x0000_2311` (weak default) | `0x0000_1D61` (weak default) | `0x0000_1E3D` (weak default) | `0x0000_1D15` (weak default) | `0x0000_1AF5` (weak default) | `0x0000_1EA9` (weak default) | `0x0000_2239` (weak default) | `0x0000_2189` (weak default) | `0x0000_1ED9` (weak default) | `0x0000_0261` (strong handler) | `0x0000_1B19` (weak default) | `0x0000_2789` (weak default) |
-| Timer0 vector (IRQ 8) | `0x0000_0221` | `0x0000_0451` | `0x0000_0471` | `0x0000_023D` | `0x0000_0229` | `0x0000_0239` | `0x0000_0281` | `0x0000_0239` | `0x0000_0239` | `0x0000_0225` | `0x0000_0239` | `0x0000_021D` |
-| Timer1 vector (IRQ 9) | `0x0000_2311` (weak default) | `0x0000_1D61` (weak default) | `0x0000_1E3D` (weak default) | `0x0000_1D15` (weak default) | `0x0000_1AF5` (weak default) | `0x0000_1EA9` (weak default) | `0x0000_2239` (weak default) | `0x0000_2189` (weak default) | `0x0000_1ED9` (weak default) | `0x0000_2BA1` (weak default) | `0x0000_027D` (strong handler) | `0x0000_0339` (strong handler) |
-| Reserved system entries (7-10, 13) | `0x0000_0000` | `0x0000_0000` | `0x0000_0000` | `0x0000_0000` | `0x0000_0000` | `0x0000_0000` | `0x0000_0000` | `0x0000_0000` | `0x0000_0000` | `0x0000_0000` | `0x0000_0000` | `0x0000_0000` |
+| Field | `qemu-m3` | `qemu-preempt-yield` | `qemu-preempt-slice` | `qemu-preempt-sleep` | `qemu-preempt-overflow` | `qemu-preempt-priority` | `qemu-preempt-mutex` | `qemu-preempt-queue` | `qemu-preempt-isr-sleep` | `nano-rx` | `qemu-capi` | `qemu-irq-priority` | `qemu-async-exec` |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| Initial MSP | `0x2040_0000` | `0x2040_0000` | `0x2040_0000` | `0x2040_0000` | `0x2040_0000` | `0x2040_0000` | `0x2040_0000` | `0x2040_0000` | `0x2040_0000` | `0x2040_0000` | `0x2040_0000` | `0x2040_0000` | `0x2040_0000` |
+| Reset vector | `0x0000_00c1` | `0x0000_00c1` | `0x0000_00c1` | `0x0000_00c1` | `0x0000_00c1` | `0x0000_00c1` | `0x0000_00c1` | `0x0000_00c1` | `0x0000_00c1` | `0x0000_00c1` | `0x0000_00c1` | `0x0000_00c1` | `0x0000_00c1` |
+| HardFault vector | `0x0000_47DB` | `0x0000_4101` | `0x0000_41DD` | `0x0000_40B5` | `0x0000_3EAF` | `0x0000_42ED` | `0x0000_4691` | `0x0000_4609` | `0x0000_4273` | `0x0000_5909` | `0x0000_5237` | `0x0000_4B7B` | `0x0000_44BF` |
+| SVCall vector | `0x0000_0161` | `0x0000_0161` | `0x0000_0161` | `0x0000_0161` | `0x0000_0161` | `0x0000_0161` | `0x0000_0161` | `0x0000_0161` | `0x0000_0161` | `0x0000_0161` | `0x0000_0161` | `0x0000_0161` | `0x0000_0161` |
+| PendSV vector | `0x0000_0187` | `0x0000_0187` | `0x0000_0187` | `0x0000_0187` | `0x0000_0187` | `0x0000_0187` | `0x0000_0187` | `0x0000_0187` | `0x0000_0187` | `0x0000_0187` | `0x0000_0187` | `0x0000_0187` | `0x0000_0187` |
+| SysTick vector | `0x0000_01E9` | `0x0000_0411` | `0x0000_0411` | `0x0000_01E9` | `0x0000_01E9` | `0x0000_01E9` | `0x0000_01E9` | `0x0000_01E9` | `0x0000_01E9` | `0x0000_01E9` | `0x0000_01E9` | `0x0000_01E9` | `0x0000_01E9` |
+| UART0RX vector (IRQ 0) | `0x0000_2311` (weak default) | `0x0000_1D61` (weak default) | `0x0000_1E3D` (weak default) | `0x0000_1D15` (weak default) | `0x0000_1AF5` (weak default) | `0x0000_1EA9` (weak default) | `0x0000_2239` (weak default) | `0x0000_21C9` (weak default) | `0x0000_1EC5` (weak default) | `0x0000_0261` (strong handler) | `0x0000_1B59` (weak default) | `0x0000_27E1` (weak default) | `0x0000_205D` (weak default) |
+| Timer0 vector (IRQ 8) | `0x0000_0221` | `0x0000_0451` | `0x0000_0471` | `0x0000_023D` | `0x0000_0229` | `0x0000_0239` | `0x0000_0281` | `0x0000_0239` | `0x0000_0239` | `0x0000_0225` | `0x0000_0239` | `0x0000_021D` | `0x0000_0239` |
+| Timer1 vector (IRQ 9) | `0x0000_2311` (weak default) | `0x0000_1D61` (weak default) | `0x0000_1E3D` (weak default) | `0x0000_1D15` (weak default) | `0x0000_1AF5` (weak default) | `0x0000_1EA9` (weak default) | `0x0000_2239` (weak default) | `0x0000_21C9` (weak default) | `0x0000_1EC5` (weak default) | `0x0000_2BE1` (weak default) | `0x0000_027D` (strong handler) | `0x0000_0339` (strong handler) | `0x0000_205D` (weak default) |
+| Reserved system entries (7-10, 13) | `0x0000_0000` | `0x0000_0000` | `0x0000_0000` | `0x0000_0000` | `0x0000_0000` | `0x0000_0000` | `0x0000_0000` | `0x0000_0000` | `0x0000_0000` | `0x0000_0000` | `0x0000_0000` | `0x0000_0000` | `0x0000_0000` |
 
 All non-reserved entries point into the code region with the Thumb bit (bit 0)
 set. `tests/verify_image.ps1` checks the initial SP, Reset and HardFault

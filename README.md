@@ -7,9 +7,9 @@ hardware-independent kernel free of `unsafe` code.
 
 The v0.2.0 product image is **`nano-rx.elf`**. It boots to a short banner and
 the `nano-rx> ` prompt, then stays running until you type `shutdown` or stop
-QEMU. The same firmware package also builds eleven regression images that test
-the scheduler, mutex, queue, interrupt priorities and paths, stack protection,
-and C ABI.
+QEMU. The same firmware package also builds twelve regression images that test
+the scheduler, mutex, queue, interrupt priorities and paths, async executor,
+stack protection, and C ABI.
 
 ## Features
 
@@ -25,6 +25,10 @@ and C ABI.
   interrupts (Timer1, priority `0x40`) are never masked by the kernel and must
   not call kernel functions. Kernel calls from urgent context return an error
   in both Rust and C.
+- **No-heap async executor:** a fixed-capacity executor polls pinned Rust
+  `async` futures only after they are woken, uses an interrupt-safe atomic
+  `WakeSet`, and blocks its preemptive task until an interrupt wakes it (no busy
+  polling). `qemu-async-exec` exercises Timer0 interrupt wake-ups.
 - **CPU accounting:** per-task and idle CPU ticks are attributed at context
   switches and shown as ticks and percentages by the shell `tasks` command.
 - **Product shell:** interrupt-driven UART0 receive, no-heap 64-byte line
@@ -111,6 +115,7 @@ and writes `target\dist\nano-rx-v0.2.0.zip` containing:
 | `qemu-preempt-isr-sleep.elf` | ISR queue send preserves a recorded sleep |
 | `qemu-capi.elf` | C tasks using every `nano_rx_*` ABI function |
 | `qemu-irq-priority.elf` | Urgent vs kernel-aware interrupt priority behavior |
+| `qemu-async-exec.elf` | No-heap async executor with Timer0 interrupt wake-ups |
 | `qemu-m3.elf` | Cooperative executor compatibility scenario |
 
 The automated QEMU harness runs those images and drives `nano-rx.elf` through
@@ -198,3 +203,5 @@ Copyright 2026 Ankit Bir Gurung.
   measured RAM/Flash use.
 - [BENCHMARKS.md](BENCHMARKS.md): measured image sizes, hashes, and timing
   notes.
+- [docs/learning.md](docs/learning.md): plain-language notes, key code lines,
+  and one exercise each for urgent interrupts and the async executor.

@@ -4,10 +4,18 @@ param(
     [string]$Qemu = 'qemu-system-arm',
 
     # Optional explicit firmware directory; defaults to target\firmware.
+    # Passing -FirmwareDir also uses the ELF files already present there
+    # without building, so a copied directory of ELF files can be tested
+    # directly. Pass -SkipBuild explicitly to use target\firmware as-is.
     [string]$FirmwareDir = '',
 
     # Use the ELF already in FirmwareDir instead of running tools\build.ps1.
+    [Alias('NoBuild')]
     [switch]$SkipBuild,
+
+    # Optional path for the single combined results log; defaults to
+    # target\qemu-results.log.
+    [string]$LogPath = '',
 
     [int]$TimeoutSeconds = 30
 )
@@ -18,21 +26,80 @@ $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot 'common.ps1')
 $repoRoot = Get-RepoRoot
 
+$firmwareDirExplicit = $PSBoundParameters.ContainsKey('FirmwareDir')
 if ([string]::IsNullOrWhiteSpace($FirmwareDir)) {
     $FirmwareDir = Join-Path $repoRoot 'target\firmware'
+} elseif (-not [System.IO.Path]::IsPathRooted($FirmwareDir)) {
+    $FirmwareDir = [System.IO.Path]::GetFullPath((Join-Path (Get-Location).Path $FirmwareDir))
 }
+
+if ([string]::IsNullOrWhiteSpace($LogPath)) {
+    $LogPath = Join-Path $repoRoot 'target\qemu-results.log'
+} elseif (-not [System.IO.Path]::IsPathRooted($LogPath)) {
+    $LogPath = [System.IO.Path]::GetFullPath((Join-Path (Get-Location).Path $LogPath))
+}
+
+$logLines = New-Object System.Collections.Generic.List[string]
+function Save-QemuLog {
+    $logDir = Split-Path -Parent $LogPath
+    if (-not [string]::IsNullOrWhiteSpace($logDir) -and -not (Test-Path -LiteralPath $logDir)) {
+        New-Item -ItemType Directory -Force -Path $logDir | Out-Null
+    }
+    Set-Content -LiteralPath $LogPath -Value ($logLines -join "`n") -Encoding UTF8
+}
+
+function Add-QemuLogLine {
+    param([AllowEmptyString()][string]$Line = '')
+    $logLines.Add($Line)
+    Write-Host $Line
+}
+
+$logLines.Add("NANO-RX QEMU results")
+$logLines.Add("firmware dir: $FirmwareDir")
+$logLines.Add("skip build: $([bool]($SkipBuild -or $firmwareDirExplicit))")
+$logLines.Add("")
 
 $qemuCommand = Get-Command $Qemu -ErrorAction SilentlyContinue
 if ($null -eq $qemuCommand) {
-    throw "QEMU executable '$Qemu' was not found on PATH. Install QEMU (for example 'winget install SoftwareFreedomConservancy.QEMU') or pass -Qemu <path to qemu-system-arm.exe>."
+    $message = "QEMU executable '$Qemu' was not found on PATH. Install QEMU (for example 'winget install SoftwareFreedomConservancy.QEMU') or pass -Qemu <path to qemu-system-arm.exe>."
+    Add-QemuLogLine "ERROR: $message"
+    $logLines.Add("overall: NOT RUN (QEMU executable not found)")
+    Save-QemuLog
+    throw $message
 }
 $qemuPath = $qemuCommand.Source
+$logLines.Insert(3, "qemu: $qemuPath")
 
-if (-not $SkipBuild) {
-    & (Join-Path $PSScriptRoot 'build.ps1')
-    if ($LASTEXITCODE -ne 0) {
-        throw "firmware build failed with exit code $LASTEXITCODE"
+# Passing an explicit FirmwareDir is the copied-ELF path: use those files as-is
+# unless the caller only asked for -SkipBuild. The default directory builds all
+# images unless -SkipBuild is set.
+$shouldBuild = -not $SkipBuild -and -not $firmwareDirExplicit
+if ($shouldBuild) {
+    $buildScript = Join-Path $PSScriptRoot 'build.ps1'
+    # Windows PowerShell 5.1 turns redirected native stderr (Cargo progress)
+    # into a terminating error when ErrorActionPreference is Stop, so relax it
+    # only around the child process and check its exit code explicitly.
+    $previousErrorAction = $ErrorActionPreference
+    $ErrorActionPreference = 'Continue'
+    $buildOutput = @()
+    $buildExitCode = 1
+    try {
+        $buildOutput = @(& powershell -NoProfile -ExecutionPolicy Bypass -File $buildScript 2>&1)
+        $buildExitCode = $LASTEXITCODE
     }
+    finally {
+        $ErrorActionPreference = $previousErrorAction
+    }
+    foreach ($line in $buildOutput) {
+        Add-QemuLogLine ([string]$line)
+    }
+    if ($buildExitCode -ne 0) {
+        Add-QemuLogLine "ERROR: firmware build failed with exit code $buildExitCode"
+        $logLines.Add("overall: FAIL")
+        Save-QemuLog
+        throw "firmware build failed with exit code $buildExitCode"
+    }
+    $logLines.Add("")
 }
 
 $images = @(
@@ -46,7 +113,8 @@ $images = @(
     @{ Name = 'qemu-preempt-queue'; Marker = 'QEMU-PREEMPT-QUEUE RESULT: PASS' },
     @{ Name = 'qemu-preempt-isr-sleep'; Marker = 'QEMU-PREEMPT-ISR-SLEEP RESULT: PASS' },
     @{ Name = 'qemu-capi'; Marker = 'QEMU-CAPI RESULT: PASS' },
-    @{ Name = 'qemu-irq-priority'; Marker = 'QEMU-IRQ-PRIORITY RESULT: PASS' }
+    @{ Name = 'qemu-irq-priority'; Marker = 'QEMU-IRQ-PRIORITY RESULT: PASS' },
+    @{ Name = 'qemu-async-exec'; Marker = 'QEMU-ASYNC-EXEC RESULT: PASS' }
 )
 
 # Runs the MPS2 firmware under QEMU and captures combined stdout/stderr plus
@@ -503,10 +571,7 @@ function Invoke-QemuShellTest {
     }
 }
 
-$logLines = New-Object System.Collections.Generic.List[string]
 $failed = $false
-$logLines.Add("NANO-RX QEMU results")
-$logLines.Add("")
 
 foreach ($image in $images) {
     $name = $image.Name
@@ -518,7 +583,7 @@ foreach ($image in $images) {
 
     try {
         if (-not (Test-Path -LiteralPath $elf)) {
-            throw "Missing firmware image: $elf. Run tools\build.ps1 first (or omit -SkipBuild)."
+            throw "Missing firmware image: $elf. Run tools\build.ps1, or copy all image ELF files into -FirmwareDir and pass -SkipBuild."
         }
         $result = Invoke-QemuImage -Elf $elf -Timeout $TimeoutSeconds
         $exitCode = $result.ExitCode
@@ -553,7 +618,7 @@ $shellOutput = ''
 try {
     $shellElf = Join-Path $FirmwareDir "$shellName.elf"
     if (-not (Test-Path -LiteralPath $shellElf)) {
-        throw "Missing firmware image: $shellElf. Run tools\build.ps1 first (or omit -SkipBuild)."
+        throw "Missing firmware image: $shellElf. Run tools\build.ps1, or copy all image ELF files into -FirmwareDir and pass -SkipBuild."
     }
     $shellResult = Invoke-QemuShellTest -Elf $shellElf -Timeout $TimeoutSeconds
     $shellOutput = $shellResult.Output
@@ -581,16 +646,11 @@ $logLines.Add("status: $shellStatus")
 $logLines.Add($shellOutput.TrimEnd())
 $logLines.Add("")
 
-$logPath = Join-Path $repoRoot 'target\qemu-results.log'
-$logDir = Split-Path -Parent $logPath
-if (-not (Test-Path -LiteralPath $logDir)) {
-    New-Item -ItemType Directory -Force -Path $logDir | Out-Null
-}
 $logLines.Add("overall: $(if ($failed) { 'FAIL' } else { 'PASS' })")
-Set-Content -LiteralPath $logPath -Value ($logLines -join "`n") -Encoding UTF8
-Write-Host "Saved QEMU results to $logPath"
+Save-QemuLog
+Write-Host "Saved QEMU results to $LogPath"
 
 if ($failed) {
-    throw "one or more QEMU images failed; see $logPath"
+    throw "one or more QEMU images failed; see $LogPath"
 }
 Write-Host "PASS all QEMU images: booted, self-tests READY, scenario PASS, and nano-rx commands/demo/reboot/shutdown passed"

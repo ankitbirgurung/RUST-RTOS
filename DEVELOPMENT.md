@@ -4,7 +4,7 @@
 
 As of 2026-12-27:
 
-- Host workspace build, host tests (107: 71 kernel unit + 36 integration),
+- Host workspace build, host tests (113: 71 kernel unit + 42 integration),
   formatting, host clippy, and target clippy pass.
 - v0.2 interrupt priority levels are implemented and documented: faults and
   `SVCall` use `0x00`, urgent interrupts use `0x40`, kernel-aware interrupts
@@ -27,11 +27,11 @@ As of 2026-12-27:
   platform tick counter and the preemptive kernel tick baseline together on
   every timer restart; `kernel::preempt::elapsed_ticks` rejects backwards
   deltas (host-tested with a stale baseline of 7 and a next tick of 1).
-- All twelve firmware images (`qemu-m3`, `qemu-preempt-yield`,
+- All thirteen firmware images (`qemu-m3`, `qemu-preempt-yield`,
   `qemu-preempt-slice`, `qemu-preempt-sleep`, `qemu-preempt-overflow`,
   `qemu-preempt-priority`, `qemu-preempt-mutex`, `qemu-preempt-queue`,
-  `qemu-preempt-isr-sleep`, `nano-rx`, `qemu-capi`, and the new
-  `qemu-irq-priority`) compile for `thumbv7em-none-eabihf` and pass host-side
+  `qemu-preempt-isr-sleep`, `nano-rx`, `qemu-capi`, `qemu-irq-priority`, and
+  `qemu-async-exec`) compile for `thumbv7em-none-eabihf` and pass host-side
   structural image verification. The product image is
   `target\firmware\nano-rx.elf`; it is built from the `nano-rx` binary in
   `firmware/` (source `firmware/src/bin/nano-rx.rs`).
@@ -39,9 +39,9 @@ As of 2026-12-27:
   strips debug sections, fails if the ELF still contains `C:\Users` or the
   repository path, and writes `target\dist\nano-rx-v0.2.0.zip` with
   `nano-rx.elf`, `LICENSE-MIT`, `LICENSE-APACHE`, and `RUNNING.md`. The
-  packaging script has been run locally: the stripped ELF is 151760 bytes
-  (SHA-256 `68d63cdc8862135211e2dfa781e56d1c1258a4053731c5fd0d7727b370643d0c`)
-  and the zip is 32068 bytes; the archive was re-opened and checked.
+  packaging script has been run locally: the stripped ELF is 151768 bytes
+  (SHA-256 `1359c25111e40244a79f41c060717816beed3063fcc4f83e5fd40892c9f1686b`)
+  and the zip is 32054 bytes; the archive was re-opened and checked.
 - The C ABI build-time layout check passes: `capi/build.rs` compiles a C11
   `_Static_assert` probe against `include/nano_rx.h` with Arm GNU GCC
   16.2.1, and Rust const asserts compare the opaque C storage to `Mutex` and
@@ -53,28 +53,32 @@ As of 2026-12-27:
   sets/keeps `BASEPRI >= 0x80`, clears `PRIMASK` with `cpsie i`, and executes
   `svc 0` without ever setting `PRIMASK` to mask urgent interrupts. Vector
   table entries, outgoing-stack canary/PSP checks, and the priority selection
-  path are present; `qemu-irq-priority.elf` and `qemu-capi.elf` contain strong
-  `TIMER1` handlers. `llvm-nm` confirms all twelve `nano_rx_*` C ABI symbols
-  and the C demo symbols are in `qemu-capi.elf`, C function-pointer constants
-  carry the Thumb bit, and the C object is not linked into the other eleven
-  images; ELF attributes show Cortex-M4 hard-float (`VFPv4-D16`, VFP args) for
+  path are present; `qemu-irq-priority.elf`, `qemu-capi.elf`, and
+  `qemu-async-exec.elf` contain strong `TIMER0`/`TIMER1` handlers as needed.
+  `llvm-nm` confirms all twelve `nano_rx_*` C ABI symbols and the C demo
+  symbols are in `qemu-capi.elf`, C function-pointer constants carry the Thumb
+  bit, and the C object is not linked into the other twelve images; ELF
+  attributes show Cortex-M4 hard-float (`VFPv4-D16`, VFP args) for
   the C object. In `qemu-capi.elf`, the C minimum-stack task `task_min` is a
   four-instruction flag store and spin loop with no stack frame (no
   push/sub sp/str to stack), so it fits the 80-word stack with room for the
   canary and a full PendSV save.
 - **The current v0.2.0 firmware images have not been executed in QEMU in this
   environment.** QEMU is not installed here. `tools/test_qemu.ps1` runs the
-  eleven exit-based images (including `qemu-irq-priority`) with a per-image
-  timeout and drives the `nano-rx` product image through serial
-  stdin/stdout: short boot checks (`NANO-RX 0.2.0 (2026)`), `tasks`
-  immediately after boot and after `reboot` with a following `uptime` (fails if
-  any CPU percentage exceeds 100% or task plus idle ticks exceed uptime),
-  `help` via a backspace edit, `version`, `errors`, `demo` usage,
+  twelve exit-based images (including `qemu-irq-priority` and
+  `qemu-async-exec`) with a per-image timeout and drives the `nano-rx` product
+  image through serial stdin/stdout: short boot checks (`NANO-RX 0.2.0 (2026)`),
+  `tasks` immediately after boot and after `reboot` with a following `uptime`
+  (fails if any CPU percentage exceeds 100% or task plus idle ticks exceed
+  uptime), `help` via a backspace edit, `version`, `errors`, `demo` usage,
   unknown/overlong input, `demo start`/progress/`stop`/status, `reboot` back to
   a working prompt, and `shutdown` exiting QEMU with status 0. It continues
-  after failure and writes
-  `target/qemu-results.log`; it has been syntax-checked and fails cleanly when
-  `qemu-system-arm` is missing, but its image-execution path has not run.
+  after failure and writes all build and QEMU output to one log
+  (`target/qemu-results.log` by default, or `-LogPath`). Passing an explicit
+  `-FirmwareDir` (a copied directory of ELF files) or `-SkipBuild` uses the
+  existing ELFs without building. It has been syntax-checked and fails cleanly
+  when `qemu-system-arm` is missing (still writing the log with
+  `overall: NOT RUN`), but its image-execution path has not run.
 - **User-reported external QEMU 8.2.2 results (separate from the above):** the
   user reported that the prior stage's ten exit-based images (`qemu-m3`,
   `qemu-preempt-yield`, `qemu-preempt-slice`, `qemu-preempt-sleep`,
@@ -82,8 +86,8 @@ As of 2026-12-27:
   `qemu-preempt-queue`, `qemu-preempt-isr-sleep`, and `qemu-capi`) passed
   three runs each on QEMU 8.2.2. That run predates the v0.1.0 and v0.2.0
   changes, including the BASEPRI priority model, the ABI v2 urgent error, and
-  `qemu-irq-priority`. The current v0.2.0 images are **NOT RUN** here or
-  externally.
+  `qemu-irq-priority` and `qemu-async-exec`. The current v0.2.0 images are
+  **NOT RUN** here or externally.
 - The STM32 hardware target and auxiliary firmware images were removed at the
   user's request so there is one firmware package to track and run.
 
@@ -91,8 +95,8 @@ Verification levels are kept separate:
 
 | Level | What it means here | Status |
 | --- | --- | --- |
-| Host-tested | Hardware-independent kernel logic exercised on the host with `SimClock` and `TestPlatform`, plus unit tests for diagnostics, `FaultCode`, `RuntimeDiagnostics`, the self-test framework, initial task frames (including rounded-down tops for odd-word stacks), stack bounds/canary checks and fill-pattern peak scan, read-only task snapshots, per-task CPU tick accounting (including rejection of a stale baseline of 7 followed by tick 1), preemptive scheduling state including fixed priorities, idle selection, real-tick wake-ups, blocking mutex state with priority inheritance, fixed-size message queues with blocking and non-blocking operations, urgent-context rejection for mutex and queue operations, and shell line editing/command parsing (including `version`, `reboot`, `shutdown`, and `demo` subcommands). | Passes (107 tests) |
-| Target-compiled | `qemu-m3`, `qemu-preempt-yield`, `qemu-preempt-slice`, `qemu-preempt-sleep`, `qemu-preempt-overflow`, `qemu-preempt-priority`, `qemu-preempt-mutex`, `qemu-preempt-queue`, `qemu-preempt-isr-sleep`, `nano-rx`, `qemu-capi`, and `qemu-irq-priority` compiled and linked for `thumbv7em-none-eabihf`; ELF/BIN structurally verified on host against the MPS2 map; C ABI layout probe and C demo compiled with Arm GNU GCC 16.2.1. | Passes |
+| Host-tested | Hardware-independent kernel logic exercised on the host with `SimClock` and `TestPlatform`, plus unit tests for diagnostics, `FaultCode`, `RuntimeDiagnostics`, the self-test framework, initial task frames (including rounded-down tops for odd-word stacks), stack bounds/canary checks and fill-pattern peak scan, read-only task snapshots, per-task CPU tick accounting (including rejection of a stale baseline of 7 followed by tick 1), preemptive scheduling state including fixed priorities, idle selection, real-tick wake-ups, blocking mutex state with priority inheritance, fixed-size message queues with blocking and non-blocking operations, urgent-context rejection for mutex and queue operations, no-heap async executor wake-set/poll behavior (interrupt wake, selective polling, self-wake, coalescing, fixed capacity), and shell line editing/command parsing (including `version`, `reboot`, `shutdown`, and `demo` subcommands). | Passes (113 tests) |
+| Target-compiled | `qemu-m3`, `qemu-preempt-yield`, `qemu-preempt-slice`, `qemu-preempt-sleep`, `qemu-preempt-overflow`, `qemu-preempt-priority`, `qemu-preempt-mutex`, `qemu-preempt-queue`, `qemu-preempt-isr-sleep`, `nano-rx`, `qemu-capi`, `qemu-irq-priority`, and `qemu-async-exec` compiled and linked for `thumbv7em-none-eabihf`; ELF/BIN structurally verified on host against the MPS2 map; C ABI layout probe and C demo compiled with Arm GNU GCC 16.2.1. | Passes |
 | Disassembly-inspected | `PendSV`/`SVCall`/start-first-task code in the built images inspected with `llvm-objdump` for the BASEPRI start transition and context save/restore; `qemu-irq-priority.elf` and `qemu-capi.elf` checked for strong `TIMER1` vectors; `qemu-capi` ABI symbols, Thumb function-pointer constants, and C object isolation checked with `llvm-nm`/`llvm-objdump`/`arm-none-eabi-readelf`; `task_min` inspected as a frameless flag-store/spin loop. | Passes (static inspection only) |
 | QEMU-verified | Current `.elf` images executed under `qemu-system-arm` and checked by `tools/test_qemu.ps1`. | **NOT RUN** for the v0.2.0 stage here (QEMU not installed). User-reported external QEMU 8.2.2 run on the prior stage: all ten exit-based images then present (`qemu-m3`, `qemu-preempt-yield`, `qemu-preempt-slice`, `qemu-preempt-sleep`, `qemu-preempt-overflow`, `qemu-preempt-priority`, `qemu-preempt-mutex`, `qemu-preempt-queue`, `qemu-preempt-isr-sleep`, and `qemu-capi`) passed three runs each. That run predates v0.1.0 and v0.2.0; the current v0.2.0 product and regression images are NOT RUN here or externally. |
 
@@ -157,7 +161,7 @@ cargo clippy --target thumbv7em-none-eabihf --release --locked `
   -p kernel -p cortex-m-arch -p mps2-an386 -p capi -p qemu-m3 `
   --features firmware -- -D warnings
 
-# Build and verify all twelve QEMU firmware images.
+# Build and verify all thirteen QEMU firmware images.
 powershell -NoProfile -ExecutionPolicy Bypass -File .\tools\build.ps1
 
 # Build the stripped, path-remapped release zip (target\dist\nano-rx-v0.2.0.zip).
@@ -193,11 +197,11 @@ Workspace members:
 - `capi` (`nano_rx_capi`) — C ABI crate for bare-metal ARM, with public header
   `include/nano_rx.h` and a build-time Arm GCC C11 layout probe. Host builds
   see an empty crate.
-- `firmware` (`qemu-m3`) — the single QEMU firmware package with twelve
+- `firmware` (`qemu-m3`) — the single QEMU firmware package with thirteen
   binaries: `qemu-m3`, `qemu-preempt-yield`, `qemu-preempt-slice`,
   `qemu-preempt-sleep`, `qemu-preempt-overflow`, `qemu-preempt-priority`,
   `qemu-preempt-mutex`, `qemu-preempt-queue`, `qemu-preempt-isr-sleep`,
-  `nano-rx`, `qemu-capi`, and `qemu-irq-priority`.
+  `nano-rx`, `qemu-capi`, `qemu-irq-priority`, and `qemu-async-exec`.
 - `tests/runtime` (`runtime-tests`) — host integration tests.
 
 Target gating:
@@ -239,7 +243,7 @@ the ELF directly.
 
 ### Build artifacts
 
-`tools/build.ps1` writes twenty-four files to `target/firmware/`:
+`tools/build.ps1` writes twenty-six files to `target/firmware/`:
 
 | File | Description |
 | --- | --- |
@@ -265,6 +269,8 @@ the ELF directly.
 | `target/firmware/qemu-capi.bin` | Flat binary for size and structural verification only. |
 | `target/firmware/qemu-irq-priority.elf` | **Urgent vs kernel-aware interrupt priority demonstration firmware to run.** Pass this to QEMU `-kernel`. |
 | `target/firmware/qemu-irq-priority.bin` | Flat binary for size and structural verification only. |
+| `target/firmware/qemu-async-exec.elf` | **No-heap async executor with Timer0 interrupt wake-ups firmware to run.** Pass this to QEMU `-kernel`. |
+| `target/firmware/qemu-async-exec.bin` | Flat binary for size and structural verification only. |
 | `target/firmware/qemu-m3.elf` | **Cooperative executor compatibility scenario firmware to run.** Pass this to QEMU `-kernel`. |
 | `target/firmware/qemu-m3.bin` | Flat binary for size and structural verification only; QEMU does not load it. |
 
@@ -292,12 +298,13 @@ Run all host tests with:
 cargo test --workspace --locked
 ```
 
-This runs **107 tests**: 71 unit tests inside `kernel` and 36 integration tests
+This runs **113 tests**: 71 unit tests inside `kernel` and 42 integration tests
 in `tests/runtime/`. The integration package has no library or binary; it
-declares six test targets:
+declares seven test targets:
 
 | Test target | Coverage |
 | --- | --- |
+| `tests/runtime/tests/async_executor_tests.rs` | No-heap async executor: interrupt wake only polls after wake, selective polling of one woken task, self-wake repolled in the same pass, coalesced wakes, fixed capacity/completed slots not reused, and out-of-range wake-set indices. |
 | `tests/runtime/tests/diagnostics_tests.rs` | Public-API diagnostics snapshots: self-test summary storage, read-only snapshots, task states/counts, scheduler/poll/idle/timer/notification counters, `FaultCode` classification, fatal-fault retention, and preservation of the self-test summary. |
 | `tests/runtime/tests/executor_tests.rs` | Round-robin order, cooperative yield, completed-task behavior, empty executor, idle waiting for sleep deadlines, idle waking on an interrupt-safe signal, `run()` completion. |
 | `tests/runtime/tests/task_tests.rs` | Unique task IDs and registration, capacity exhaustion, zero capacity, completed slots not reused, state transitions for yield/sleep/wait/complete. |
@@ -387,7 +394,7 @@ ELF directly; no flashing or unpacking is required.
 
 ### Manual command
 
-From the repository root, after `tools/build.ps1` (substitute any of the eleven
+From the repository root, after `tools/build.ps1` (substitute any of the twelve
 exit-based `.elf` files for the main-API `qemu-preempt-mutex.elf` example):
 
 ```powershell
@@ -426,21 +433,29 @@ Parameters:
 
 - `-Qemu <path>`: QEMU executable; default `qemu-system-arm` looked up on
   `PATH`.
-- `-SkipBuild`: use the existing ELF in `-FirmwareDir` instead of running
-  `tools/build.ps1`.
-- `-FirmwareDir <dir>`: defaults to `target\firmware`.
+- `-SkipBuild` (alias `-NoBuild`): use the existing ELF in `-FirmwareDir`
+  instead of running `tools/build.ps1`. Passing an explicit `-FirmwareDir`
+  also skips the build, so a copied directory of ELF files can be tested
+  directly without building.
+- `-FirmwareDir <dir>`: defaults to `target\firmware`. Relative paths are
+  resolved from the current directory.
+- `-LogPath <file>`: optional path for the single combined log; defaults to
+  `target\qemu-results.log`.
 - `-TimeoutSeconds <n>`: timeout, default 30.
 
 What the harness does:
 
-1. Fails immediately with a clear message if the QEMU executable is not found.
-2. Builds all twelve firmware images with `tools/build.ps1` unless `-SkipBuild`.
+1. Fails with a clear message if the QEMU executable is not found, after
+   writing the log with `overall: NOT RUN (QEMU executable not found)`.
+2. Builds all thirteen firmware images with `tools/build.ps1` unless
+   `-SkipBuild` is passed or an explicit `-FirmwareDir` is given. Build output
+   (stdout and stderr) is captured into the same log.
 3. Runs each exit-based image under QEMU with a per-image timeout (default
    30 s): `qemu-m3`, `qemu-preempt-yield`, `qemu-preempt-slice`,
    `qemu-preempt-sleep`, `qemu-preempt-overflow`,
    `qemu-preempt-priority`, `qemu-preempt-mutex`, `qemu-preempt-queue`,
-   `qemu-preempt-isr-sleep`, `qemu-capi`, then `qemu-irq-priority`. A timeout
-   or failure does not stop the remaining images.
+   `qemu-preempt-isr-sleep`, `qemu-capi`, `qemu-irq-priority`, then
+   `qemu-async-exec`. A timeout or failure does not stop the remaining images.
 4. Requires exit code 0, `NANO-RX OPERATING SYSTEM`, `Tests Failed : 0`,
    `System Status: READY`, and that image's marker:
    - `QEMU-M3 RESULT: PASS` for `qemu-m3`;
@@ -453,7 +468,8 @@ What the harness does:
    - `QEMU-PREEMPT-QUEUE RESULT: PASS` for `qemu-preempt-queue`;
    - `QEMU-PREEMPT-ISR-SLEEP RESULT: PASS` for `qemu-preempt-isr-sleep`;
    - `QEMU-CAPI RESULT: PASS` for `qemu-capi`;
-   - `QEMU-IRQ-PRIORITY RESULT: PASS` for `qemu-irq-priority`.
+   - `QEMU-IRQ-PRIORITY RESULT: PASS` for `qemu-irq-priority`;
+   - `QEMU-ASYNC-EXEC RESULT: PASS` for `qemu-async-exec`.
 5. Drives `nano-rx` interactively through serial stdin/stdout pipes with an
    overall timeout (default 30 s). It waits for `NANO-RX READY`, checks the
    short product boot identification (`NANO-RX 0.2.0 (2026)`), the
@@ -471,22 +487,23 @@ What the harness does:
    exit with status 0. Lines are LF-terminated because QEMU's Windows stdio
    backend strips CR from redirected stdin; CR and CRLF are covered by host
    unit tests.
-6. Writes the captured output, exit codes, and per-image/overall status to
-   `target/qemu-results.log`, then fails if any image failed.
+6. Writes all build output plus each image's captured output, exit code, and
+   per-image/overall status to the single log (`target/qemu-results.log` by
+   default), then fails if any image failed.
 
 **Status:** the updated v0.2.0 script has been syntax-checked and run only far
-enough to confirm it reports the missing QEMU executable cleanly. It has not
-executed any image, and `target/qemu-results.log` has not been produced for
-this stage. QEMU **NOT RUN** for v0.2.0. No interrupt-latency or real-time
-figures are claimed from QEMU. When QEMU is available, run the harness and
-record QEMU version, command, output, exit code, and date.
+enough to confirm it reports the missing QEMU executable cleanly and writes the
+log with `overall: NOT RUN`. It has not executed any image. QEMU **NOT RUN**
+for v0.2.0. No interrupt-latency or real-time figures are claimed from QEMU.
+When QEMU is available, run the harness and record QEMU version, command,
+output, exit code, and date.
 
 ### Expected image behavior (not yet observed here)
 
-Common to all twelve images:
+Common to all thirteen images:
 
 - 6 kernel self-tests and 6 MPS2 platform self-tests run and pass.
-- The eleven regression images print the full banner (architecture
+- The twelve regression images print the full banner (architecture
   `ARM Cortex-M4F`, platform `QEMU ARM MPS2 AN386 (Cortex-M4)`), per-test
   lines, and `Tests Passed : 12`, `Tests Failed : 0`, `Tests Skipped: 0`,
   `System Status: READY`.
@@ -578,6 +595,17 @@ compatibility path):
   failures print `FAIL` and exit 1; a hang hits the 300-tick watchdog and
   exits 1. This demonstrates ordering/masking behavior only; it makes no
   real-time latency claim.
+- `qemu-async-exec`: one preemptive task runs `AsyncExecutor<2>` with two
+  pinned `async` futures, each waiting for a Timer0 interrupt event. While both
+  are pending the task blocks in `preempt::wait_async_wake()` instead of
+  spinning, so the idle task runs `WFI`. Each Timer0 interrupt stops the timer,
+  sets one event flag, and wakes the matching static `AsyncWakerData`, marking
+  the wake bit and signaling the async wake queue. The image requires each
+  future to be polled exactly twice, exactly two waits and two Timer0
+  interrupts, both event flags consumed, `idle_switches() > 0`, all 12 boot
+  self-tests, and zero kernel errors; it prints `Async exec`/`Async checks`
+  lines and `QEMU-ASYNC-EXEC RESULT: PASS` (exit 0) or `FAIL` (exit 1). A hang
+  hits the 300-tick watchdog.
 - `qemu-m3` (cooperative compatibility): runtime diagnostics from the
   diagnostic task and final snapshot; scenario checks pass and
   `QEMU-M3 RESULT: PASS`, exit 0.
@@ -610,7 +638,8 @@ compatibility path):
 runs it for every built image (`qemu-m3`, `qemu-preempt-yield`,
 `qemu-preempt-slice`, `qemu-preempt-sleep`, `qemu-preempt-overflow`,
 `qemu-preempt-priority`, `qemu-preempt-mutex`, `qemu-preempt-queue`,
-`qemu-preempt-isr-sleep`, `nano-rx`, `qemu-capi`, `qemu-irq-priority`).
+`qemu-preempt-isr-sleep`, `nano-rx`, `qemu-capi`, `qemu-irq-priority`, and
+`qemu-async-exec`).
 
 ### Running directly
 
@@ -709,13 +738,13 @@ simulated time; neither replaces QEMU execution.
 
 Host-side implementation work is complete:
 
-1. The required release workspace build, 107 host tests, host clippy, fmt, and
+1. The required release workspace build, 113 host tests, host clippy, fmt, and
    target clippy pass.
-2. All twelve images (`qemu-m3`, `qemu-preempt-yield`, `qemu-preempt-slice`,
+2. All thirteen images (`qemu-m3`, `qemu-preempt-yield`, `qemu-preempt-slice`,
    `qemu-preempt-sleep`, `qemu-preempt-overflow`, `qemu-preempt-priority`,
    `qemu-preempt-mutex`, `qemu-preempt-queue`, `qemu-preempt-isr-sleep`,
-   `nano-rx`, `qemu-capi`, and `qemu-irq-priority`) compile and pass
-   structural image verification against the MPS2 map, and the C ABI
+   `nano-rx`, `qemu-capi`, `qemu-irq-priority`, and `qemu-async-exec`) compile
+   and pass structural image verification against the MPS2 map, and the C ABI
    build-time layout probe passes.
 3. Interrupt priority levels are explicit: `urgent` (`0x40`, never masked by
    the kernel, no kernel calls), `kernel-aware` (`0x80`, masked by `BASEPRI`,
@@ -725,14 +754,18 @@ Host-side implementation work is complete:
    calls return errors in Rust and C (ABI v2, `NANO_RX_ERR_URGENT_CONTEXT`).
 4. `qemu-irq-priority` demonstrates Timer1 running inside a kernel `BASEPRI`
    critical section while Timer0 waits until the section ends.
+   `qemu-async-exec` demonstrates a no-heap async executor woken by Timer0
+   interrupts while its task blocks and idle runs `WFI`.
 5. The product image boots with a short banner ending at the `nano-rx> ` prompt,
    implements `help`, `version`, `uptime`, `tasks` (per-task and idle CPU
    usage), `errors`, `demo start|stop|status`, `reboot`, and `shutdown`, and
    keeps the demo tasks silent so the prompt is not flooded.
-6. `tools/test_qemu.ps1` runs the eleven exit-based images with a timeout and
+6. `tools/test_qemu.ps1` runs the twelve exit-based images with a timeout and
    drives `nano-rx` through serial stdin/stdout with a timeout, checking
    commands, demo progress, reboot back to a working prompt, shutdown exit 0,
-   continues after failure, and writes `target/qemu-results.log`.
+   continues after failure, and writes all build/QEMU output to one log
+   (`target/qemu-results.log` by default). It can run a copied directory of ELF
+   files without building (`-FirmwareDir <dir>` or `-SkipBuild`).
 7. `tools/package.ps1` produces `target\dist\nano-rx-v0.2.0.zip` containing
    `nano-rx.elf`, `LICENSE-MIT`, `LICENSE-APACHE`, and `RUNNING.md`; the ELF is
    built with `--remap-path-prefix`, stripped of debug sections, and checked for
@@ -745,9 +778,9 @@ Host-side implementation work is complete:
 Outstanding acceptance verification (not performed in this environment):
 
 1. Run `tools/test_qemu.ps1` with QEMU installed and record the results of all
-   twelve images in `target/qemu-results.log`.
-2. Confirm the eleven regression images still pass (including
-   `qemu-irq-priority`), and `nano-rx` answers `help` (including backspace
+   thirteen images in `target/qemu-results.log`.
+2. Confirm the twelve regression images still pass (including
+   `qemu-irq-priority` and `qemu-async-exec`), and `nano-rx` answers `help` (including backspace
    editing), `version`, `uptime`, `tasks` immediately after boot and after
    reboot (five tasks plus idle CPU usage; no percentage above 100% and task
    plus idle ticks no greater than the following uptime), `errors`, `demo`
@@ -790,3 +823,5 @@ not be presented as real-time latency measurements.
   RAM/Flash usage, vector table.
 - [tests/README.md](tests/README.md): host tests, firmware self-tests, image
   verification, QEMU harness.
+- [docs/learning.md](docs/learning.md): plain-language notes, key code lines,
+  and exercises for urgent interrupts and the async executor.

@@ -15,6 +15,7 @@
 //! crates (`cortex-m-arch` and `platforms/mps2-an386`); host tests exercise
 //! these modules directly.
 
+pub mod async_exec;
 pub mod context;
 pub mod diag;
 pub mod executor;
@@ -30,6 +31,7 @@ pub mod stack;
 pub mod task;
 pub mod time;
 
+pub use async_exec::{AsyncExecutor, AsyncTaskId, PollOutcome, WakeSet, MAX_WAKE_TASKS};
 pub use diag::{
     BootIdentity, Diagnostics, DiagnosticsSnapshot, ErrorCode, FaultCode, KernelError,
     RuntimeDiagnostics, SelfTestSummary, Severity, DIAGNOSTICS,

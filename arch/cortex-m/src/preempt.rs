@@ -803,6 +803,29 @@ impl<const CAP: usize> Default for Queue<CAP> {
     }
 }
 
+/// One-message coalescing wake channel for the async executor task.
+static ASYNC_WAKE_QUEUE: Queue<1> = Queue::new();
+
+/// Signals the preemptive task that runs the async executor.
+///
+/// Safe from thread context and kernel-aware interrupt handlers. Multiple
+/// signals coalesce into one queued token; returns [`QueueError::UrgentContext`]
+/// from an urgent handler without waking the task, matching the kernel rule
+/// that urgent handlers never touch scheduler state. Callers that only need a
+/// best-effort wake can ignore the result.
+pub fn signal_async_wake() -> Result<(), QueueError> {
+    ASYNC_WAKE_QUEUE.try_send(1)
+}
+
+/// Blocks the calling preemptive task until an async wake signal arrives.
+///
+/// The task moves to `Waiting` and the scheduler runs the built-in idle `WFI`
+/// context instead of busy-polling. A kernel-aware interrupt or another task
+/// calling [`signal_async_wake`] wakes it. Must be called from task context.
+pub fn wait_async_wake() -> Result<(), QueueError> {
+    ASYNC_WAKE_QUEUE.receive().map(|_| ())
+}
+
 /// C-callable yield entry used by assembly register-preservation probes.
 #[no_mangle]
 pub extern "C" fn nano_rx_yield_now() {
