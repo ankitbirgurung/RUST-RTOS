@@ -3,7 +3,7 @@
 
 //! Milestone 4 preemptive fixed-priority test image for QEMU MPS2 AN386.
 //!
-//! Four tasks on static 8-byte-aligned 4 KiB stacks have fixed priorities:
+//! Four tasks on static 32-byte-aligned 4 KiB stacks have fixed priorities:
 //! HIGH (2), MID_A (1), MID_B (1), and LOW (0). HIGH is spawned last but must
 //! run first. While HIGH sleeps, the equal-priority mids must alternate
 //! round-robin before LOW runs. LOW then busy-loops without yielding while
@@ -43,7 +43,7 @@ const EVENT_LOW: u8 = 3;
 
 const EVENT_CAPACITY: usize = 16;
 
-#[repr(align(8))]
+#[repr(align(32))]
 struct AlignedStack([u32; 1024]);
 
 static mut STACK_HIGH: AlignedStack = AlignedStack([0; 1024]);

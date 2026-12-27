@@ -117,7 +117,7 @@ pub fn write_initial_frame(stack: &mut [u32], entry: u32, arg: u32) -> Option<us
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::stack::MIN_STACK_WORDS;
+    use crate::stack::MIN_USABLE_STACK_WORDS;
 
     #[repr(align(8))]
     struct AlignedStack([u32; 1024]);
@@ -205,7 +205,7 @@ mod tests {
         for len in [79usize, 80, 81, 1023, 1024] {
             let arg = len as u32;
             let result = write_initial_frame(&mut storage.0[..len], 0x200, arg);
-            if len < MIN_STACK_WORDS {
+            if len < MIN_USABLE_STACK_WORDS {
                 assert_eq!(result, None, "stack of {len} words must be rejected");
                 continue;
             }

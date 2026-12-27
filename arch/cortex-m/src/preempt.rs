@@ -28,7 +28,10 @@ use kernel::mutex::{ExecutionContext, LockOutcome, MutexState, MutexWaitOutcome,
 use kernel::preempt::{elapsed_ticks, PreemptScheduler};
 use kernel::queue::{MessageQueue, ReceiveOutcome, SendOutcome};
 use kernel::scheduler::RegisterError;
-use kernel::stack::{StackBounds, IDLE_TASK_ID, MIN_STACK_WORDS, STACK_CANARY, STACK_FILL_PATTERN};
+use kernel::stack::{
+    StackBounds, StackGuard, IDLE_TASK_ID, MIN_STACK_WORDS, MPU_GUARD_WORDS, STACK_CANARY,
+    STACK_FILL_PATTERN,
+};
 use kernel::task::{TaskAction, TaskId};
 use kernel::time::{deadline_after, Tick};
 use kernel::timer::SoftwareTimer;
@@ -56,15 +59,18 @@ enum PendingAction {
 /// Maximum number of preemptive tasks supported by this architecture runtime.
 pub const MAX_TASKS: usize = 8;
 
-/// Stack size reserved for the built-in idle context, in 32-bit words.
+/// Usable stack size reserved for the built-in idle context, in 32-bit words.
 const IDLE_STACK_WORDS: usize = 256;
+
+/// Total idle stack storage including the low-end MPU guard region.
+const IDLE_STACK_TOTAL_WORDS: usize = MPU_GUARD_WORDS + IDLE_STACK_WORDS;
 
 /// Error returned when a task cannot be spawned.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SpawnError {
     /// All task slots are occupied.
     Full,
-    /// The stack slice is too small, its base is not 8-byte aligned, or its
+    /// The stack slice is too small, its base is not 32-byte aligned, or its
     /// initial frame would leave no room for the canary and a PendSV save.
     InvalidStack,
     /// Spawning is not allowed from an urgent interrupt handler.
@@ -76,7 +82,7 @@ pub enum SpawnError {
 pub enum StartError {
     /// No task is ready to run, for example because none has been spawned.
     NoReadyTask,
-    /// The built-in idle stack could not be initialized.
+    /// The built-in idle stack or a task stack guard could not be initialized.
     InvalidIdleStack,
     /// Starting the scheduler is not allowed from an urgent interrupt handler.
     UrgentContext,
@@ -105,10 +111,10 @@ pub enum ExitError {
     HoldsMutex,
 }
 
-#[repr(align(8))]
-struct IdleStack([u32; IDLE_STACK_WORDS]);
+#[repr(align(32))]
+struct IdleStack([u32; IDLE_STACK_TOTAL_WORDS]);
 
-const _: () = assert!(IDLE_STACK_WORDS >= MIN_STACK_WORDS);
+const _: () = assert!(IDLE_STACK_TOTAL_WORDS >= MIN_STACK_WORDS);
 
 struct Runtime {
     scheduler: PreemptScheduler<MAX_TASKS>,
@@ -140,7 +146,7 @@ unsafe impl Sync for RuntimeCell {}
 static RUNTIME: RuntimeCell = RuntimeCell(UnsafeCell::new(Runtime {
     scheduler: PreemptScheduler::new(),
     pending_action: PendingAction::Task(TaskAction::Yield),
-    idle_stack: IdleStack([0; IDLE_STACK_WORDS]),
+    idle_stack: IdleStack([0; IDLE_STACK_TOTAL_WORDS]),
     idle_bounds: None,
     idle_sp: 0,
     in_idle: false,
@@ -289,16 +295,17 @@ extern "C" fn idle_entry(_arg: u32) -> ! {
 /// Builds an initial task frame at the top of `stack` and registers the task.
 ///
 /// The stack is borrowed for `'static`, so the caller cannot drop, reuse, or
-/// alias it while the task may run. It must start at an 8-byte-aligned address
-/// and be at least [`MIN_STACK_WORDS`] words (enough for the low-end canary,
+/// alias it while the task may run. It must start at a 32-byte-aligned address
+/// and be at least [`MIN_STACK_WORDS`] words. The first [`MPU_GUARD_WORDS`]
+/// words are reserved as a no-access MPU stack guard, followed by the canary,
 /// the initial extended frame, one PendSV save, and the alignment slack for an
-/// odd-word stack). The initial frame is placed at the highest 8-byte-aligned
+/// odd-word stack. The initial frame is placed at the highest 8-byte-aligned
 /// address at or below the end of the stack, so an odd-word stack leaves its
-/// top word unused. Every word is first filled with [`STACK_FILL_PATTERN`] so
+/// top word unused. The usable stack is filled with [`STACK_FILL_PATTERN`] so
 /// [`task_info`] can report peak stack use; then a canary word is written at
-/// the low end, the initial frame is built at the rounded-down top, and the
-/// stack bounds and a read-only view of the stack are recorded. `arg` is
-/// passed to `entry` in `r0`.
+/// the low end of the usable stack, the initial frame is built at the
+/// rounded-down top, and the usable stack bounds and a read-only view of the
+/// usable stack are recorded. `arg` is passed to `entry` in `r0`.
 ///
 /// `priority` is a fixed priority: a larger value runs first, equal priorities
 /// rotate round-robin, and the built-in idle context runs only when no task is
@@ -315,14 +322,16 @@ pub fn spawn(
     if stack.len() < MIN_STACK_WORDS {
         return Err(SpawnError::InvalidStack);
     }
-    let bounds = StackBounds::from_slice(stack).ok_or(SpawnError::InvalidStack)?;
-    stack.fill(STACK_FILL_PATTERN);
-    stack[0] = STACK_CANARY;
+    let bounds = StackBounds::from_guarded_slice(stack).ok_or(SpawnError::InvalidStack)?;
+    let (_, usable): (&'static mut [u32], &'static mut [u32]) =
+        <[u32]>::split_at_mut(stack, MPU_GUARD_WORDS);
+    usable.fill(STACK_FILL_PATTERN);
+    usable[0] = STACK_CANARY;
 
     let entry_addr = entry as usize as u32;
-    let sp = write_initial_frame(stack, entry_addr, arg).ok_or(SpawnError::InvalidStack)?;
+    let sp = write_initial_frame(usable, entry_addr, arg).ok_or(SpawnError::InvalidStack)?;
     let sp = sp as u32;
-    let stack_snapshot: &'static [u32] = stack;
+    let stack_snapshot: &'static [u32] = usable;
 
     let result = with_runtime(|runtime| {
         runtime
@@ -375,24 +384,38 @@ pub fn try_start() -> Result<(), StartError> {
     let guard = KernelCriticalSection::enter();
     let result = with_runtime(|runtime| {
         if runtime.idle_sp == 0 {
-            let Some(idle_bounds) = StackBounds::from_slice(&runtime.idle_stack.0) else {
+            let (_, idle_usable) = runtime.idle_stack.0.split_at_mut(MPU_GUARD_WORDS);
+            let Some(idle_bounds) = StackBounds::from_slice(idle_usable) else {
                 return Err(StartError::InvalidIdleStack);
             };
-            runtime.idle_stack.0[0] = STACK_CANARY;
+            if StackGuard::below(idle_bounds).is_none() {
+                return Err(StartError::InvalidIdleStack);
+            }
+            idle_usable.fill(STACK_FILL_PATTERN);
+            idle_usable[0] = STACK_CANARY;
             let idle_entry_addr = idle_entry as *const () as usize as u32;
-            let Some(sp) = write_initial_frame(&mut runtime.idle_stack.0, idle_entry_addr, 0)
-            else {
+            let Some(sp) = write_initial_frame(idle_usable, idle_entry_addr, 0) else {
                 return Err(StartError::InvalidIdleStack);
             };
             runtime.idle_sp = sp as u32;
             runtime.idle_bounds = Some(idle_bounds);
         }
-        let Some(sp) = runtime.scheduler.start().map(|(_, sp)| sp) else {
+        let Some((first_id, sp)) = runtime.scheduler.start() else {
             return Err(StartError::NoReadyTask);
+        };
+        let Some(first_bounds) = runtime.scheduler.bounds(first_id) else {
+            return Err(StartError::InvalidIdleStack);
+        };
+        let Some(first_guard) = StackGuard::below(first_bounds) else {
+            return Err(StartError::InvalidIdleStack);
         };
         runtime.last_cpu_tick = TICK.load(Ordering::Relaxed);
         runtime.idle_cpu_ticks = 0;
         STARTED.store(true, Ordering::SeqCst);
+        // Enable the MPU with the first task's stack guard before entering it.
+        // The start assembly keeps kernel-aware interrupts and PendSV masked
+        // until SVCall returns into the task.
+        crate::mpu::enable_stack_guard(first_guard);
         Ok(sp)
     });
 
@@ -1218,10 +1241,12 @@ fn read_canary(bounds: StackBounds) -> u32 {
 
 /// Checks the outgoing context's canary and saved PSP against its stack bounds.
 ///
-/// Overflow detection is after the fact: by the time this runs, a task that
-/// wrote below its stack has already corrupted memory. On failure the overflow
-/// is reported with the task ID and the system halts without restoring the
-/// corrupted context.
+/// The MPU guard catches writes into the 32-byte guard below the canary before
+/// they corrupt memory below the stack. This switch-time check remains a
+/// second line of defense: it catches deliberate canary damage, a saved PSP
+/// outside the usable bounds, or a context that somehow bypassed the guard.
+/// On failure the overflow is reported with the task ID and the system halts
+/// without restoring the corrupted context.
 fn check_outgoing_stack(bounds: Option<StackBounds>, task_id: u32, sp: u32) {
     let Some(bounds) = bounds else {
         DIAGNOSTICS.record_error(KernelError::new(ErrorCode::SchedulerInvalidState, sp));
@@ -1242,6 +1267,19 @@ fn check_outgoing_stack(bounds: Option<StackBounds>, task_id: u32, sp: u32) {
     }
 }
 
+/// Programs the MPU guard for `bounds`, returning `false` if the bounds do not
+/// describe a valid guarded stack.
+fn set_active_guard(bounds: Option<StackBounds>) -> bool {
+    let Some(bounds) = bounds else {
+        return false;
+    };
+    let Some(guard) = StackGuard::below(bounds) else {
+        return false;
+    };
+    crate::mpu::set_stack_guard(guard);
+    true
+}
+
 /// Called by the PendSV assembly after saving the current task's context.
 ///
 /// Receives the saved PSP of the outgoing task and returns the saved PSP of
@@ -1250,7 +1288,9 @@ fn check_outgoing_stack(bounds: Option<StackBounds>, task_id: u32, sp: u32) {
 /// the built-in idle stack) and reports a fatal stack overflow if either check
 /// fails. Scheduling is performed by the kernel's `Schedule` using the latest
 /// tick recorded by [`on_tick`]. If no task is ready, the built-in idle
-/// context is returned instead.
+/// context is returned instead. Before returning, the MPU stack guard region
+/// is reprogrammed for the incoming task or idle stack so the next task runs
+/// with its own guard active.
 #[no_mangle]
 pub extern "C" fn nano_rx_pendsv_switch(current_sp: u32) -> u32 {
     let next = with_runtime(|runtime| {
@@ -1266,9 +1306,15 @@ pub extern "C" fn nano_rx_pendsv_switch(current_sp: u32) -> u32 {
         if runtime.in_idle {
             check_outgoing_stack(runtime.idle_bounds, IDLE_TASK_ID, current_sp);
             runtime.idle_sp = current_sp;
-            if let Some((_id, sp)) = runtime.scheduler.switch_from_idle(now) {
+            if let Some((id, sp)) = runtime.scheduler.switch_from_idle(now) {
                 runtime.in_idle = false;
+                if !set_active_guard(runtime.scheduler.bounds(id)) {
+                    return 0;
+                }
                 return sp;
+            }
+            if !set_active_guard(runtime.idle_bounds) {
+                return 0;
             }
             return runtime.idle_sp;
         }
@@ -1284,13 +1330,19 @@ pub extern "C" fn nano_rx_pendsv_switch(current_sp: u32) -> u32 {
             PendingAction::Exit => runtime.scheduler.switch_exit(current_sp, now),
         };
         match next {
-            Some((_id, sp)) => {
+            Some((id, sp)) => {
                 runtime.in_idle = false;
+                if !set_active_guard(runtime.scheduler.bounds(id)) {
+                    return 0;
+                }
                 sp
             }
             None => {
                 runtime.in_idle = true;
                 runtime.idle_switches = runtime.idle_switches.wrapping_add(1);
+                if !set_active_guard(runtime.idle_bounds) {
+                    return 0;
+                }
                 runtime.idle_sp
             }
         }

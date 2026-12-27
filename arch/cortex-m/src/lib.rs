@@ -17,6 +17,7 @@ pub mod context;
 pub mod fault;
 pub mod idle;
 pub mod interrupt;
+pub mod mpu;
 pub mod preempt;
 pub mod waker;
 

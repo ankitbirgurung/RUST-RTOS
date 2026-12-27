@@ -1,23 +1,26 @@
-//! Hardware-independent stack bounds and canary checks for preemptive tasks.
+//! Hardware-independent stack bounds, MPU guard planning, and canary checks.
 //!
-//! Each preemptive task stack has a canary word at its lowest address and a
-//! recorded `[low, high)` address range. On every context switch the
-//! architecture checks both the canary and the saved stack pointer. This is
-//! overflow **detection after the fact**: the canary and bounds do not stop a
-//! task from writing below its stack, they only let the scheduler notice and
-//! halt the system before the corrupted context runs again.
+//! Every preemptive task stack has a 32-byte MPU guard region at its lowest
+//! address, followed by a canary word and the usable stack. The Cortex-M
+//! architecture maps the guard region no-access for the running task so a
+//! downward overflow faults in `MemManage` before it can corrupt memory below
+//! the stack. The recorded `[low, high)` bounds cover the usable stack and
+//! canary (excluding the guard); on every context switch the architecture also
+//! checks the canary and saved stack pointer. The canary check remains an
+//! after-the-fact detector for cases such as deliberate canary damage that do
+//! not touch the guard region.
 
 use crate::context::INITIAL_FRAME_WORDS;
 
 /// Sentinel task ID used for the built-in idle context in stack diagnostics.
 pub const IDLE_TASK_ID: u32 = u32::MAX;
 
-/// Canary word written at the lowest word of every task stack.
+/// Canary word written at the lowest word of every usable stack.
 pub const STACK_CANARY: u32 = 0xDEAD_BEEF;
 
 /// Fill pattern written over every task stack at spawn to measure peak use.
 ///
-/// The architecture fills a task stack with this word before writing the
+/// The architecture fills the usable stack with this word before writing the
 /// canary and initial frame. When diagnostics scan upward from the canary, the
 /// first word that differs from this pattern marks the lowest address the task
 /// has touched. A task that happens to store this exact word in its deepest
@@ -31,6 +34,18 @@ pub const STACK_CANARY_WORDS: usize = 1;
 /// Size of the stack canary in bytes.
 pub const STACK_CANARY_BYTES: u32 = (STACK_CANARY_WORDS * 4) as u32;
 
+/// Size of the MPU stack guard region at the bottom of every task stack.
+///
+/// 32 bytes is the minimum MPU region size on ARMv7-M, and the guard base must
+/// be aligned to this size. The guard sits immediately below the canary word.
+pub const MPU_GUARD_BYTES: u32 = 32;
+
+/// Number of 32-bit words in the MPU stack guard region.
+pub const MPU_GUARD_WORDS: usize = (MPU_GUARD_BYTES / 4) as usize;
+
+/// Required alignment of a guarded task stack base, in bytes.
+pub const MPU_GUARD_ALIGNMENT: u32 = MPU_GUARD_BYTES;
+
 /// Words saved below the hardware frame by the PendSV prologue:
 /// `EXC_RETURN` + padding, `s16`..`s31`, and `r4`..`r11`.
 pub const PENDSV_SAVE_WORDS: usize = 2 + 16 + 8;
@@ -39,17 +54,22 @@ pub const PENDSV_SAVE_WORDS: usize = 2 + 16 + 8;
 /// 8-byte frame alignment used by [`crate::context::write_initial_frame`].
 pub const STACK_ALIGNMENT_SLACK_WORDS: usize = 1;
 
-/// Minimum stack size that can hold the canary, the initial extended frame,
-/// and one full PendSV save without immediately touching the canary, including
-/// the word that may be left unused when an odd-word stack top is rounded down
-/// to 8 bytes.
-///
-/// A stack shorter than this is rejected by `preempt::spawn` and
-/// `kernel::context::write_initial_frame`; a stack at least this large can
-/// still overflow later if a task uses too much stack, which is detected after
-/// the fact by [`StackBounds::check`].
-pub const MIN_STACK_WORDS: usize =
+/// Minimum usable stack size, excluding the MPU guard, that can hold the
+/// canary, the initial extended frame, and one full PendSV save without
+/// immediately touching the canary, including the word that may be left unused
+/// when an odd-word stack top is rounded down to 8 bytes.
+pub const MIN_USABLE_STACK_WORDS: usize =
     INITIAL_FRAME_WORDS + PENDSV_SAVE_WORDS + STACK_CANARY_WORDS + STACK_ALIGNMENT_SLACK_WORDS;
+
+/// Minimum total stack storage in 32-bit words, including the 8-word MPU guard
+/// region.
+///
+/// A stack slice shorter than this, or not aligned to [`MPU_GUARD_ALIGNMENT`],
+/// is rejected by `preempt::spawn` and the C ABI. A stack at least this large
+/// can still overflow later if a task uses too much stack; the MPU guard faults
+/// on an access into the guard, while [`StackBounds::check`] still detects
+/// canary damage or an out-of-bounds saved PSP on a context switch.
+pub const MIN_STACK_WORDS: usize = MPU_GUARD_WORDS + MIN_USABLE_STACK_WORDS;
 
 /// Counts the words a task has used from its fill pattern.
 ///
@@ -81,9 +101,12 @@ pub enum StackCheckError {
     StackPointerOutOfBounds,
 }
 
-/// Address bounds of one task stack, including its low-end canary word.
+/// Address bounds of one task's usable stack, including its low-end canary
+/// word.
 ///
-/// The usable stack is `[low + 4, high)`; `low` holds [`STACK_CANARY`].
+/// The usable stack is `[low + 4, high)`; `low` holds [`STACK_CANARY`]. A
+/// guarded stack slice passed to `preempt::spawn` reserves the 32-byte guard
+/// region immediately below `low`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct StackBounds {
     low: u32,
@@ -109,23 +132,47 @@ impl StackBounds {
     ///
     /// Returns `None` if the slice is empty, too small for the canary, or its
     /// address range does not fit in 32 bits (for example on a 64-bit host).
+    /// This constructor does not reserve an MPU guard; use
+    /// [`Self::from_guarded_slice`] for task stacks.
     pub fn from_slice(stack: &[u32]) -> Option<Self> {
         let low = u32::try_from(stack.as_ptr() as usize).ok()?;
         let bytes = u32::try_from(stack.len().checked_mul(4)?).ok()?;
         Self::new(low, low.checked_add(bytes)?)
     }
 
-    /// Lowest address of the stack (the canary word).
+    /// Computes usable bounds from a guarded task stack slice.
+    ///
+    /// The first [`MPU_GUARD_WORDS`] words of the slice are reserved for the
+    /// MPU guard region; the canary begins at the next word. Returns `None` if
+    /// the stack is shorter than [`MIN_STACK_WORDS`], its base is not aligned
+    /// to [`MPU_GUARD_ALIGNMENT`], or its address range does not fit in 32
+    /// bits.
+    pub fn from_guarded_slice(stack: &[u32]) -> Option<Self> {
+        let base = u32::try_from(stack.as_ptr() as usize).ok()?;
+        Self::from_guarded_base(base, stack.len())
+    }
+
+    fn from_guarded_base(base: u32, words: usize) -> Option<Self> {
+        if words < MIN_STACK_WORDS || !base.is_multiple_of(MPU_GUARD_ALIGNMENT) {
+            return None;
+        }
+        let bytes = u32::try_from(words.checked_mul(4)?).ok()?;
+        let high = base.checked_add(bytes)?;
+        let low = base.checked_add(MPU_GUARD_BYTES)?;
+        Self::new(low, high)
+    }
+
+    /// Lowest address of the usable stack (the canary word).
     pub const fn low(self) -> u32 {
         self.low
     }
 
-    /// One past the highest address of the stack.
+    /// One past the highest address of the usable stack.
     pub const fn high(self) -> u32 {
         self.high
     }
 
-    /// Address of the canary word at the low end of the stack.
+    /// Address of the canary word at the low end of the usable stack.
     pub const fn canary_addr(self) -> u32 {
         self.low
     }
@@ -154,6 +201,66 @@ impl StackBounds {
             return Err(StackCheckError::StackPointerOutOfBounds);
         }
         Ok(())
+    }
+}
+
+/// Address bounds of a 32-byte MPU stack guard region `[low, high)`.
+///
+/// The region is always exactly [`MPU_GUARD_BYTES`] bytes and its base is
+/// aligned to [`MPU_GUARD_ALIGNMENT`], matching the smallest ARMv7-M MPU
+/// region. The architecture programs this region with no access for the
+/// running task.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct StackGuard {
+    low: u32,
+    high: u32,
+}
+
+impl StackGuard {
+    /// Creates a guard region spanning `[low, high)`.
+    ///
+    /// Returns `None` unless the range is exactly [`MPU_GUARD_BYTES`] bytes
+    /// and `low` is aligned to [`MPU_GUARD_ALIGNMENT`].
+    pub const fn new(low: u32, high: u32) -> Option<Self> {
+        if !low.is_multiple_of(MPU_GUARD_ALIGNMENT) {
+            return None;
+        }
+        match low.checked_add(MPU_GUARD_BYTES) {
+            Some(expected) if expected == high => Some(Self { low, high }),
+            _ => None,
+        }
+    }
+
+    /// Returns the guard region immediately below `bounds`.
+    ///
+    /// Returns `None` if `bounds.low()` is too small or not aligned so that
+    /// the guard base is 32-byte aligned.
+    pub const fn below(bounds: StackBounds) -> Option<Self> {
+        if bounds.low() < MPU_GUARD_BYTES {
+            return None;
+        }
+        let low = bounds.low() - MPU_GUARD_BYTES;
+        Self::new(low, bounds.low())
+    }
+
+    /// Lowest address of the guard region.
+    pub const fn low(self) -> u32 {
+        self.low
+    }
+
+    /// One past the highest address of the guard region.
+    pub const fn high(self) -> u32 {
+        self.high
+    }
+
+    /// Size of the guard region in bytes.
+    pub const fn bytes(self) -> u32 {
+        MPU_GUARD_BYTES
+    }
+
+    /// Returns whether `address` lies inside the guard region.
+    pub const fn contains(self, address: u32) -> bool {
+        address >= self.low && address < self.high
     }
 }
 
@@ -244,11 +351,14 @@ mod tests {
     }
 
     #[test]
-    fn minimum_stack_holds_canary_initial_frame_and_pendsv_save() {
+    fn minimum_stack_holds_guard_canary_initial_frame_and_pendsv_save() {
         assert_eq!(PENDSV_SAVE_WORDS, 26);
         assert_eq!(STACK_ALIGNMENT_SLACK_WORDS, 1);
-        assert_eq!(MIN_STACK_WORDS, 80);
-        assert_eq!(MIN_STACK_WORDS * 4, 320);
+        assert_eq!(MPU_GUARD_WORDS, 8);
+        assert_eq!(MPU_GUARD_BYTES, 32);
+        assert_eq!(MIN_USABLE_STACK_WORDS, 80);
+        assert_eq!(MIN_STACK_WORDS, 88);
+        assert_eq!(MIN_STACK_WORDS * 4, 352);
         let bounds = StackBounds::new(0x2000_0000, 0x2000_0000 + 320).unwrap();
         let initial_sp = bounds.high() - (INITIAL_FRAME_WORDS as u32) * 4;
         let saved_sp = initial_sp - (PENDSV_SAVE_WORDS as u32) * 4;
@@ -256,5 +366,60 @@ mod tests {
         assert_eq!(saved_sp, bounds.min_sp() + 4);
         assert!(saved_sp > bounds.canary_addr());
         assert!(bounds.contains_sp(saved_sp));
+    }
+
+    #[test]
+    fn guard_region_geometry_and_guarded_slice_bounds() {
+        let base = 0x2000_0020u32;
+        let bounds = StackBounds::from_guarded_base(base, MIN_STACK_WORDS).unwrap();
+        assert_eq!(bounds.low(), base + MPU_GUARD_BYTES);
+        assert_eq!(bounds.high(), base + (MIN_STACK_WORDS as u32) * 4);
+
+        let guard = StackGuard::below(bounds).unwrap();
+        assert_eq!(guard.low(), base);
+        assert_eq!(guard.high(), base + MPU_GUARD_BYTES);
+        assert_eq!(guard.bytes(), 32);
+        assert!(guard.contains(base));
+        assert!(guard.contains(base + 31));
+        assert!(!guard.contains(base + 32));
+        assert!(!guard.contains(base - 4));
+
+        assert_eq!(
+            StackBounds::from_guarded_base(base, MIN_STACK_WORDS - 1),
+            None
+        );
+        assert_eq!(
+            StackBounds::from_guarded_base(base + 4, MIN_STACK_WORDS),
+            None,
+            "a 4-byte-shifted base must be rejected"
+        );
+    }
+
+    #[test]
+    fn guard_rejects_bad_alignment_size_and_small_bounds() {
+        assert_eq!(StackGuard::new(0x2000_0010, 0x2000_0030), None);
+        assert_eq!(StackGuard::new(0x2000_0020, 0x2000_003C), None);
+        assert_eq!(
+            StackGuard::new(0x2000_0020, 0x2000_0040),
+            Some(StackGuard {
+                low: 0x2000_0020,
+                high: 0x2000_0040
+            })
+        );
+        assert_eq!(
+            StackGuard::below(StackBounds::new(0x2000_0020, 0x2000_1020).unwrap()),
+            Some(StackGuard {
+                low: 0x2000_0000,
+                high: 0x2000_0020
+            })
+        );
+        assert_eq!(
+            StackGuard::below(StackBounds::new(0x2000_0010, 0x2000_1010).unwrap()),
+            None
+        );
+        assert_eq!(
+            StackGuard::below(StackBounds::new(0x10, 0x110).unwrap()),
+            None
+        );
     }
 }

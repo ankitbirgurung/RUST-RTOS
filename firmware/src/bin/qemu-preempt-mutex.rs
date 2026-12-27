@@ -57,7 +57,7 @@ const EVENT_MID_LOCKED: u8 = 6;
 const EVENT_MID_UNLOCKED: u8 = 7;
 const EVENT_LOW_UNLOCKED: u8 = 8;
 
-#[repr(align(8))]
+#[repr(align(32))]
 struct AlignedStack([u32; 1024]);
 
 static mut STACK_HIGH: AlignedStack = AlignedStack([0; 1024]);

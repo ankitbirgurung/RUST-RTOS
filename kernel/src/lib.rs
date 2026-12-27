@@ -50,7 +50,9 @@ pub use preempt::{PreemptScheduler, TaskExitError, TaskInfo};
 pub use queue::{MessageQueue, QueueError, ReceiveOutcome, SendOutcome, MAX_QUEUE_WAITERS};
 pub use scheduler::Schedule;
 pub use stack::{
-    stack_peak_words, StackBounds, StackCheckError, IDLE_TASK_ID, STACK_CANARY, STACK_FILL_PATTERN,
+    stack_peak_words, StackBounds, StackCheckError, StackGuard, IDLE_TASK_ID, MIN_STACK_WORDS,
+    MIN_USABLE_STACK_WORDS, MPU_GUARD_ALIGNMENT, MPU_GUARD_BYTES, MPU_GUARD_WORDS, STACK_CANARY,
+    STACK_FILL_PATTERN,
 };
 pub use task::{Task, TaskAction, TaskContext, TaskId, TaskState};
 pub use time::{Clock, Tick};

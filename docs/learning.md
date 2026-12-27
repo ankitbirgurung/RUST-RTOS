@@ -391,3 +391,57 @@ Create three mutexes and three tasks. Have LOW lock A then B, MID lock C and
 wait on B, and HIGH wait on C. Print each task's effective priority while the
 chain is blocked, then unlock A and B from LOW in either order and confirm the
 boosts unwind only as each wait edge disappears.
+
+## v1.0 item 5: MPU stack guards
+
+1. **A guard is geometry, not a separate allocation.** Every task stack is a
+   static 32-byte-aligned `[u32]` slice. The low 8 words (32 bytes) are
+   reserved as the no-access MPU guard; word 8 is the canary
+   (`0xDEAD_BEEF`), and the usable stack is the remaining words above it. That
+   is why the minimum total is 88 words: 8 guard + 1 canary + 52-word initial
+   frame + 26-word full PendSV save + 1 alignment-slack word (80 usable
+   words). `kernel::stack::StackGuard` records the guard base and size,
+   `StackBounds::from_guarded_slice` derives the usable bounds excluding the
+   guard, and the idle stack gets the same 32-byte guard. Existing 4 KiB
+   arrays keep their size; 32 bytes of each become the guard.
+
+2. **One MPU region follows the running task.** Cortex-M4 has eight MPU
+   regions; NANO-RX uses only region 0. `arch/cortex-m/src/mpu.rs` programs
+   region 0 with the guard's 32-byte-aligned base, size encoding `4`
+   (32 bytes), no access (AP = 0), and execute-never, then enables the MPU
+   with `PRIVDEFENA = 1` so the privileged default map still covers all other
+   memory. `try_start` enables the MPU with the first task's guard, and
+   `nano_rx_pendsv_switch` reprograms region 0 for the incoming task (or the
+   idle stack) on every switch while kernel-aware interrupts and `PendSV` are
+   masked. The guard is only 32 bytes, so it catches a downward overflow into
+   that region before the write completes; it does not isolate the rest of
+   memory.
+
+3. **The fault path is `MemManage`, not the canary check.** A store to the
+   guard raises `MemManage` (priority 0) with `CFSR.DACCVIOL` (bit 1) and
+   `CFSR.MMARVALID` (bit 7) set, and `MMFAR` holds the faulting guard address.
+   `fault::fault_handler` records `KernelError::new(ErrorCode::FaultMemManage,
+   ...)` in `DIAGNOSTICS` and reports the fault. The `PendSV` canary/PSP check
+   still exists for a damaged canary in usable memory or an out-of-bounds
+   saved PSP; that path is deliberately after the fact, and
+   `qemu-preempt-overflow` keeps testing it by writing word 8 (above the
+   guard). The custom reporter in `qemu-mpu-guard` validates the MemManage
+   fields, the active guard, diagnostics, and self-tests, and prints
+   `QEMU-MPU-GUARD RESULT: PASS` only if the guard write faulted before
+   changing memory.
+
+4. **Try it:** in `qemu-mpu-guard`, task B verifies its guard and yields; task
+   A verifies that `PendSV` reprogrammed region 0 to A's guard, then writes the
+   guard base. Host coverage lives in `kernel::stack` tests
+   `minimum_stack_holds_guard_canary_initial_frame_and_pendsv_save`,
+   `guard_region_geometry_and_guarded_slice_bounds`, and
+   `guard_rejects_bad_alignment_size_and_small_bounds`. QEMU execution of the
+   image is **NOT RUN** here because `qemu-system-arm` is not installed.
+
+### Exercise
+
+Change one task's static stack declaration to `#[repr(align(8))]` and confirm
+`spawn` rejects it with the alignment error before any frame is written. Then
+restore 32-byte alignment, make task A write to `guard_base + 4` instead of
+the base, and explain why the MPU still faults with `MMFAR` at the guard base
+(the region covers all 32 bytes, not just the first word).

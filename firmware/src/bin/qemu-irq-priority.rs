@@ -46,7 +46,7 @@ use mps2_an386::Interrupt;
 const WATCHDOG_TICKS: u32 = 300;
 const KERNEL_MESSAGE: u32 = 0x55;
 
-#[repr(align(8))]
+#[repr(align(32))]
 struct AlignedStack([u32; 1024]);
 
 static mut STACK_MAIN: AlignedStack = AlignedStack([0; 1024]);

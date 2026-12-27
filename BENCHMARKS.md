@@ -21,7 +21,7 @@ images then present (`qemu-m3`, `qemu-preempt-yield`, `qemu-preempt-slice`,
 `qemu-preempt-sleep`, `qemu-preempt-overflow`, `qemu-preempt-priority`,
 `qemu-preempt-mutex`, `qemu-preempt-queue`, `qemu-preempt-isr-sleep`, and
 `qemu-capi`) three runs each. That run predates v0.1.0 and v0.2.0, including
-the BASEPRI interrupt-priority model, the ABI v2 urgent-context error, and the
+the BASEPRI interrupt-priority model, the ABI v2/v3 urgent-context error, and the
 new `qemu-irq-priority` image; the stage 2 async executor (`qemu-async-exec`)
 is newer still. The current v0.2.0 images are **NOT RUN** here or externally. In particular, the per-task CPU ticks/percentages and
 fill-pattern stack peaks that `nano-rx` `tasks` prints have not been observed
@@ -29,7 +29,7 @@ here, and no interrupt-latency or real-time figure is claimed from QEMU.
 
 ## Method
 
-`tools/build.ps1` builds the fifteen QEMU firmware images and writes an ELF
+`tools/build.ps1` builds the sixteen QEMU firmware images and writes an ELF
 and a flat `.bin` for each to `target/firmware/`:
 
 1. Builds all binaries in the firmware package:
@@ -45,7 +45,8 @@ and a flat `.bin` for each to `target/firmware/`:
    `qemu-preempt-priority.elf`, `qemu-preempt-mutex.elf`,
    `qemu-preempt-queue.elf`, `qemu-preempt-isr-sleep.elf`, `nano-rx.elf`,
    `qemu-capi.elf`, `qemu-irq-priority.elf`, `qemu-async-exec.elf`,
-   `qemu-events-timeouts.elf`, and `qemu-timers-exit.elf`.
+   `qemu-events-timeouts.elf`, `qemu-timers-exit.elf`, and
+   `qemu-mpu-guard.elf`.
 3. Converts each ELF with `llvm-objcopy -O binary` to a matching `.bin` for
    size and structural verification (QEMU loads the ELF directly).
 4. Prints `llvm-size -A -x` section sizes for each image.
@@ -66,7 +67,7 @@ host and are not part of the flat binary.
 ## Flash and RAM before / after v0.2.0
 
 The v0.2.0 changes add the explicit interrupt-priority model (`BASEPRI`
-critical sections, urgent-context checks in Rust and C, ABI v2), the
+critical sections, urgent-context checks in Rust and C, ABI v2/v3), the
 kernel-aware `uart::with_console` masking, Timer1 support, the
 `qemu-irq-priority` image, the no-heap async executor (`kernel::async_exec`,
 the Cortex-M static waker, the async wake channel, and `qemu-async-exec`).
@@ -100,6 +101,19 @@ v0.2.0 package ELF `nano-rx.elf` is 151768 bytes (SHA-256
 v0.1.0 stripped ELF was 151184 bytes, so stripping removes most of the debug
 growth.
 
+### v1.0 item 5 size check (QEMU NOT RUN)
+
+MPU stack guards keep each task's existing stack allocation and reserve its
+first 32 bytes as the guard (no new `.bss` arrays). After item 5,
+`tools/build.ps1` built and structurally verified all 16 images:
+`nano-rx` is flat-binary 29124 bytes and static RAM 22780 bytes
+(`.data=116`, `.bss=22664`); `qemu-mpu-guard` is 21376 bytes flat and 10100
+bytes static RAM (`.data=108`, `.bss=9992`); `qemu-capi` is 26296 bytes flat
+and 11084 bytes static RAM; `qemu-preempt-overflow` is 20920 bytes flat and
+10100 bytes static RAM. Full per-image section sizes and hashes are in
+`target/build-item5.log`; item 9 refreshes every table below. QEMU execution
+remains **NOT RUN** because `qemu-system-arm` is not installed.
+
 ## QEMU MPS2 AN386 firmware size
 
 ### Section breakdown
@@ -111,7 +125,7 @@ growth.
 | `.rodata` | 4368 (`0x1110`) | 3920 (`0xf50`) | 4060 (`0xfdc`) | 3968 (`0xf80`) | 3744 (`0xea0`) | 3948 (`0xf6c`) | 3912 (`0xf48`) | 3896 (`0xf38`) | 3872 (`0xf20`) | 4772 (`0x12a4`) | 3680 (`0xe60`) | 3928 (`0xf58`) | 4020 (`0xfb4`) | Formatting strings, test names, diagnostics tables, shell help/command text, C expected values. |
 | `.gnu.sgstubs` | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | No secure gateway veneers. |
 | `.data` | 108 (`0x6c`) | 108 (`0x6c`) | 108 (`0x6c`) | 108 (`0x6c`) | 112 (`0x70`) | 112 (`0x70`) | 124 (`0x7c`) | 108 (`0x6c`) | 108 (`0x6c`) | 116 (`0x74`) | 108 (`0x6c`) | 116 (`0x74`) | 108 (`0x6c`) | Kernel `DIAGNOSTICS` block with nonzero initial values; overflow, priority, and mutex images add nonzero-initialized atomics; `nano-rx` adds the 8-byte `DEMO_LOCK` mutex; `qemu-irq-priority` adds its 8-byte `MUTEX`. |
-| `.bss` | 1432 (`0x598`) | 9648 (`0x25b0`) | 9640 (`0x25a8`) | 9660 (`0x25bc`) | 9620 (`0x2594`) | 17888 (`0x45e0`) | 13796 (`0x35e4`) | 9688 (`0x25d8`) | 9652 (`0x25b4`) | 22264 (`0x56f8`) | 10536 (`0x2928`) | 9660 (`0x25bc`) | 5568 (`0x15c0`) | Platform/firmware statics and runtime idle stack; preemptive images include static 4 KiB task stacks (two in yield/slice/sleep/overflow/queue/isr-sleep/irq-priority, one in `qemu-async-exec`, four in priority, three in mutex, five in `nano-rx`); `nano-rx` adds the 64-entry RX queue, 8-entry demo queue, shell state, and demo state; `qemu-irq-priority` adds its 1-message queue and scenario state; `qemu-async-exec` adds its wake set, static waker descriptors, async wake queue, and scenario state; `qemu-capi` adds two 4 KiB C task stacks, two 80-word stacks (minimum-stack task and validation), probe bytes, and C objects/flags. |
+| `.bss` | 1432 (`0x598`) | 9648 (`0x25b0`) | 9640 (`0x25a8`) | 9660 (`0x25bc`) | 9620 (`0x2594`) | 17888 (`0x45e0`) | 13796 (`0x35e4`) | 9688 (`0x25d8`) | 9652 (`0x25b4`) | 22264 (`0x56f8`) | 10536 (`0x2928`) | 9660 (`0x25bc`) | 5568 (`0x15c0`) | Platform/firmware statics and runtime idle stack (with its 32-byte guard); preemptive images include static 4 KiB task stacks with 32-byte guards (two in yield/slice/sleep/overflow/queue/isr-sleep/irq-priority, one in `qemu-async-exec`, four in priority, three in mutex, five in `nano-rx`); `nano-rx` adds the 64-entry RX queue, 8-entry demo queue, shell state, and demo state; `qemu-irq-priority` adds its 1-message queue and scenario state; `qemu-async-exec` adds its wake set, static waker descriptors, async wake queue, and scenario state; `qemu-capi` adds two 4 KiB C task stacks, two 88-word stacks (minimum-stack task and validation), probe bytes, and C objects/flags. |
 | `.uninit` | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | No uninitialized static data. |
 
 ### Image totals
@@ -172,9 +186,9 @@ Notes:
   (8192 bytes for two tasks; 4096 bytes for the single executor task in
   `qemu-async-exec`; 16384 bytes for the four tasks in `qemu-preempt-priority`;
   16384 bytes for the four tasks in `qemu-preempt-mutex`; 20480 bytes for the
-  five tasks in `nano-rx`), the 1 KiB idle stack, and small atomic
-  scenario/progress state (wake/delta tables, error masks, canary address,
-  completion flags, and the queue images' message queues). `nano-rx` also
+  five tasks in `nano-rx`), the 1 KiB idle stack (plus its 32-byte guard), and
+  small atomic scenario/progress state (wake/delta tables, error masks, canary
+  address, completion flags, and the queue images' message queues). `nano-rx` also
   stores `uart_rx`'s `Queue<64>`, the 8-entry demo queue, RX loss counters, and
   shell/demo state in `.bss`. `qemu-irq-priority` stores its 1-message queue
   and urgent/kernel-aware scenario flags in `.bss`; its second 4 KiB static
@@ -182,8 +196,8 @@ Notes:
   `qemu-async-exec` stores its 4-byte `WakeSet`, static `AsyncWakerData`
   descriptors, one-message async wake queue, and scenario flags in `.bss`; its
   `AsyncExecutor<2>` and two pinned futures live on the executor task stack.
-  `qemu-capi` stores two static 4 KiB C task stacks (8192 bytes), two 80-word
-  stacks (640 bytes total: the minimum-stack task and the validation stack), a
+  `qemu-capi` stores two static 4 KiB C task stacks (8192 bytes), two 88-word
+  stacks (704 bytes total: the minimum-stack task and the validation stack), a
   64-byte probe buffer, C mutex/queue objects, and scenario flags in `.bss`;
   there is no heap or C runtime allocation.
 - Static RAM does not include the `qemu-m3` scenario task values, executor
@@ -244,7 +258,7 @@ complete tables. QEMU execution status for all images remains **NOT RUN**
 Nested mutex ownership and transitive priority inheritance add per-slot
 held-mutex and wait-edge fields inside the existing runtime cell (no heap, no
 change to the 2-word C mutex object). After item 4, `tools/build.ps1` built and
-verified all 15 images:
+verified all 16 images:
 
 | Image | Flash (`.bin`) | Static RAM (`.data` + `.bss`) | Notes |
 | --- | ---: | ---: | --- |
@@ -349,7 +363,8 @@ Toolchain for Cortex-M4 hard-float) first checks that `nano_rx_yield` and
 `nano_rx_sleep` return `INVALID_TASK` before `nano_rx_start` (both with an
 empty task table and after tasks exist). It then creates LOW (priority 1) and
 HIGH (priority 3) tasks on static 4 KiB C stacks plus MIN (priority 0) on an
-80-word minimum stack through the public C ABI. MIN stores a flag and spins in
+88-word minimum stack (8 MPU guard words + 80 usable words) through the public
+C ABI. MIN stores a flag and spins in
 a loop with no stack frame, so periodic SysTick/PendSV switches exercise the
 minimum-stack save/restore. HIGH sleeps 2 ticks, blocks on a mutex held by LOW
 while LOW sleeps 4 ticks, then yields and receives 11 queue messages; LOW
@@ -358,7 +373,7 @@ full-queue `send_from_isr` checks, pends urgent Timer1 to verify every ABI
 kernel call returns `NANO_RX_ERR_URGENT_CONTEXT`, blocks sending `100`, and
 triggers a final Timer0 `send_from_isr(0x5A)` that wakes HIGH. The Rust harness
 runs the boot self-tests and Timer0/Timer1 setup, checks the ABI version
-(2), requires MIN's flag to be set, requires the urgent-context check flag to
+(3), requires MIN's flag to be set, requires the urgent-context check flag to
 be set, and requires zero kernel errors before printing
 `QEMU-CAPI RESULT: PASS`. A 300-tick SysTick watchdog fails a hang. These are
 expected virtual-time behaviors, not measurements; the image has not been
@@ -376,6 +391,16 @@ and deliver a message with `send_from_isr`. The image checks this ordering and
 context, prints `QEMU-IRQ-PRIORITY RESULT: PASS`, and exits 0; a hang hits the
 300-tick watchdog. This is a functional priority/masking check in QEMU virtual
 time, not a latency measurement, and no real-time timing is claimed.
+
+`qemu-mpu-guard` runs two tasks on 32-byte-aligned 4 KiB stacks and checks that
+the MPU is enabled and region 0 matches the running task's 32-byte guard. Task
+B verifies its guard and yields; task A verifies the switched guard and stores
+to the guard base, which must raise `MemManage` with `DACCVIOL` and `MMARVALID`
+set and `MMFAR` at the guard base before the write modifies memory. The custom
+fault reporter validates the fault fields, active guard, diagnostics record,
+and boot self-tests before printing `QEMU-MPU-GUARD RESULT: PASS` and exiting
+0. This is a functional fault-path check, not a real-time measurement, and the
+image has not been executed here.
 
 `qemu-async-exec` uses the same 1 ms tick for the watchdog and for timer
 bookkeeping. Its single executor task runs `AsyncExecutor<2>` with two pinned
@@ -417,7 +442,7 @@ After QEMU verification, the intended measurements are:
 - Executor pass overhead, idle wake-up latency, and notification latency.
 - Per-image feature-level code-size breakdown (total flash and static RAM are
   already recorded above).
-- Main-stack, idle-stack, and per-task stack high-water marks for all fifteen
+- Main-stack, idle-stack, and per-task stack high-water marks for all sixteen
   images, including the `nano-rx` `tasks` output.
 
 None of these runtime results exist yet.

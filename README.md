@@ -7,7 +7,7 @@ hardware-independent kernel free of `unsafe` code.
 
 The v0.2.0 product image is **`nano-rx.elf`**. It boots to a short banner and
 the `nano-rx> ` prompt, then stays running until you type `shutdown` or stop
-QEMU. The same firmware package also builds fourteen regression images that test
+QEMU. The same firmware package also builds fifteen regression images that test
 the scheduler, mutex, queue, interrupt priorities and paths, async executor,
 stack protection, and C ABI.
 
@@ -16,6 +16,11 @@ stack protection, and C ABI.
 - **Preemptive scheduler:** static tasks with fixed priorities, equal-priority
   round-robin, `PendSV` context switching, tick-based sleep, and a built-in
   `WFI` idle context.
+- **MPU stack guards:** every task stack and the idle stack reserve a 32-byte
+  no-access MPU guard region at the low end. `PendSV` reprograms the active
+  guard on each switch, and a downward overflow faults in `MemManage` before
+  corrupting memory below the stack; the switch-time canary/bounds check
+  remains as an after-the-fact detector for deliberate canary damage.
 - **Synchronization:** blocking mutex with nested locking (up to four distinct
   mutexes per task) and transitive priority inheritance through the ownership
   chain, plus a fixed-capacity message queue with blocking task calls and
@@ -40,14 +45,14 @@ stack protection, and C ABI.
   switches and shown as ticks and percentages by the shell `tasks` command.
 - **Product shell:** interrupt-driven UART0 receive, no-heap 64-byte line
   editor, diagnostics, producer/consumer demo, `reboot`, and `shutdown`.
-- **C ABI:** a versioned (ABI v2) C interface in
+- **C ABI:** a versioned (ABI v3) C interface in
   [`include/nano_rx.h`](include/nano_rx.h) implemented by the [`capi`](capi/)
   crate and exercised by `qemu-capi`. Kernel calls from urgent context return
   `NANO_RX_ERR_URGENT_CONTEXT`.
 - **Compatibility path:** the original cooperative executor remains available
   and is exercised by `qemu-m3`.
 - **Self-tests and diagnostics:** required kernel/platform self-tests run at
-  boot; structured error/fault codes and stack canaries are built in.
+  boot; structured error/fault codes, MPU stack guards, and stack canaries are built in.
 
 ## Requirements
 
@@ -115,7 +120,8 @@ and writes `target\dist\nano-rx-v0.2.0.zip` containing:
 | `qemu-preempt-yield.elf` | Yield-driven `PendSV` switching and register preservation |
 | `qemu-preempt-slice.elf` | 1 ms SysTick time slicing |
 | `qemu-preempt-sleep.elf` | Sleep deadlines, wake order, and idle `WFI` |
-| `qemu-preempt-overflow.elf` | Stack-canary overflow detection |
+| `qemu-preempt-overflow.elf` | Stack-canary overflow detection (after-the-fact) |
+| `qemu-mpu-guard.elf` | MPU stack-guard switching and `MemManage` fault before corruption |
 | `qemu-preempt-priority.elf` | Fixed-priority selection and preemption |
 | `qemu-preempt-mutex.elf` | Blocking mutex, nested locks, and transitive priority inheritance |
 | `qemu-preempt-queue.elf` | Blocking queue and interrupt-safe send |
@@ -185,6 +191,10 @@ tools/                  Build, run, QEMU harness, and release packaging scripts
   never masked by kernel critical sections, so they must not call kernel
   functions, touch kernel state, or print to the console. Kernel-aware
   handlers (priority `0x80`) may call only the non-blocking `*_from_isr` APIs.
+- **MPU scope.** The MPU guard protects only the 32-byte region immediately
+  below each task stack (and the idle stack). It does not isolate tasks from
+  each other or protect other memory; urgent handlers still must not touch
+  kernel state.
 - **Small fixed-footprint system.** There is no heap, filesystem, networking,
   or dynamic module loading. The shell has a fixed 64-byte line buffer and a
   64-byte UART receive queue.

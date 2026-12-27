@@ -67,6 +67,7 @@ const _: () = assert!(size_of::<Option<NanoRxTaskEntry>>() == ENTRY_POINTER_BYTE
 const _: () = assert!(align_of::<Option<NanoRxTaskEntry>>() == ENTRY_POINTER_ALIGN);
 const _: () = assert!(preempt::MAX_TASKS == MAX_TASKS);
 const _: () = assert!(kernel::stack::MIN_STACK_WORDS as u32 == MIN_STACK_WORDS);
+const _: () = assert!(kernel::stack::MPU_GUARD_ALIGNMENT as usize == STACK_ALIGNMENT);
 
 /// Checks that `ptr` is non-NULL and aligned for `T`.
 fn check_aligned<T>(ptr: *const T) -> Result<(), NanoRxStatus> {
@@ -187,7 +188,7 @@ pub extern "C" fn nano_rx_task_create(
         return ERR_INVALID_ARGUMENT;
     }
 
-    // SAFETY: `stack` is non-NULL, 8-byte aligned, points to at least
+    // SAFETY: `stack` is non-NULL, 32-byte aligned, points to at least
     // `MIN_STACK_WORDS` words, and its address range was checked not to wrap.
     // The header requires the caller to keep the stack valid and exclusively
     // owned by the scheduler for the program lifetime, so creating one

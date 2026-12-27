@@ -26,7 +26,7 @@ extern void qemu_capi_pend_timer1(void);
 _Noreturn void qemu_capi_finish(uint32_t pass);
 _Noreturn void qemu_capi_fail(uint32_t stage);
 
-/* Static, 8-byte-aligned task stacks; the scheduler owns them forever. */
+/* Static, 32-byte-aligned task stacks (8-word MPU guard at low end). */
 static uint32_t g_stack_high[STACK_WORDS]
     __attribute__((aligned(NANO_RX_STACK_ALIGNMENT)));
 static uint32_t g_stack_low[STACK_WORDS]
@@ -77,7 +77,7 @@ static void task_should_not_run(uint32_t arg) {
 }
 
 /*
- * Runs on the minimum 80-word stack. It only stores one flag and spins; the
+ * Runs on the minimum 88-word stack (80 usable words). It only stores one flag and spins; the
  * empty loop has no stack frame, so periodic SysTick/PendSV switches save and
  * restore the full context on the minimum stack without touching the canary.
  */

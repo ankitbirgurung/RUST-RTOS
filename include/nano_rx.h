@@ -1,5 +1,5 @@
 /*
- * NANO-RX C ABI (version 2)
+ * NANO-RX C ABI (version 3)
  *
  * This header is the public C interface to the NANO-RX Cortex-M preemptive
  * runtime: static task creation and start, sleep/yield, a blocking mutex with
@@ -12,14 +12,18 @@
  * in static or otherwise permanently valid storage:
  *
  *   - A task stack passed to nano_rx_task_create() must be writable, at least
- *     NANO_RX_MIN_STACK_WORDS (80) 32-bit words (320 bytes), and aligned to
- *     NANO_RX_STACK_ALIGNMENT (8) bytes. The initial frame is placed at the
- *     highest 8-byte-aligned address at or below the end of the stack, so an
- *     odd-word stack leaves its top word unused while keeping the frame
- *     aligned. The scheduler takes ownership of the stack forever: it must
- *     remain valid and must not be reused, freed, overlaid, or modified by C
- *     code after nano_rx_task_create() succeeds. A 1024-word (4096-byte) stack
- *     is recommended for application tasks.
+ *     NANO_RX_MIN_STACK_WORDS (88) 32-bit words (352 bytes), and aligned to
+ *     NANO_RX_STACK_ALIGNMENT (32) bytes. The first 8 words (32 bytes) are
+ *     reserved as a no-access MPU guard region below the stack canary; the
+ *     scheduler programs the guard for the running task so a downward overflow
+ *     faults in MemManage before corrupting memory below the stack. The canary
+ *     is at word 8 and the usable stack is words 8..stack_words. The initial
+ *     frame is placed at the highest 8-byte-aligned address at or below the end
+ *     of the stack, so an odd-word stack leaves its top word unused while
+ *     keeping the frame aligned. The scheduler takes ownership of the stack
+ *     forever: it must remain valid and must not be reused, freed, overlaid,
+ *     or modified by C code after nano_rx_task_create() succeeds. A 1024-word
+ *     (4096-byte) stack is recommended for application tasks.
  *   - A nano_rx_mutex_t or nano_rx_queue_t must be in writable memory and
  *     remain valid for the lifetime of the program. Call the matching _init
  *     function before first use, do not reinitialize an object while it is in
@@ -103,10 +107,10 @@ extern "C" {
 /* Compile-time ABI constants                                                */
 /* ------------------------------------------------------------------------- */
 
-#define NANO_RX_ABI_VERSION 2u
+#define NANO_RX_ABI_VERSION 3u
 #define NANO_RX_MAX_TASKS 8u
-#define NANO_RX_MIN_STACK_WORDS 80u
-#define NANO_RX_STACK_ALIGNMENT 8u
+#define NANO_RX_MIN_STACK_WORDS 88u
+#define NANO_RX_STACK_ALIGNMENT 32u
 #define NANO_RX_QUEUE_CAPACITY 8u
 #define NANO_RX_MUTEX_STORAGE_WORDS 2u
 #define NANO_RX_QUEUE_STORAGE_WORDS 13u
@@ -215,13 +219,13 @@ uint32_t nano_rx_abi_version(void);
  * Creates a preemptive task from a caller-owned static stack.
  *
  * `entry` must be non-NULL and a valid Thumb function address (bit 0 set).
- * `stack` must be non-NULL, 8-byte aligned, and point to at least
- * `stack_words` writable 32-bit words; it must remain valid and unused by C
- * forever after success (see the lifetime rules above). `stack_words` must be
- * at least NANO_RX_MIN_STACK_WORDS (80), the byte count must not exceed
- * INT32_MAX, and the byte range must not wrap. Odd word counts are accepted:
- * the top of the stack is rounded down to an 8-byte boundary for the initial
- * frame.
+ * `stack` must be non-NULL, 32-byte aligned, and point to at least
+ * `stack_words` writable 32-bit words including the 8-word MPU guard; it must
+ * remain valid and unused by C forever after success (see the lifetime rules
+ * above). `stack_words` must be at least NANO_RX_MIN_STACK_WORDS (88), the
+ * byte count must not exceed INT32_MAX, and the byte range must not wrap. Odd
+ * word counts are accepted: the top of the stack is rounded down to an 8-byte
+ * boundary for the initial frame.
  * `priority` is 0..255 (larger runs first). `arg` is passed to `entry` in r0.
  * `out_id` must be non-NULL and 4-byte aligned; on success it receives the
  * new task's ID.

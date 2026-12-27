@@ -3,7 +3,7 @@
 
 //! Milestone 4 preemptive sleep and idle test image for QEMU MPS2 AN386.
 //!
-//! Two tasks on static 8-byte-aligned 4 KiB stacks sleep for different
+//! Two tasks on static 32-byte-aligned 4 KiB stacks sleep for different
 //! durations while the built-in idle task runs `WFI` whenever no task is ready.
 //! SysTick updates the preemptive runtime's tick and pends `PendSV` every
 //! tick, so deadlines wake tasks and the image checks each wake-up time.
@@ -25,7 +25,7 @@ use mps2_an386::uart::with_console;
 const WATCHDOG_TICKS: u32 = 300;
 const TOLERANCE: u32 = 3;
 
-#[repr(align(8))]
+#[repr(align(32))]
 struct AlignedStack([u32; 1024]);
 
 static mut STACK_A: AlignedStack = AlignedStack([0; 1024]);

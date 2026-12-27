@@ -7,7 +7,7 @@
 //! stay in Rust. All scenario logic is written in C (`firmware/csrc/
 //! qemu_capi_demo.c`) and uses every function in `include/nano_rx.h`: three C
 //! tasks are created through `nano_rx_task_create` (two on 1024-word stacks and
-//! one on the minimum 80-word stack), run by `nano_rx_start`, and exercise
+//! one on the minimum 88-word stack (80 usable words)), run by `nano_rx_start`, and exercise
 //! pre-start yield/sleep rejection, sleep, yield, mutex lock/unlock (including
 //! recursive-lock rejection, nested locking, and non-owner errors), blocking queue send/receive,
 //! pointer/stack validation, `nano_rx_queue_send_from_isr` from the
@@ -219,7 +219,7 @@ fn main() -> ! {
     // SAFETY: `qemu_capi_demo_run` is defined by the C demo object linked into
     // this image. It initializes the C-owned ABI objects, checks pre-start
     // yield/sleep rejection, creates three C tasks on static aligned stacks
-    // (one on the 80-word minimum), and calls `nano_rx_start`; it never returns.
+    // (one on the 88-word minimum (80 usable words)), and calls `nano_rx_start`; it never returns.
     unsafe {
         qemu_capi_demo_run();
     }

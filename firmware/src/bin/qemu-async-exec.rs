@@ -39,7 +39,7 @@ const WATCHDOG_TICKS: u32 = 300;
 // task to block into the idle WFI path before the interrupt arrives.
 const TIMER0_RELOAD: u32 = 250_000;
 
-#[repr(align(8))]
+#[repr(align(32))]
 struct AlignedStack([u32; 1024]);
 
 static mut STACK_EXEC: AlignedStack = AlignedStack([0; 1024]);
