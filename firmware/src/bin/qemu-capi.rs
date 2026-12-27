@@ -5,11 +5,13 @@
 //!
 //! Boot self-tests, SysTick, Timer0/NVIC setup, and the final PASS/FAIL report
 //! stay in Rust. All scenario logic is written in C (`firmware/csrc/
-//! qemu_capi_demo.c`) and uses every function in `include/nano_rx.h`: two C
-//! tasks are created through `nano_rx_task_create`, run by `nano_rx_start`,
-//! and exercise sleep, yield, mutex lock/unlock (including recursive, nested,
-//! and non-owner errors), blocking queue send/receive, pointer validation, and
-//! `nano_rx_queue_send_from_isr` from the Timer0 interrupt.
+//! qemu_capi_demo.c`) and uses every function in `include/nano_rx.h`: three C
+//! tasks are created through `nano_rx_task_create` (two on 1024-word stacks and
+//! one on the minimum 80-word stack), run by `nano_rx_start`, and exercise
+//! pre-start yield/sleep rejection, sleep, yield, mutex lock/unlock (including
+//! recursive, nested, and non-owner errors), blocking queue send/receive,
+//! pointer/stack validation, and `nano_rx_queue_send_from_isr` from the Timer0
+//! interrupt.
 
 use core::fmt::Write;
 use core::sync::atomic::{AtomicBool, Ordering};

@@ -49,8 +49,8 @@ const IDLE_STACK_WORDS: usize = 256;
 pub enum SpawnError {
     /// All task slots are occupied.
     Full,
-    /// The stack slice is too small or its initial frame would not be 8-byte
-    /// aligned.
+    /// The stack slice is too small, its base is not 8-byte aligned, or its
+    /// initial frame would leave no room for the canary and a PendSV save.
     InvalidStack,
 }
 
@@ -183,14 +183,16 @@ extern "C" fn idle_entry(_arg: u32) -> ! {
 /// Builds an initial task frame at the top of `stack` and registers the task.
 ///
 /// The stack is borrowed for `'static`, so the caller cannot drop, reuse, or
-/// alias it while the task may run. It must be at least
-/// [`MIN_STACK_WORDS`] words (enough for the low-end canary, the initial
-/// extended frame, and one PendSV save) and the frame start must be 8-byte
-/// aligned. Every word is first filled with [`STACK_FILL_PATTERN`] so
+/// alias it while the task may run. It must start at an 8-byte-aligned address
+/// and be at least [`MIN_STACK_WORDS`] words (enough for the low-end canary,
+/// the initial extended frame, one PendSV save, and the alignment slack for an
+/// odd-word stack). The initial frame is placed at the highest 8-byte-aligned
+/// address at or below the end of the stack, so an odd-word stack leaves its
+/// top word unused. Every word is first filled with [`STACK_FILL_PATTERN`] so
 /// [`task_info`] can report peak stack use; then a canary word is written at
-/// the low end, the initial frame is built at the top, and the stack bounds
-/// and a read-only view of the stack are recorded. `arg` is passed to `entry`
-/// in `r0`.
+/// the low end, the initial frame is built at the rounded-down top, and the
+/// stack bounds and a read-only view of the stack are recorded. `arg` is
+/// passed to `entry` in `r0`.
 ///
 /// `priority` is a fixed priority: a larger value runs first, equal priorities
 /// rotate round-robin, and the built-in idle context runs only when no task is

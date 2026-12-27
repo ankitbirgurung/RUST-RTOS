@@ -35,13 +35,21 @@ pub const STACK_CANARY_BYTES: u32 = (STACK_CANARY_WORDS * 4) as u32;
 /// `EXC_RETURN` + padding, `s16`..`s31`, and `r4`..`r11`.
 pub const PENDSV_SAVE_WORDS: usize = 2 + 16 + 8;
 
+/// One extra word reserved for rounding an odd-word stack top down to the
+/// 8-byte frame alignment used by [`crate::context::write_initial_frame`].
+pub const STACK_ALIGNMENT_SLACK_WORDS: usize = 1;
+
 /// Minimum stack size that can hold the canary, the initial extended frame,
-/// and one full PendSV save without immediately touching the canary.
+/// and one full PendSV save without immediately touching the canary, including
+/// the word that may be left unused when an odd-word stack top is rounded down
+/// to 8 bytes.
 ///
-/// A stack shorter than this is rejected by `preempt::spawn`; a stack at least
-/// this large can still overflow later if a task uses too much stack, which is
-/// detected after the fact by [`StackBounds::check`].
-pub const MIN_STACK_WORDS: usize = INITIAL_FRAME_WORDS + PENDSV_SAVE_WORDS + STACK_CANARY_WORDS;
+/// A stack shorter than this is rejected by `preempt::spawn` and
+/// `kernel::context::write_initial_frame`; a stack at least this large can
+/// still overflow later if a task uses too much stack, which is detected after
+/// the fact by [`StackBounds::check`].
+pub const MIN_STACK_WORDS: usize =
+    INITIAL_FRAME_WORDS + PENDSV_SAVE_WORDS + STACK_CANARY_WORDS + STACK_ALIGNMENT_SLACK_WORDS;
 
 /// Counts the words a task has used from its fill pattern.
 ///
@@ -238,12 +246,15 @@ mod tests {
     #[test]
     fn minimum_stack_holds_canary_initial_frame_and_pendsv_save() {
         assert_eq!(PENDSV_SAVE_WORDS, 26);
-        assert_eq!(MIN_STACK_WORDS, 79);
-        assert_eq!(MIN_STACK_WORDS * 4, 316);
-        let bounds = StackBounds::new(0x2000_0000, 0x2000_0000 + 316).unwrap();
+        assert_eq!(STACK_ALIGNMENT_SLACK_WORDS, 1);
+        assert_eq!(MIN_STACK_WORDS, 80);
+        assert_eq!(MIN_STACK_WORDS * 4, 320);
+        let bounds = StackBounds::new(0x2000_0000, 0x2000_0000 + 320).unwrap();
         let initial_sp = bounds.high() - (INITIAL_FRAME_WORDS as u32) * 4;
         let saved_sp = initial_sp - (PENDSV_SAVE_WORDS as u32) * 4;
-        assert_eq!(saved_sp, bounds.min_sp());
+        assert_eq!(saved_sp, bounds.low() + 8);
+        assert_eq!(saved_sp, bounds.min_sp() + 4);
+        assert!(saved_sp > bounds.canary_addr());
         assert!(bounds.contains_sp(saved_sp));
     }
 }

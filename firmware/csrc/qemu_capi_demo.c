@@ -28,6 +28,8 @@ static uint32_t g_stack_high[STACK_WORDS]
     __attribute__((aligned(NANO_RX_STACK_ALIGNMENT)));
 static uint32_t g_stack_low[STACK_WORDS]
     __attribute__((aligned(NANO_RX_STACK_ALIGNMENT)));
+static uint32_t g_stack_min[NANO_RX_MIN_STACK_WORDS]
+    __attribute__((aligned(NANO_RX_STACK_ALIGNMENT)));
 static uint32_t g_validation_stack[NANO_RX_MIN_STACK_WORDS]
     __attribute__((aligned(NANO_RX_STACK_ALIGNMENT)));
 
@@ -47,6 +49,7 @@ static nano_rx_queue_t g_isr_dummy_queue;
 /* Scenario flags shared between the two C tasks and the Timer0 hook. */
 static volatile uint32_t g_mutex_ok;
 static volatile uint32_t g_yield_ok;
+static volatile uint32_t g_min_started;
 static volatile uint32_t g_received_len;
 static volatile uint32_t g_received[QUEUE_EXPECTED_LEN];
 static volatile uint32_t g_isr_phase;
@@ -60,11 +63,24 @@ static const uint32_t EXPECTED[QUEUE_EXPECTED_LEN] = {
 
 static void task_high(uint32_t arg);
 static void task_low(uint32_t arg);
+static void task_min(uint32_t arg);
 
 static void task_should_not_run(uint32_t arg) {
     (void)arg;
     /* Reaching this entry means an invalid task creation was accepted. */
     qemu_capi_fail(0xEEu);
+}
+
+/*
+ * Runs on the minimum 80-word stack. It only stores one flag and spins; the
+ * empty loop has no stack frame, so periodic SysTick/PendSV switches save and
+ * restore the full context on the minimum stack without touching the canary.
+ */
+static void task_min(uint32_t arg) {
+    (void)arg;
+    g_min_started = 1u;
+    for (;;) {
+    }
 }
 
 static void expect_status(nano_rx_status_t got, nano_rx_status_t want,
@@ -224,6 +240,9 @@ static _Noreturn void finish_and_exit(void) {
     if (g_yield_ok != 1u) {
         qemu_capi_fail(0x301u);
     }
+    if (g_min_started != 1u) {
+        qemu_capi_fail(0x324u);
+    }
     if (g_received_len != QUEUE_EXPECTED_LEN) {
         qemu_capi_fail(0x302u);
     }
@@ -343,14 +362,20 @@ _Noreturn void qemu_capi_demo_run(void) {
 
     nano_rx_task_id_t low_id = 0u;
     nano_rx_task_id_t high_id = 0u;
+    nano_rx_task_id_t min_id = 0u;
     expect_status(nano_rx_task_create(task_low, g_stack_low, STACK_WORDS, 0x10u,
                                       1u, &low_id),
                   NANO_RX_OK, 0x06u);
     expect_status(nano_rx_task_create(task_high, g_stack_high, STACK_WORDS,
                                       0x20u, 3u, &high_id),
                   NANO_RX_OK, 0x07u);
+    expect_status(nano_rx_task_create(task_min, g_stack_min,
+                                      NANO_RX_MIN_STACK_WORDS, 0x30u, 0u,
+                                      &min_id),
+                  NANO_RX_OK, 0x0Eu);
     if (low_id >= NANO_RX_MAX_TASKS || high_id >= NANO_RX_MAX_TASKS ||
-        low_id == high_id) {
+        min_id >= NANO_RX_MAX_TASKS || low_id == high_id ||
+        low_id == min_id || high_id == min_id) {
         qemu_capi_fail(0x08u);
     }
 

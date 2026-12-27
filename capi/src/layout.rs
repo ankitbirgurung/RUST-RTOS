@@ -12,7 +12,7 @@ pub const ABI_VERSION: u32 = 1;
 pub const MAX_TASKS: usize = 8;
 
 /// Minimum task stack size in 32-bit words; matches `kernel::stack::MIN_STACK_WORDS`.
-pub const MIN_STACK_WORDS: u32 = 79;
+pub const MIN_STACK_WORDS: u32 = 80;
 
 /// Required alignment of a task stack, in bytes.
 pub const STACK_ALIGNMENT: usize = 8;

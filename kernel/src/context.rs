@@ -32,6 +32,11 @@
 //! stack top the basic registers are at `r0 = -0x68`, `lr = -0x54`,
 //! `pc = -0x50`, and `xPSR = -0x4C`; `s0`..`s15` occupy `-0x48`..`-0x0C`.
 
+use crate::stack::{PENDSV_SAVE_WORDS, STACK_CANARY_WORDS};
+
+/// Alignment in bytes required for the stack base and the initial frame.
+const FRAME_ALIGNMENT: usize = 8;
+
 /// `EXC_RETURN` for a return to Thread mode using PSP with an extended
 /// floating-point frame (bit 4 clear, bit 2 set).
 pub const EXC_RETURN_THREAD_PSP_FP: u32 = 0xFFFF_FFED;
@@ -73,21 +78,33 @@ pub const WORD_RESERVED: usize = 51;
 /// Writes an initial extended exception frame at the top of `stack`.
 ///
 /// Returns the initial PSP value (the address of the frame's lowest word) on
-/// success. The frame is placed at the end of `stack` and must be 8-byte
-/// aligned. Returns `None` if the stack is too small or the frame start is not
-/// 8-byte aligned.
+/// success. `stack` must start at an 8-byte-aligned address. The frame is
+/// placed at the highest 8-byte-aligned address at or below the end of the
+/// stack, so an odd-word stack leaves its top word unused and the frame start
+/// remains 8-byte aligned. Returns `None` if the stack base is not 8-byte
+/// aligned, the frame does not fit, or there is not enough room below the
+/// frame for the canary word and one full PendSV save.
 ///
 /// `entry` is the task entry address; the Thumb bit is set in the stacked PC.
 /// `arg` is passed to the task in `r0`.
 pub fn write_initial_frame(stack: &mut [u32], entry: u32, arg: u32) -> Option<usize> {
-    let frame_start_word = stack.len().checked_sub(INITIAL_FRAME_WORDS)?;
     let stack_addr = stack.as_ptr() as usize;
-    let frame_addr = stack_addr.checked_add(frame_start_word.checked_mul(4)?)?;
-    if frame_addr % 8 != 0 {
+    if !stack_addr.is_multiple_of(FRAME_ALIGNMENT) {
+        return None;
+    }
+    let stack_bytes = stack.len().checked_mul(4)?;
+    let stack_top = stack_addr.checked_add(stack_bytes)?;
+    let aligned_top = stack_top & !(FRAME_ALIGNMENT - 1);
+    let frame_addr = aligned_top.checked_sub(INITIAL_FRAME_BYTES)?;
+    if frame_addr < stack_addr {
+        return None;
+    }
+    let frame_start_word = (frame_addr - stack_addr) / 4;
+    if frame_start_word < PENDSV_SAVE_WORDS + STACK_CANARY_WORDS {
         return None;
     }
 
-    let frame = &mut stack[frame_start_word..];
+    let frame = &mut stack[frame_start_word..frame_start_word + INITIAL_FRAME_WORDS];
     frame.fill(0);
     frame[WORD_EXC_RETURN] = EXC_RETURN_THREAD_PSP_FP;
     frame[WORD_R0] = arg;
@@ -100,6 +117,7 @@ pub fn write_initial_frame(stack: &mut [u32], entry: u32, arg: u32) -> Option<us
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::stack::MIN_STACK_WORDS;
 
     #[repr(align(8))]
     struct AlignedStack([u32; 1024]);
@@ -177,5 +195,45 @@ mod tests {
         let sp = write_initial_frame(&mut stack.0[..128], 0x200, 7).unwrap();
         assert_eq!(sp, base + (128 - INITIAL_FRAME_WORDS) * 4);
         assert_eq!(stack.0[128 - INITIAL_FRAME_WORDS + WORD_R0], 7);
+    }
+
+    #[test]
+    fn initial_frame_handles_minimum_and_odd_stack_sizes() {
+        let mut storage = AlignedStack([0; 1024]);
+        let base = storage.0.as_ptr() as usize;
+
+        for len in [79usize, 80, 81, 1023, 1024] {
+            let arg = len as u32;
+            let result = write_initial_frame(&mut storage.0[..len], 0x200, arg);
+            if len < MIN_STACK_WORDS {
+                assert_eq!(result, None, "stack of {len} words must be rejected");
+                continue;
+            }
+
+            let sp = result.unwrap_or_else(|| panic!("stack of {len} words must be accepted"));
+            let top = base + len * 4;
+            let aligned_top = top & !(FRAME_ALIGNMENT - 1);
+            assert_eq!(
+                sp,
+                aligned_top - INITIAL_FRAME_BYTES,
+                "stack of {len} words"
+            );
+            assert!(sp.is_multiple_of(FRAME_ALIGNMENT), "stack of {len} words");
+
+            let frame_start_word = (sp - base) / 4;
+            let expected_start = len - INITIAL_FRAME_WORDS - usize::from(len % 2 == 1);
+            assert_eq!(frame_start_word, expected_start, "stack of {len} words");
+            assert!(frame_start_word >= PENDSV_SAVE_WORDS + STACK_CANARY_WORDS);
+            assert!(frame_start_word + INITIAL_FRAME_WORDS <= len);
+
+            let frame = &storage.0[frame_start_word..frame_start_word + INITIAL_FRAME_WORDS];
+            assert_eq!(frame[WORD_EXC_RETURN], EXC_RETURN_THREAD_PSP_FP);
+            assert_eq!(frame[WORD_R0], arg);
+            assert_eq!(frame[WORD_PC], 0x201);
+            assert_eq!(frame[WORD_XPSR], INITIAL_XPSR);
+            if len % 2 == 1 {
+                assert_eq!(frame_start_word + INITIAL_FRAME_WORDS, len - 1);
+            }
+        }
     }
 }
