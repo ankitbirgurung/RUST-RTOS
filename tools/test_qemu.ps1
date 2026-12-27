@@ -257,14 +257,14 @@ function Invoke-QemuShellTest {
     try {
         if (-not (Wait-QemuShellText -State $state -Pattern 'NANO-RX READY' -TimeoutMs (& $remaining 15000))) {
             $failure = 'product image did not print NANO-RX READY before timeout'
+        } elseif (-not (Wait-QemuShellText -State $state -Pattern 'nano-rx> ' -TimeoutMs (& $remaining 5000))) {
+            $failure = 'shell prompt missing'
         } else {
             $bootText = $state.Output.ToString()
             if ($bootText -notmatch 'NANO-RX 0\.1\.0 \(2026\)') {
                 $failure = 'product boot identification missing'
             } elseif ($bootText -notmatch 'Boot self-tests:\s+12 passed, 0 failed') {
                 $failure = 'boot self-test summary did not report 12 passed, 0 failed'
-            } elseif ($bootText -notmatch 'nano-rx> ') {
-                $failure = 'shell prompt missing'
             } elseif ($bootText -match '\[PASS\]') {
                 $failure = 'product boot output is not short (contains per-test lines)'
             }

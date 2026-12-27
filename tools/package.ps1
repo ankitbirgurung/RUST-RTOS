@@ -40,13 +40,41 @@ foreach ($license in @($licenseMit, $licenseApache)) {
 # target link flag normally comes from .cargo/config.toml; RUSTFLAGS overrides
 # that configuration, so it is repeated explicitly here.
 $userHome = [Environment]::GetFolderPath('UserProfile')
-$remapFlags = @(
-    '-C', 'link-arg=-Tlink.x',
-    ('--remap-path-prefix={0}=/src/nano-rx' -f $repoRoot),
-    ('--remap-path-prefix={0}=/src/nano-rx' -f ($repoRoot -replace '\\', '/')),
-    ('--remap-path-prefix={0}=/home/build' -f $userHome),
-    ('--remap-path-prefix={0}=/home/build' -f ($userHome -replace '\\', '/'))
-)
+$cargoHome = if (-not [string]::IsNullOrWhiteSpace($env:CARGO_HOME)) {
+    $env:CARGO_HOME
+} else {
+    Join-Path $userHome '.cargo'
+}
+$rustupHome = if (-not [string]::IsNullOrWhiteSpace($env:RUSTUP_HOME)) {
+    $env:RUSTUP_HOME
+} else {
+    Join-Path $userHome '.rustup'
+}
+$rustcSysroot = (& rustc --print sysroot).Trim()
+if ($LASTEXITCODE -ne 0 -or [string]::IsNullOrWhiteSpace($rustcSysroot)) {
+    throw "Could not locate the Rust sysroot with 'rustc --print sysroot'."
+}
+
+$remapPrefixes = New-Object System.Collections.Generic.List[object]
+$seenPrefixes = New-Object 'System.Collections.Generic.HashSet[string]' ([System.StringComparer]::OrdinalIgnoreCase)
+function Add-RemapPrefix {
+    param([string]$Path, [string]$Destination)
+    if ([string]::IsNullOrWhiteSpace($Path)) { return }
+    foreach ($variant in @($Path.TrimEnd('\', '/'), ($Path.TrimEnd('\', '/') -replace '\\', '/'))) {
+        if ($seenPrefixes.Add($variant)) {
+            $remapPrefixes.Add(@{ Prefix = $variant; Destination = $Destination })
+        }
+    }
+}
+Add-RemapPrefix -Path $repoRoot -Destination '/src/nano-rx'
+foreach ($buildPath in @($userHome, $cargoHome, $rustupHome, $rustcSysroot)) {
+    Add-RemapPrefix -Path $buildPath -Destination '/home/build'
+}
+
+$remapFlags = @('-C', 'link-arg=-Tlink.x')
+foreach ($entry in $remapPrefixes) {
+    $remapFlags += ('--remap-path-prefix={0}={1}' -f $entry.Prefix, $entry.Destination)
+}
 $env:RUSTFLAGS = $remapFlags -join ' '
 $env:Path = "$armBin;$env:Path"
 $env:ARM_NONE_EABI_GCC = Join-Path $armBin 'arm-none-eabi-gcc.exe'
