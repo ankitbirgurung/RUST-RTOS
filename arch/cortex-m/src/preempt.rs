@@ -19,14 +19,14 @@ use kernel::mutex::{ExecutionContext, LockOutcome, MutexState, UnlockOutcome};
 use kernel::preempt::PreemptScheduler;
 use kernel::queue::{MessageQueue, ReceiveOutcome, SendOutcome};
 use kernel::scheduler::RegisterError;
-use kernel::stack::{StackBounds, IDLE_TASK_ID, MIN_STACK_WORDS, STACK_CANARY};
+use kernel::stack::{StackBounds, IDLE_TASK_ID, MIN_STACK_WORDS, STACK_CANARY, STACK_FILL_PATTERN};
 use kernel::task::{TaskAction, TaskId};
 use kernel::time::Tick;
 
 use crate::fault;
 
 pub use kernel::mutex::MutexError;
-pub use kernel::preempt::{Priority, DEFAULT_PRIORITY, LOWEST_PRIORITY};
+pub use kernel::preempt::{Priority, TaskInfo, DEFAULT_PRIORITY, LOWEST_PRIORITY};
 pub use kernel::queue::QueueError;
 
 /// Action applied by the next `PendSV` switch.
@@ -169,8 +169,10 @@ extern "C" fn idle_entry(_arg: u32) -> ! {
 /// alias it while the task may run. It must be at least
 /// [`MIN_STACK_WORDS`] words (enough for the low-end canary, the initial
 /// extended frame, and one PendSV save) and the frame start must be 8-byte
-/// aligned. A canary word is written at the low end and the stack bounds are
-/// recorded for overflow checks on later switches. `arg` is passed to `entry`
+/// aligned. Every word is first filled with [`STACK_FILL_PATTERN`] so
+/// [`task_info`] can report peak stack use; then a canary word is written at
+/// the low end, the initial frame is built at the top, and the stack bounds
+/// and a read-only view of the stack are recorded. `arg` is passed to `entry`
 /// in `r0`.
 ///
 /// `priority` is a fixed priority: a larger value runs first, equal priorities
@@ -186,14 +188,20 @@ pub fn spawn(
         return Err(SpawnError::InvalidStack);
     }
     let bounds = StackBounds::from_slice(stack).ok_or(SpawnError::InvalidStack)?;
+    stack.fill(STACK_FILL_PATTERN);
     stack[0] = STACK_CANARY;
 
     let entry_addr = entry as usize as u32;
     let sp = write_initial_frame(stack, entry_addr, arg).ok_or(SpawnError::InvalidStack)?;
     let sp = sp as u32;
+    let stack_snapshot: &'static [u32] = stack;
 
     let result = cortex_m::interrupt::free(|_| {
-        with_runtime(|runtime| runtime.scheduler.register(sp, bounds, priority))
+        with_runtime(|runtime| {
+            runtime
+                .scheduler
+                .register_with_stack(sp, bounds, priority, stack_snapshot)
+        })
     });
     result.map_err(|error| match error {
         RegisterError::Full => SpawnError::Full,
@@ -264,6 +272,24 @@ pub fn sleep(ticks: u32) {
 /// Returns how many times the runtime has switched from a task to idle.
 pub fn idle_switches() -> u32 {
     with_runtime(|runtime| runtime.idle_switches)
+}
+
+/// Returns the number of registered preemptive tasks, including completed
+/// tasks.
+///
+/// This is a read-only snapshot accessor; it does not change scheduler state.
+pub fn task_count() -> usize {
+    with_runtime(|runtime| runtime.scheduler.task_count())
+}
+
+/// Returns a read-only snapshot of a registered task.
+///
+/// The snapshot includes the task's ID, state, base and effective priority,
+/// and fill-pattern stack high-water mark. It never mutates the scheduler or
+/// the task's stack. The runtime critical section keeps the snapshot
+/// consistent with concurrent `PendSV` switches.
+pub fn task_info(id: TaskId) -> Option<TaskInfo> {
+    with_runtime(|runtime| runtime.scheduler.task_info(id))
 }
 
 /// Returns whether the CPU is currently executing in an exception handler.

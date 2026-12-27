@@ -15,6 +15,16 @@ pub const IDLE_TASK_ID: u32 = u32::MAX;
 /// Canary word written at the lowest word of every task stack.
 pub const STACK_CANARY: u32 = 0xDEAD_BEEF;
 
+/// Fill pattern written over every task stack at spawn to measure peak use.
+///
+/// The architecture fills a task stack with this word before writing the
+/// canary and initial frame. When diagnostics scan upward from the canary, the
+/// first word that differs from this pattern marks the lowest address the task
+/// has touched. A task that happens to store this exact word in its deepest
+/// slot can make the reported peak slightly smaller; this is a sampling
+/// limitation, not a safety check.
+pub const STACK_FILL_PATTERN: u32 = 0xA5A5_A5A5;
+
 /// Number of 32-bit words occupied by the stack canary.
 pub const STACK_CANARY_WORDS: usize = 1;
 
@@ -32,6 +42,27 @@ pub const PENDSV_SAVE_WORDS: usize = 2 + 16 + 8;
 /// this large can still overflow later if a task uses too much stack, which is
 /// detected after the fact by [`StackBounds::check`].
 pub const MIN_STACK_WORDS: usize = INITIAL_FRAME_WORDS + PENDSV_SAVE_WORDS + STACK_CANARY_WORDS;
+
+/// Counts the words a task has used from its fill pattern.
+///
+/// The canary word at index 0 is ignored because it is intentionally not the
+/// fill pattern. Scanning from the canary toward the high end, the first word
+/// that differs from [`STACK_FILL_PATTERN`] is the lowest touched word; every
+/// word from there through the top of the stack counts as used. Returns zero
+/// for an empty, canary-only, or untouched stack.
+pub fn stack_peak_words(stack: &[u32]) -> u32 {
+    if stack.len() <= STACK_CANARY_WORDS {
+        return 0;
+    }
+    let Some(offset) = stack[STACK_CANARY_WORDS..]
+        .iter()
+        .position(|&word| word != STACK_FILL_PATTERN)
+    else {
+        return 0;
+    };
+    let lowest_touched = offset + STACK_CANARY_WORDS;
+    (stack.len() - lowest_touched) as u32
+}
 
 /// Reason a stack check failed.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -178,6 +209,30 @@ mod tests {
             bounds.check(0x2000_0F00, STACK_CANARY ^ 1),
             Err(StackCheckError::CanaryCorrupted)
         );
+    }
+
+    #[test]
+    fn fill_pattern_peak_counts_used_words_above_the_canary() {
+        let mut stack = [STACK_FILL_PATTERN; 16];
+        stack[0] = STACK_CANARY;
+        assert_eq!(stack_peak_words(&stack), 0);
+        assert_eq!(stack_peak_words(&stack[..1]), 0);
+        assert_eq!(stack_peak_words(&[]), 0);
+
+        // Touch four words at the top; the canary must not count as used.
+        stack[12] = 0x1111_1111;
+        assert_eq!(stack_peak_words(&stack), 4);
+        stack[15] = 0x2222_2222;
+        assert_eq!(stack_peak_words(&stack), 4);
+
+        // A deeper write extends the high-water mark through the top.
+        stack[4] = 0x3333_3333;
+        assert_eq!(stack_peak_words(&stack), 12);
+
+        // Corrupting the canary does not change the fill-pattern scan; the
+        // switch-time canary check is a separate overflow detector.
+        stack[0] = 0;
+        assert_eq!(stack_peak_words(&stack), 12);
     }
 
     #[test]

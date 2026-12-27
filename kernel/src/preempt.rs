@@ -18,7 +18,7 @@ use crate::mutex::{
 };
 use crate::queue::{MessageQueue, QueueError, ReceiveOutcome, SendOutcome, MAX_QUEUE_WAITERS};
 use crate::scheduler::{RegisterError, Schedule};
-use crate::stack::{StackBounds, StackCheckError};
+use crate::stack::{stack_peak_words, StackBounds, StackCheckError};
 use crate::task::{TaskAction, TaskId, TaskState};
 use crate::time::Tick;
 
@@ -32,12 +32,47 @@ pub const LOWEST_PRIORITY: Priority = 0;
 /// Priority used when a caller does not request a specific priority.
 pub const DEFAULT_PRIORITY: Priority = LOWEST_PRIORITY;
 
+/// Read-only snapshot of one registered preemptive task.
+///
+/// Returned by [`PreemptScheduler::task_info`]. Stack usage is measured from
+/// the fill pattern written at spawn (see [`stack_peak_words`]): the canary
+/// word is excluded, and the count runs from the lowest touched word through
+/// the top of the stack.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct TaskInfo {
+    /// Stable task identifier (registration slot).
+    pub id: TaskId,
+    /// Current lifecycle state.
+    pub state: TaskState,
+    /// Fixed base priority (larger values run first).
+    pub priority: Priority,
+    /// Effective priority after any mutex priority inheritance.
+    pub effective_priority: Priority,
+    /// Peak number of 32-bit words used above the canary.
+    pub stack_used_words: u32,
+    /// Total number of 32-bit words in the task's stack, including the canary.
+    pub stack_total_words: u32,
+}
+
+impl TaskInfo {
+    /// Peak stack use in bytes.
+    pub const fn stack_used_bytes(self) -> u32 {
+        self.stack_used_words * 4
+    }
+
+    /// Total stack size in bytes, including the canary word.
+    pub const fn stack_total_bytes(self) -> u32 {
+        self.stack_total_words * 4
+    }
+}
+
 /// Scheduling state, saved stack pointers, stack bounds, fixed base and
 /// effective priorities, and mutex ownership for up to `N` preemptive tasks.
 pub struct PreemptScheduler<const N: usize> {
     schedule: Schedule<N>,
     saved_sp: [u32; N],
     bounds: [Option<StackBounds>; N],
+    stacks: [Option<&'static [u32]>; N],
     base_priority: [Priority; N],
     effective_priority: [Priority; N],
     holds_mutex: [bool; N],
@@ -51,6 +86,7 @@ impl<const N: usize> PreemptScheduler<N> {
             schedule: Schedule::new(),
             saved_sp: [0; N],
             bounds: [None; N],
+            stacks: [None; N],
             base_priority: [DEFAULT_PRIORITY; N],
             effective_priority: [DEFAULT_PRIORITY; N],
             holds_mutex: [false; N],
@@ -61,15 +97,46 @@ impl<const N: usize> PreemptScheduler<N> {
     /// Registers a task with the initial stack pointer produced by
     /// [`crate::context::write_initial_frame`], the bounds of its stack, and
     /// its fixed priority.
+    ///
+    /// This form does not retain a stack slice for peak-use scanning, so
+    /// [`Self::task_info`] reports zero stack use. Architecture code that owns
+    /// the static stack slice should call [`Self::register_with_stack`].
     pub fn register(
         &mut self,
         initial_sp: u32,
         bounds: StackBounds,
         priority: Priority,
     ) -> Result<TaskId, RegisterError> {
+        self.register_internal(initial_sp, bounds, priority, None)
+    }
+
+    /// Registers a task and retains a read-only view of its stack for
+    /// fill-pattern peak-use measurement.
+    ///
+    /// The slice must be the same `'static` stack whose bounds were passed.
+    /// Retaining it only enables safe scanning in [`Self::task_info`]; the
+    /// architecture continues to own the stack and its context.
+    pub fn register_with_stack(
+        &mut self,
+        initial_sp: u32,
+        bounds: StackBounds,
+        priority: Priority,
+        stack: &'static [u32],
+    ) -> Result<TaskId, RegisterError> {
+        self.register_internal(initial_sp, bounds, priority, Some(stack))
+    }
+
+    fn register_internal(
+        &mut self,
+        initial_sp: u32,
+        bounds: StackBounds,
+        priority: Priority,
+        stack: Option<&'static [u32]>,
+    ) -> Result<TaskId, RegisterError> {
         let id = self.schedule.register()?;
         self.saved_sp[id.index()] = initial_sp;
         self.bounds[id.index()] = Some(bounds);
+        self.stacks[id.index()] = stack;
         self.base_priority[id.index()] = priority;
         self.effective_priority[id.index()] = priority;
         Ok(id)
@@ -78,6 +145,35 @@ impl<const N: usize> PreemptScheduler<N> {
     /// Returns the currently running task, if any.
     pub fn current(&self) -> Option<TaskId> {
         self.current
+    }
+
+    /// Returns the number of occupied task slots, including completed tasks.
+    pub fn task_count(&self) -> usize {
+        self.schedule.task_count()
+    }
+
+    /// Returns a read-only snapshot of a registered task, or `None` if `id`
+    /// does not refer to a registered task.
+    ///
+    /// This only reads scheduler state and the retained stack slice; it never
+    /// changes task state, priorities, wait lists, or pending actions. Stack
+    /// peak use is measured from the fill pattern at the time of the call, so
+    /// repeated calls can only grow the reported high-water mark until a task
+    /// happens to write the fill-pattern value into its deepest used word.
+    pub fn task_info(&self, id: TaskId) -> Option<TaskInfo> {
+        let state = self.schedule.state(id)?;
+        let index = id.index();
+        let bounds = self.bounds[index]?;
+        let stack_total_words = (bounds.high() - bounds.low()) / 4;
+        let stack_used_words = self.stacks[index].map_or(0, stack_peak_words);
+        Some(TaskInfo {
+            id,
+            state,
+            priority: self.base_priority[index],
+            effective_priority: self.effective_priority[index],
+            stack_used_words,
+            stack_total_words,
+        })
     }
 
     /// Returns a task's lifecycle state.
@@ -507,7 +603,7 @@ impl<const N: usize> Default for PreemptScheduler<N> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::stack::STACK_CANARY;
+    use crate::stack::{STACK_CANARY, STACK_FILL_PATTERN};
 
     fn bounds(low: u32) -> StackBounds {
         StackBounds::new(low, low + 0x4000).unwrap()
@@ -1161,5 +1257,49 @@ mod tests {
             Ok(ReceiveOutcome::Blocked)
         );
         assert_eq!(scheduler.state(task), Some(TaskState::Waiting));
+    }
+
+    #[test]
+    fn task_info_is_a_read_only_snapshot_with_stack_peak() {
+        let stack: &'static mut [u32] = Box::leak(vec![STACK_FILL_PATTERN; 128].into_boxed_slice());
+        stack[0] = STACK_CANARY;
+        stack[100] = 0x1234_5678; // lowest touched word: 28 words used through top
+        let stack_bounds = StackBounds::new(0x2000_0000, 0x2000_0000 + 128 * 4).unwrap();
+
+        let mut scheduler = PreemptScheduler::<2>::new();
+        let task = scheduler
+            .register_with_stack(0x2000_1000, stack_bounds, 2, stack)
+            .unwrap();
+        let plain = scheduler.register(0x3000, bounds(0), 1).unwrap();
+
+        assert_eq!(scheduler.task_count(), 2);
+        assert_eq!(scheduler.task_info(TaskId::from_index(5)), None);
+
+        let before = scheduler.task_info(task).unwrap();
+        assert_eq!(before.id, task);
+        assert_eq!(before.state, TaskState::Ready);
+        assert_eq!(before.priority, 2);
+        assert_eq!(before.effective_priority, 2);
+        assert_eq!(before.stack_used_words, 28);
+        assert_eq!(before.stack_total_words, 128);
+        assert_eq!(before.stack_used_bytes(), 112);
+        assert_eq!(before.stack_total_bytes(), 512);
+
+        // Repeated snapshots are identical and do not mutate the scheduler.
+        assert_eq!(scheduler.task_info(task), Some(before));
+        assert_eq!(scheduler.state(task), Some(TaskState::Ready));
+
+        let plain_info = scheduler.task_info(plain).unwrap();
+        assert_eq!(plain_info.state, TaskState::Ready);
+        assert_eq!(plain_info.priority, 1);
+        assert_eq!(plain_info.stack_used_words, 0);
+        assert_eq!(plain_info.stack_total_words, 0x4000 / 4);
+
+        // A running task is reported as Running without changing its state.
+        assert_eq!(scheduler.start().unwrap().0, task);
+        let running = scheduler.task_info(task).unwrap();
+        assert_eq!(running.state, TaskState::Running);
+        assert_eq!(running.stack_used_words, 28);
+        assert_eq!(scheduler.state(task), Some(TaskState::Running));
     }
 }
