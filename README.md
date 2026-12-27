@@ -2,7 +2,7 @@
 
 NANO-RX is a minimal `#![no_std]` Rust RTOS. This repository contains **one
 firmware target** (the QEMU MPS2 AN386 in [`firmware/`](firmware/)) built as
-three images:
+four images:
 
 > **The firmware images to run are:**
 >
@@ -10,6 +10,7 @@ three images:
 > target\firmware\qemu-m3.elf             cooperative scheduler scenario
 > target\firmware\qemu-preempt-yield.elf  PendSV switching on task yield
 > target\firmware\qemu-preempt-slice.elf  SysTick time slicing (5 ms slices)
+> target\firmware\qemu-preempt-sleep.elf  preemptive sleep, wake times, idle WFI
 > ```
 >
 > Build them with `tools/build.ps1` and run them with `qemu-system-arm`. The
@@ -30,13 +31,13 @@ the Arm `thumbv7em-none-eabihf` target.
 | Check | Status |
 | --- | --- |
 | `cargo fmt --all -- --check` | Passes |
-| `cargo test --workspace --locked` | Passes: 76 host tests (40 kernel unit + 36 integration) |
+| `cargo test --workspace --locked` | Passes: 77 host tests (41 kernel unit + 36 integration) |
 | `cargo clippy --workspace --release --locked -- -D warnings` | Passes |
-| Target clippy for the firmware | Passes (all three binaries) |
-| `tools/build.ps1` | Passes: builds and verifies `qemu-m3`, `qemu-preempt-yield`, and `qemu-preempt-slice` |
+| Target clippy for the firmware | Passes (all four binaries) |
+| `tools/build.ps1` | Passes: builds and verifies `qemu-m3`, `qemu-preempt-yield`, `qemu-preempt-slice`, and `qemu-preempt-sleep` |
 | `tests/verify_image.ps1` | Passes for all built `target\firmware\*.{elf,bin}` |
-| `PendSV`/`SVCall` disassembly | Inspected with `llvm-objdump` in `qemu-preempt-slice.elf`; save/restore sequence and vector table entries confirmed |
-| Execution in QEMU | **NOT RUN** here for all three images; `qemu-system-arm` is not installed |
+| `PendSV`/`SVCall` disassembly | Inspected with `llvm-objdump` in `qemu-preempt-sleep.elf`; frame save/restore, BASEPRI start sequence, and vector table entries confirmed |
+| Execution in QEMU | **NOT RUN** here for the current images; `qemu-system-arm` is not installed. Earlier revisions were run externally by the user in QEMU 8.2.2: `qemu-m3` passed, while `qemu-preempt-yield` and `qemu-preempt-slice` hit the first-task-start UsageFault that commit `3d6dc50` fixes. Those two images have not been re-run after the fix, and `qemu-preempt-sleep` has not been run. |
 | Physical hardware | **Not applicable** — no hardware target is kept in this repository |
 
 The host tests execute on the x86_64 host. Target compilation only builds and
@@ -56,21 +57,21 @@ cargo fmt --all -- --check
 cargo test --workspace --locked
 cargo clippy --workspace --release --locked -- -D warnings
 
-# Build and verify all three QEMU firmware images.
-# Output: target\firmware\{qemu-m3,qemu-preempt-yield,qemu-preempt-slice}.elf
+# Build and verify all four QEMU firmware images.
+# Output: target\firmware\{qemu-m3,qemu-preempt-yield,qemu-preempt-slice,qemu-preempt-sleep}.elf
 # (run the .elf files) and matching .bin files (inspection only).
 powershell -NoProfile -ExecutionPolicy Bypass -File .\tools\build.ps1
 ```
 
 ### Run in QEMU manually
 
-Use the same QEMU flags for any of the three ELF files, for example:
+Use the same QEMU flags for any of the four ELF files, for example:
 
 ```powershell
 qemu-system-arm -machine mps2-an386 -cpu cortex-m4 -display none -serial stdio -monitor none -semihosting-config enable=on,target=native -icount shift=0,sleep=off -kernel target\firmware\qemu-m3.elf
 ```
 
-Or use the harness, which runs all three images, applies a per-image timeout,
+Or use the harness, which runs all four images, applies a per-image timeout,
 continues after a failure, checks each output and exit code, and writes
 `target\qemu-results.log`:
 
@@ -112,10 +113,18 @@ scenario summary and final marker:
 - `qemu-preempt-slice`: two tasks that never yield both make progress under
   5 ms SysTick time slices while integer and FPU patterns survive; final marker
   `QEMU-PREEMPT-SLICE RESULT: PASS`.
+- `qemu-preempt-sleep`: two tasks sleep for different durations, wake-up deltas
+  and wake order are checked, and the built-in idle task runs `WFI` when no
+  task is ready; final marker `QEMU-PREEMPT-SLEEP RESULT: PASS`.
 
 Every image exits 0 only if its self-tests and scenario checks pass. These
-outputs have **not** been observed in this environment because QEMU is not
-installed.
+outputs have **not** been observed in this environment for the current images
+because QEMU is not installed. The user's external QEMU 8.2.2 run of the
+earlier `qemu-m3` image passed; the earlier `qemu-preempt-yield` and
+`qemu-preempt-slice` images failed at first task start with a UsageFault
+(`CFSR 0x00020000`) until the initial frame offsets were corrected. The fixed
+preemptive images and the new `qemu-preempt-sleep` image still need an external
+QEMU run.
 
 ## Repository layout
 
@@ -162,14 +171,15 @@ installed.
 |       |-- preempt_test.rs    Integer/FPU register-preservation probe assembly
 |       |-- bin/qemu-m3.rs     Cooperative QEMU firmware entry point and scenario
 |       |-- bin/qemu-preempt-yield.rs  Preemptive yield/register test image
-|       `-- bin/qemu-preempt-slice.rs  SysTick time-slicing test image
+|       |-- bin/qemu-preempt-slice.rs  SysTick time-slicing test image
+|       `-- bin/qemu-preempt-sleep.rs  Preemptive sleep/wake and idle-WFI test image
 |-- tests/
 |   |-- README.md
 |   |-- verify_image.ps1       Host-only ELF/BIN structural checks
 |   `-- runtime/               Host integration tests for the kernel
 |-- tools/
-|   |-- build.ps1              Builds and verifies all three QEMU images
-|   |-- test_qemu.ps1          Runs all three images under QEMU, saves qemu-results.log
+|   |-- build.ps1              Builds and verifies all four QEMU images
+|   |-- test_qemu.ps1          Runs all four images under QEMU, saves qemu-results.log
 |   `-- common.ps1             Tool lookup helpers
 |-- README.md
 |-- ARCHITECTURE.md
@@ -180,7 +190,7 @@ installed.
 
 ## Firmware behavior
 
-All three images run on the QEMU `mps2-an386` machine and share the boot path:
+All four images run on the QEMU `mps2-an386` machine and share the boot path:
 
 1. `cortex-m-rt` initializes `.data`/`.bss`, enables the FPU, and calls `main`.
 2. `cortex_m_arch::boot::init()` sets VTOR, enables configurable fault
@@ -206,6 +216,11 @@ Then each image runs its own scenario:
 - `qemu-preempt-slice`: spawns two tasks that never yield; SysTick pends
   `PendSV` every 5 ms, both tasks make progress, and register patterns survive
   the asynchronous switches; it prints `QEMU-PREEMPT-SLICE RESULT: PASS`/`FAIL`.
+- `qemu-preempt-sleep`: spawns two tasks that call `preempt::sleep`; SysTick
+  records the real tick and pends `PendSV` each tick to wake sleepers, and the
+  runtime switches to its built-in idle task (`WFI` loop) when no task is ready;
+  wake deltas, wake order, idle entry, and self-tests are checked, and it prints
+  `QEMU-PREEMPT-SLEEP RESULT: PASS`/`FAIL`.
 
 All images exit through semihosting with status 0 on pass and 1 on failure.
 
@@ -243,8 +258,10 @@ impl Task for BlinkTask {
 `qemu-m3` tasks are cooperative and share one main stack. The preemptive
 images use `kernel::PreemptScheduler` (built on the same `Schedule` logic) with
 static per-task stacks and `PendSV` context switching; tasks run on PSP and
-interrupts on MSP. There is still no heap, filesystem, networking, bootloader,
-task priorities, mutexes, or blocking syscalls.
+interrupts on MSP. Preemptive tasks can yield, sleep for a number of ticks, and
+fall back to a built-in idle task that executes `WFI` when nothing is ready.
+There is still no heap, filesystem, networking, bootloader, task priorities,
+mutexes, or general blocking syscalls.
 
 ## Documentation map
 

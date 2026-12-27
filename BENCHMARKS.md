@@ -12,13 +12,16 @@
 | Profile | `release` with `opt-level = "z"`, `lto = true`, `codegen-units = 1`, `panic = "abort"`, `debug = true` |
 | Measurement date | 2026-12-27 |
 
-**No QEMU run was performed.** All numbers below are static image measurements
-made on the host. Runtime timing figures are nominal calculations, not
-observations.
+**No QEMU run was performed for these images in this environment.** All numbers
+below are static image measurements made on the host. Runtime timing figures
+are nominal calculations, not observations. Earlier revisions of the images were
+run externally in QEMU 8.2.2 (see [README.md](README.md)); the current images,
+including the sleep/idle image and the frame-layout and start-race fixes, have
+not been run here.
 
 ## Method
 
-`tools/build.ps1` builds the three QEMU firmware images and writes an ELF and a
+`tools/build.ps1` builds the four QEMU firmware images and writes an ELF and a
 flat `.bin` for each to `target/firmware/`:
 
 1. Builds all binaries in the firmware package:
@@ -29,7 +32,8 @@ flat `.bin` for each to `target/firmware/`:
    ```
 
 2. Clears `target/firmware/` and copies each ELF there as
-   `qemu-m3.elf`, `qemu-preempt-yield.elf`, and `qemu-preempt-slice.elf`.
+   `qemu-m3.elf`, `qemu-preempt-yield.elf`, `qemu-preempt-slice.elf`, and
+   `qemu-preempt-sleep.elf`.
 3. Converts each ELF with `llvm-objcopy -O binary` to a matching `.bin` for
    size and structural verification (QEMU loads the ELF directly).
 4. Prints `llvm-size -A -x` section sizes for each image.
@@ -51,39 +55,40 @@ host and are not part of the flat binary.
 
 ### Section breakdown
 
-| Section | `qemu-m3` | `qemu-preempt-yield` | `qemu-preempt-slice` | Notes |
-| --- | ---: | ---: | ---: | --- |
-| `.vector_table` | 192 (`0xc0`) | 192 (`0xc0`) | 192 (`0xc0`) | 48 entries x 4 bytes at `0x0000_0000`. |
-| `.text` | 16892 (`0x41fc`) | 14308 (`0x37e4`) | 14552 (`0x38d8`) | Reset/boot, kernel, architecture, MPS2 platform, scenario/probe code. |
-| `.rodata` | 4104 (`0x1008`) | 3364 (`0xd24`) | 3504 (`0xdb0`) | Formatting strings, test names, diagnostics tables. |
-| `.gnu.sgstubs` | 0 | 0 | 0 | No secure gateway veneers. |
-| `.data` | 108 (`0x6c`) | 108 (`0x6c`) | 108 (`0x6c`) | Kernel `DIAGNOSTICS` block with nonzero initial values. |
-| `.bss` | 144 (`0x90`) | 8356 (`0x20a4`) | 8348 (`0x209c`) | Platform/firmware statics; preemptive images include two static 4 KiB task stacks (8192 bytes). |
-| `.uninit` | 0 | 0 | 0 | No uninitialized static data. |
+| Section | `qemu-m3` | `qemu-preempt-yield` | `qemu-preempt-slice` | `qemu-preempt-sleep` | Notes |
+| --- | ---: | ---: | ---: | ---: | --- |
+| `.vector_table` | 192 (`0xc0`) | 192 (`0xc0`) | 192 (`0xc0`) | 192 (`0xc0`) | 48 entries x 4 bytes at `0x0000_0000`. |
+| `.text` | 17036 (`0x428c`) | 14660 (`0x3944`) | 14908 (`0x3a3c`) | 14544 (`0x38d0`) | Reset/boot, kernel, architecture, MPS2 platform, scenario/probe code. |
+| `.rodata` | 4104 (`0x1008`) | 3408 (`0xd50`) | 3548 (`0xddc`) | 3456 (`0xd80`) | Formatting strings, test names, diagnostics tables. |
+| `.gnu.sgstubs` | 0 | 0 | 0 | 0 | No secure gateway veneers. |
+| `.data` | 108 (`0x6c`) | 108 (`0x6c`) | 108 (`0x6c`) | 108 (`0x6c`) | Kernel `DIAGNOSTICS` block with nonzero initial values. |
+| `.bss` | 1188 (`0x4a4`) | 9404 (`0x24bc`) | 9396 (`0x24b4`) | 9416 (`0x24c8`) | Platform/firmware statics and runtime idle stack; preemptive images include two static 4 KiB task stacks (8192 bytes). |
+| `.uninit` | 0 | 0 | 0 | 0 | No uninitialized static data. |
 
 ### Image totals
 
-| Metric | `qemu-m3` | `qemu-preempt-yield` | `qemu-preempt-slice` |
-| --- | ---: | ---: | ---: |
-| Flat binary (`.bin`, inspection only) | 21296 bytes (`0x5330`) | 17972 bytes (`0x4634`) | 18356 bytes (`0x47b4`) |
-| ELF on disk (`.elf`) | 601000 bytes | 540948 bytes | 543488 bytes |
-| `llvm-size -B` `text` | 21188 | 17864 | 18248 |
-| `llvm-size -B` `data` | 108 | 108 | 108 |
-| `llvm-size -B` `bss` | 144 | 8356 | 8348 |
-| `llvm-size -B` `dec` | 21440 | 26328 | 26704 |
-| Code region used of 4194304 bytes | 0.508% | 0.429% | 0.438% |
-| Code region free | 4173008 bytes | 4176332 bytes | 4175948 bytes |
-| Static RAM (`.data` + `.bss` + `.uninit`) | 252 bytes | 8464 bytes | 8456 bytes |
-| RAM free before stack (of 4194304) | 4194052 bytes | 4185840 bytes | 4185848 bytes |
+| Metric | `qemu-m3` | `qemu-preempt-yield` | `qemu-preempt-slice` | `qemu-preempt-sleep` |
+| --- | ---: | ---: | ---: | ---: |
+| Flat binary (`.bin`, inspection only) | 21440 bytes (`0x53c0`) | 18368 bytes (`0x47c0`) | 18756 bytes (`0x4944`) | 18300 bytes (`0x477c`) |
+| ELF on disk (`.elf`) | 603728 bytes | 546640 bytes | 549252 bytes | 550944 bytes |
+| `llvm-size -B` `text` | 21332 | 18260 | 18648 | 18192 |
+| `llvm-size -B` `data` | 108 | 108 | 108 | 108 |
+| `llvm-size -B` `bss` | 1188 | 9404 | 9396 | 9416 |
+| `llvm-size -B` `dec` | 22628 | 27772 | 28152 | 27716 |
+| Code region used of 4194304 bytes | 0.511% | 0.438% | 0.447% | 0.436% |
+| Code region free | 4172864 bytes | 4175936 bytes | 4175548 bytes | 4176004 bytes |
+| Static RAM (`.data` + `.bss` + `.uninit`) | 1296 bytes | 9512 bytes | 9504 bytes | 9524 bytes |
+| RAM free before stack (of 4194304) | 4193008 bytes | 4184792 bytes | 4184800 bytes | 4184780 bytes |
 
 Section addresses (VMA; `.data` also shows its load address in the code
 region):
 
 | Image | `.vector_table` | `.text` | `.rodata` | `.data` VMA / LMA | `.bss` |
 | --- | --- | --- | --- | --- | --- |
-| `qemu-m3` | `0x0000_0000` | `0x0000_00c0` | `0x0000_42bc` | `0x2000_0000` / `0x0000_52c4` | `0x2000_006c` |
-| `qemu-preempt-yield` | `0x0000_0000` | `0x0000_00c0` | `0x0000_38a4` | `0x2000_0000` / `0x0000_45c8` | `0x2000_0070` |
-| `qemu-preempt-slice` | `0x0000_0000` | `0x0000_00c0` | `0x0000_3998` | `0x2000_0000` / `0x0000_4748` | `0x2000_0070` |
+| `qemu-m3` | `0x0000_0000` | `0x0000_00c0` | `0x0000_434c` | `0x2000_0000` / `0x0000_5354` | `0x2000_0070` |
+| `qemu-preempt-yield` | `0x0000_0000` | `0x0000_00c0` | `0x0000_3a04` | `0x2000_0000` / `0x0000_4754` | `0x2000_0070` |
+| `qemu-preempt-slice` | `0x0000_0000` | `0x0000_00c0` | `0x0000_3afc` | `0x2000_0000` / `0x0000_48d8` | `0x2000_0070` |
+| `qemu-preempt-sleep` | `0x0000_0000` | `0x0000_00c0` | `0x0000_3990` | `0x2000_0000` / `0x0000_4710` | `0x2000_0070` |
 
 Notes:
 
@@ -95,12 +100,13 @@ Notes:
   from the code region to `0x2000_0000` before `main`.
 - In `qemu-m3`, `.bss` includes the scenario-active flag, Timer0 self-test
   counters/flag, SysTick tick counter, fault hook pointers, the `IrqSignal<8>`
-  mailbox, and the 108-byte preemptive runtime scheduler state.
+  mailbox, and the preemptive runtime cell with its 1 KiB built-in idle stack.
 - In the preemptive images, `.bss` additionally holds the two 8192 bytes of
-  static task stacks, plus small atomic scenario/progress state.
+  static task stacks, the 1 KiB idle stack, and small atomic scenario/progress
+  state (wake/delta tables, error masks, completion flags).
 - Static RAM does not include the `qemu-m3` scenario task values, executor
   table, or stack frames in `main`; they live on the main stack.
-- `qemu-m3.bin` is 21296 bytes: 192-byte vector table + 16892-byte `.text` +
+- `qemu-m3.bin` is 21440 bytes: 192-byte vector table + 17036-byte `.text` +
   4104-byte `.rodata` + 108-byte `.data` load image. The preemptive image sizes
   follow the same sum.
 - The ELFs are dominated by DWARF debug information from `debug = true` and
@@ -111,9 +117,10 @@ Notes:
 
 | File | SHA-256 |
 | --- | --- |
-| `qemu-m3.bin` | `30a7a6f1d2841244268de0220e72ab2b5edbe4d7b195f2727e461e55b4220f7a` |
-| `qemu-preempt-yield.bin` | `979a1afec23e19108594d3c2d0f6267f0f7d192479b1cc2eba60e1f6645bb509` |
-| `qemu-preempt-slice.bin` | `8d74a05d47981fb6a51a1b49cb8d0f2ec8b7e23db086e8f6e67964c75a42f065` |
+| `qemu-m3.bin` | `490d751639ef0dd5312e365f513a0b8ecbe5ec89116afaddc780dca8d5235892` |
+| `qemu-preempt-yield.bin` | `76c91c4e17bde3f096f21a6cb6b46e33f48bd1f274b2477e91dafad66afb4a0e` |
+| `qemu-preempt-slice.bin` | `2a22a7433f05c59fc8fd5f606d6bd6acf38fb377c797115bea06a42c6437943f` |
+| `qemu-preempt-sleep.bin` | `54556f14d13f61b0787005d4f37129a58e2be5c2a3289718441a0b9acaa8d1fe` |
 
 The hashes identify the binaries built for this report; they will change
 whenever source, linker inputs, or toolchain versions change. QEMU runs the
@@ -124,10 +131,10 @@ whenever source, linker inputs, or toolchain versions change. QEMU runs the
 **No runtime benchmark has been executed.** In particular:
 
 - No UART output, scheduler timing, context-switch timing, or interrupt timing
-  has been observed in QEMU or on hardware.
+  has been observed in QEMU or on hardware for these images.
 - No cycle count has been measured.
-- No interrupt latency, scheduler overhead, context-switch cost, or stack
-  high-water mark has been measured.
+- No interrupt latency, scheduler overhead, context-switch cost, idle wake-up
+  latency, or stack high-water mark has been measured.
 
 ### Nominal timing (unmeasured, virtual time only)
 
@@ -150,6 +157,18 @@ harness's `-icount shift=0` this is expected to span well over 5 ms of virtual
 time and stay below the 300-tick watchdog. These are expected virtual-time
 behaviors, not measurements; the image has not been executed here.
 
+`qemu-preempt-sleep` calls `preempt::set_tick(now)` every tick and pends
+`PendSV` every tick while the scenario is active. Task A sleeps 5 then 3 ticks
+(nominal wake ticks 5 and 8); task B sleeps 9 then 2 ticks (nominal wake ticks 9
+and 11). Each measured delta is required to lie in `requested..=requested+3`
+ticks; the critical section around reading the start tick and arming the sleep
+keeps the nominal delta at exactly the requested tick count (plus at most one
+tick if SysTick runs before `PendSV` applies the action). The watchdog fires at
+300 ticks if both tasks do not finish. While both tasks sleep, the runtime
+switches to the built-in idle task (`WFI` loop); SysTick wakes it every tick so
+`PendSV` can check for expired sleepers. These are expected virtual-time
+behaviors, not measurements.
+
 ## Planned benchmark work (not started)
 
 After QEMU verification, the intended measurements are:
@@ -158,6 +177,7 @@ After QEMU verification, the intended measurements are:
 - `PendSV` context-switch cycle count and round-trip latency.
 - Executor pass overhead, idle wake-up latency, and notification latency.
 - Flash and static RAM size per firmware image.
-- Main-stack and per-task stack high-water marks for all three images.
+- Main-stack, idle-stack, and per-task stack high-water marks for all four
+  images.
 
 None of these runtime results exist yet.

@@ -53,6 +53,7 @@ fn fail_timeout() -> ! {
 #[exception]
 fn SysTick() {
     let now = timer::on_systick();
+    preempt::set_tick(now);
     if !SLICING_ACTIVE.load(Ordering::Relaxed) {
         return;
     }
@@ -176,6 +177,7 @@ fn main() -> ! {
     );
     DIAGNOSTICS.reset_runtime_counters();
     timer::init(&mut core.SYST);
+    preempt::set_tick(timer::now());
     core::hint::black_box(&mps2_an386::__INTERRUPTS);
 
     let _ = writeln!(

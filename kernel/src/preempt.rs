@@ -62,8 +62,8 @@ impl<const N: usize> PreemptScheduler<N> {
     /// selects the next `Ready` task in round-robin order.
     ///
     /// Returns the next task's ID and saved stack pointer. If no task is
-    /// ready, `None` is returned and the current task remains recorded as the
-    /// last running task.
+    /// ready, `None` is returned and `current` becomes `None` so the caller can
+    /// run an idle context until a sleeping task wakes.
     pub fn switch(
         &mut self,
         current_sp: u32,
@@ -78,7 +78,26 @@ impl<const N: usize> PreemptScheduler<N> {
         }
         self.schedule.wake_expired(now);
 
-        let next = self.schedule.pick_next()?;
+        let Some(next) = self.schedule.pick_next() else {
+            self.current = None;
+            return None;
+        };
+        self.current = Some(next);
+        Some((next, self.saved_sp[next.index()]))
+    }
+
+    /// Selects a ready task when switching away from an idle context.
+    ///
+    /// No task action is applied: idle is not a registered task. Expired
+    /// sleepers are woken using `now` before selection. Returns `None` if no
+    /// task is ready, in which case `current` stays `None`.
+    pub fn switch_from_idle(&mut self, now: Tick) -> Option<(TaskId, u32)> {
+        self.schedule.wake_expired(now);
+
+        let Some(next) = self.schedule.pick_next() else {
+            self.current = None;
+            return None;
+        };
         self.current = Some(next);
         Some((next, self.saved_sp[next.index()]))
     }
@@ -156,5 +175,35 @@ mod tests {
         assert_eq!(id, first);
         assert_eq!(sp, 0x0F00);
         assert_eq!(scheduler.state(first), Some(TaskState::Running));
+    }
+
+    #[test]
+    fn all_sleeping_selects_idle_and_wakes_at_real_tick() {
+        let mut scheduler = PreemptScheduler::<2>::new();
+        let first = scheduler.register(0x1000).unwrap();
+        let second = scheduler.register(0x2000).unwrap();
+        assert_eq!(scheduler.start().unwrap().0, first);
+
+        let (id, _) = scheduler
+            .switch(0x0F00, TaskAction::Sleep { ticks: 5 }, 10)
+            .unwrap();
+        assert_eq!(id, second);
+
+        assert_eq!(
+            scheduler.switch(0x1F00, TaskAction::Sleep { ticks: 3 }, 10),
+            None
+        );
+        assert_eq!(scheduler.current(), None);
+        assert_eq!(scheduler.state(first), Some(TaskState::Sleeping));
+        assert_eq!(scheduler.state(second), Some(TaskState::Sleeping));
+
+        assert_eq!(scheduler.switch_from_idle(12), None);
+        assert_eq!(scheduler.current(), None);
+        assert_eq!(scheduler.switch_from_idle(13), Some((second, 0x1F00)));
+        assert_eq!(scheduler.current(), Some(second));
+        assert_eq!(scheduler.state(second), Some(TaskState::Running));
+
+        assert_eq!(scheduler.switch_from_idle(15), Some((first, 0x0F00)));
+        assert_eq!(scheduler.current(), Some(first));
     }
 }
