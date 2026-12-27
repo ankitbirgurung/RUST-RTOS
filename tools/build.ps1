@@ -20,7 +20,8 @@ $images = @(
     'qemu-preempt-priority',
     'qemu-preempt-mutex',
     'qemu-preempt-queue',
-    'qemu-preempt-isr-sleep'
+    'qemu-preempt-isr-sleep',
+    'qemu-shell'
 )
 
 Push-Location $repoRoot

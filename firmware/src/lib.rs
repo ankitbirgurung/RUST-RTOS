@@ -7,3 +7,4 @@
 
 pub mod boot;
 pub mod preempt_test;
+pub mod uart_rx;
