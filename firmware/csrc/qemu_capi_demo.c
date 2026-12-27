@@ -46,7 +46,7 @@ static nano_rx_queue_t g_queue;
 static nano_rx_mutex_t g_isr_dummy_mutex;
 static nano_rx_queue_t g_isr_dummy_queue;
 
-/* Scenario flags shared between the two C tasks and the Timer0 hook. */
+/* Scenario flags shared between the C tasks and the Timer0 hook. */
 static volatile uint32_t g_mutex_ok;
 static volatile uint32_t g_yield_ok;
 static volatile uint32_t g_min_started;

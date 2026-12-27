@@ -184,8 +184,9 @@ fn main() -> ! {
     SCENARIO_ACTIVE.store(true, Ordering::SeqCst);
 
     // SAFETY: `qemu_capi_demo_run` is defined by the C demo object linked into
-    // this image. It initializes the C-owned ABI objects, creates two C tasks
-    // on static aligned stacks, and calls `nano_rx_start`; it never returns.
+    // this image. It initializes the C-owned ABI objects, checks pre-start
+    // yield/sleep rejection, creates three C tasks on static aligned stacks
+    // (one on the 80-word minimum), and calls `nano_rx_start`; it never returns.
     unsafe {
         qemu_capi_demo_run();
     }

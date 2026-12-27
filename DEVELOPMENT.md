@@ -4,7 +4,7 @@
 
 As of 2026-12-27:
 
-- Host workspace build, host tests (104), formatting, host clippy, and target
+- Host workspace build, host tests (105), formatting, host clippy, and target
   clippy pass.
 - All eleven firmware images (`qemu-m3`, `qemu-preempt-yield`,
   `qemu-preempt-slice`, `qemu-preempt-sleep`, `qemu-preempt-overflow`,
@@ -22,10 +22,13 @@ As of 2026-12-27:
   `llvm-objdump`: the expected save/restore sequence, BASEPRI-guarded start
   sequence, vector table entries, outgoing-stack canary/PSP checks, and
   priority selection path are present. `llvm-nm` confirms all twelve
-  `nano_rx_*` symbols and the C demo symbols are in `qemu-capi.elf`, C
+  `nano_rx_*` C ABI symbols and the C demo symbols are in `qemu-capi.elf`, C
   function-pointer constants carry the Thumb bit, and the C object is not
   linked into the other ten images; ELF attributes show Cortex-M4 hard-float
-  (`VFPv4-D16`, VFP args) for the C object.
+  (`VFPv4-D16`, VFP args) for the C object. In `qemu-capi.elf`, the C
+  minimum-stack task `task_min` is a four-instruction flag store and spin loop
+  with no stack frame (no push/sub sp/str to stack), so it fits the 80-word
+  stack with room for the canary and a full PendSV save.
 - **The current firmware images have not been executed in QEMU in this
   environment.** QEMU is not installed here. `tools/test_qemu.ps1` runs the
   ten exit-based images with a per-image timeout and drives `qemu-shell`
@@ -34,16 +37,17 @@ As of 2026-12-27:
   and fails cleanly when `qemu-system-arm` is missing, but its
   image-execution path has not run.
 - **User-reported external QEMU 8.2.2 results (separate from the above):** an
-  external run on commit `e380cb0` passed all nine exit-based images then
-  present (`qemu-m3`, `qemu-preempt-yield`, `qemu-preempt-slice`,
-  `qemu-preempt-sleep`, `qemu-preempt-overflow`, `qemu-preempt-priority`,
-  `qemu-preempt-mutex`, `qemu-preempt-queue`, `qemu-preempt-isr-sleep`) and the
-  interactive `qemu-shell`. Earlier, `qemu-preempt-yield` and
-  `qemu-preempt-slice` hit a first-task-start UsageFault (`CFSR 0x00020000`)
-  that the frame-layout/BASEPRI commit fixed. The new `qemu-capi` image, the
-  current rebuilt images (the `try_start` refactor changed hashes for most
-  preemptive images), and the updated `qemu-shell` echo behavior are not
-  covered by that external run and are marked NOT RUN here.
+  external run on commit `d4fe6db` (the previous C ABI stage) passed all ten
+  exit-based images then present (`qemu-m3`, `qemu-preempt-yield`,
+  `qemu-preempt-slice`, `qemu-preempt-sleep`, `qemu-preempt-overflow`,
+  `qemu-preempt-priority`, `qemu-preempt-mutex`, `qemu-preempt-queue`,
+  `qemu-preempt-isr-sleep`, and `qemu-capi`) and the interactive `qemu-shell`
+  echo behavior. Earlier, `qemu-preempt-yield` and `qemu-preempt-slice` hit a
+  first-task-start UsageFault (`CFSR 0x00020000`) that the frame-layout/BASEPRI
+  commit fixed. The current rebuilt images (after the pre-start scheduling fix
+  for `yield_now`/`sleep` and the odd-word stack-frame fix, with the new
+  pre-start and minimum-stack checks in `qemu-capi`) are not covered by that
+  external run and are marked NOT RUN here.
 - The STM32 hardware target and auxiliary firmware images were removed at the
   user's request so there is one firmware package to track and run.
 
@@ -51,10 +55,10 @@ Verification levels are kept separate:
 
 | Level | What it means here | Status |
 | --- | --- | --- |
-| Host-tested | Hardware-independent kernel logic exercised on the host with `SimClock` and `TestPlatform`, plus unit tests for diagnostics, `FaultCode`, `RuntimeDiagnostics`, the self-test framework, initial task frames, stack bounds/canary checks and fill-pattern peak scan, read-only task snapshots, preemptive scheduling state including fixed priorities, idle selection, real-tick wake-ups, blocking mutex state with priority inheritance, fixed-size message queues with blocking and non-blocking operations, and shell line editing/command parsing. | Passes (104 tests) |
+| Host-tested | Hardware-independent kernel logic exercised on the host with `SimClock` and `TestPlatform`, plus unit tests for diagnostics, `FaultCode`, `RuntimeDiagnostics`, the self-test framework, initial task frames (including rounded-down tops for odd-word stacks), stack bounds/canary checks and fill-pattern peak scan, read-only task snapshots, preemptive scheduling state including fixed priorities, idle selection, real-tick wake-ups, blocking mutex state with priority inheritance, fixed-size message queues with blocking and non-blocking operations, and shell line editing/command parsing. | Passes (105 tests) |
 | Target-compiled | `qemu-m3`, `qemu-preempt-yield`, `qemu-preempt-slice`, `qemu-preempt-sleep`, `qemu-preempt-overflow`, `qemu-preempt-priority`, `qemu-preempt-mutex`, `qemu-preempt-queue`, `qemu-preempt-isr-sleep`, `qemu-shell`, and `qemu-capi` compiled and linked for `thumbv7em-none-eabihf`; ELF/BIN structurally verified on host against the MPS2 map; C ABI layout probe and C demo compiled with Arm GNU GCC 16.2.1. | Passes |
-| Disassembly-inspected | `PendSV`/`SVCall`/start-first-task code in `qemu-preempt-sleep.elf`, `qemu-preempt-overflow.elf`, `qemu-preempt-priority.elf`, and `qemu-preempt-mutex.elf` inspected with `llvm-objdump`; `qemu-capi` ABI symbols, Thumb function-pointer constants, and C object isolation checked with `llvm-nm`/`llvm-objdump`/`arm-none-eabi-readelf`. | Passes (static inspection only) |
-| QEMU-verified | Current `.elf` images executed under `qemu-system-arm` and checked by `tools/test_qemu.ps1`. | **NOT RUN** here (QEMU not installed). User-reported external QEMU 8.2.2 run on commit `e380cb0`: all nine exit-based images then present (`qemu-m3`, `qemu-preempt-yield`, `qemu-preempt-slice`, `qemu-preempt-sleep`, `qemu-preempt-overflow`, `qemu-preempt-priority`, `qemu-preempt-mutex`, `qemu-preempt-queue`, `qemu-preempt-isr-sleep`) and `qemu-shell` PASS. `qemu-capi`, the rebuilt images after `e380cb0`, and the updated shell echo behavior are NOT RUN here or externally. |
+| Disassembly-inspected | `PendSV`/`SVCall`/start-first-task code in `qemu-preempt-sleep.elf`, `qemu-preempt-overflow.elf`, `qemu-preempt-priority.elf`, and `qemu-preempt-mutex.elf` inspected with `llvm-objdump`; `qemu-capi` ABI symbols, Thumb function-pointer constants, and C object isolation checked with `llvm-nm`/`llvm-objdump`/`arm-none-eabi-readelf`; `task_min` inspected as a frameless flag-store/spin loop. | Passes (static inspection only) |
+| QEMU-verified | Current `.elf` images executed under `qemu-system-arm` and checked by `tools/test_qemu.ps1`. | **NOT RUN** for this stage here (QEMU not installed). User-reported external QEMU 8.2.2 run on commit `d4fe6db`: all ten exit-based images then present (`qemu-m3`, `qemu-preempt-yield`, `qemu-preempt-slice`, `qemu-preempt-sleep`, `qemu-preempt-overflow`, `qemu-preempt-priority`, `qemu-preempt-mutex`, `qemu-preempt-queue`, `qemu-preempt-isr-sleep`, and `qemu-capi`) and `qemu-shell` echo behavior PASS. The current images rebuilt after the pre-start scheduling and odd-word stack fixes are NOT RUN here or externally. |
 
 ## Prerequisites
 
@@ -233,7 +237,7 @@ Run all host tests with:
 cargo test --workspace --locked
 ```
 
-This runs **104 tests**: 68 unit tests inside `kernel` and 36 integration tests
+This runs **105 tests**: 69 unit tests inside `kernel` and 36 integration tests
 in `tests/runtime/`. The integration package has no library or binary; it
 declares six test targets:
 
@@ -246,7 +250,7 @@ declares six test targets:
 | `tests/runtime/tests/sleep_wake_tests.rs` | Exact deadline expiry, simultaneous sleeping wake-ups in round-robin order, mixed timer/notification wake-ups, idle with only waiting tasks, zero-tick sleep as yield, deadline anchored at action application rather than poll start. |
 | `tests/runtime/tests/timer_tests.rs` | Tick/ms conversion and saturation, `MAX_SLEEP_TICKS` clamp, deadline wraparound arithmetic, full sleep across `u32` wrap, exact deadline boundary, mixed long/short deadlines, `MAX_SLEEP_TICKS`/`2^31`/`u32::MAX` boundary clamping, and a `2^31`-tick sleep request clamped through the executor. |
 
-The 68 kernel unit tests cover:
+The 69 kernel unit tests cover:
 
 - `diag` (9): error-code round trips and severity, `FaultCode` round trips,
   mapping, and severity, fatal-error promotion to fault fields vs recoverable
@@ -257,10 +261,14 @@ The 68 kernel unit tests cover:
   degradation, overflow as failure, runner output, `SelfTestRunner` reporting,
   `READY`/`DEGRADED`/`FAULT` status mapping, and `KERNEL_CASES` passing and
   repeatability on the host.
-- `context` (4): initial extended-frame layout, ARMv7-M basic-before-FP
+- `context` (5): initial extended-frame layout, ARMv7-M basic-before-FP
   offsets relative to stack top (`r0 -0x68`, `lr -0x54`, `pc -0x50`,
   `xPSR -0x4C`), `EXC_RETURN`/`xPSR`/PC/arg values, 8-byte PSP alignment,
-  top-of-stack placement, and rejection of too-small or misaligned stacks.
+  top-of-stack placement, rejection of too-small or misaligned stacks, and
+  rounding odd-word 8-byte-aligned stack tops down for stack sizes 79, 80, 81,
+  1023, and 1024 words while leaving room for the canary and one full PendSV
+  save (79 words is rejected by `spawn`/the ABI minimum even though the frame
+  itself still fits after rounding).
 - `preempt` (16): `PreemptScheduler` start/switch rotation and saved SP tracking,
   capacity/empty-start errors, per-task stack-bounds and priority registration,
   stack-check detection of a corrupted canary or out-of-bounds saved SP,
@@ -287,8 +295,9 @@ The 68 kernel unit tests cover:
   whitespace trimming and unknown commands.
 - `stack` (6): stack-bounds validation, usable `[low + 4, high)` PSP range,
   intact-canary/in-bounds acceptance, corrupted-canary and out-of-bounds
-  failures, fill-pattern peak word counting above the canary, and the 79-word
-  minimum stack (canary + 52-word initial frame + 26-word PendSV save).
+  failures, fill-pattern peak word counting above the canary, and the 80-word
+  minimum stack (canary + 52-word initial frame + 26-word PendSV save + 1
+  alignment-slack word).
 - `scheduler` (9): `Schedule` logic without task storage, selected task running
   state, no double selection, capacity exhaustion, invalid slot/state errors,
   zero-tick sleep as yield, pending notification preserved across sleep,
@@ -470,9 +479,13 @@ compatibility path):
   and starts the C ABI scenario, then calls `qemu_capi_demo_run()`. The C tasks
   exercise all twelve `nano_rx_*` functions (task create/start, sleep, yield,
   mutex init/lock/unlock, queue init/send/receive/send_from_isr), including
-  pointer/stack/entry validation, mutex recursive/nested/non-owner errors,
-  blocking queue send/receive, and Timer0 interrupt-context rejection,
-  full-queue `send_from_isr`, and blocked-receiver wakeup. The image prints
+  pre-start yield/sleep rejection (`INVALID_TASK`, no pending PendSV, before
+  and after task creation), pointer/stack/entry validation, mutex
+  recursive/nested/non-owner errors, blocking queue send/receive, and Timer0
+  interrupt-context rejection, full-queue `send_from_isr`, and blocked-receiver
+  wakeup. A third C task runs on the 80-word minimum stack and spins without a
+  stack frame while tick-driven PendSV switches save/restore its context. The
+  image prints
   `C ABI checks   : caller_pass=true selftests=true kernel_errors=0` and
   `QEMU-CAPI RESULT: PASS`, and exits 0; a failed check prints
   `QEMU-CAPI RESULT: FAIL (stage 0x...)` and exits 1; a hang hits the 300-tick
@@ -586,16 +599,17 @@ simulated time; neither replaces QEMU execution.
 
 Host-side implementation work is complete:
 
-1. The required release workspace build, 104 host tests, host clippy, fmt, and
+1. The required release workspace build, 105 host tests, host clippy, fmt, and
    target clippy pass.
 2. `qemu-m3`, `qemu-preempt-yield`, `qemu-preempt-slice`, `qemu-preempt-sleep`,
    `qemu-preempt-overflow`, `qemu-preempt-priority`, `qemu-preempt-mutex`,
    `qemu-preempt-queue`, `qemu-preempt-isr-sleep`, `qemu-shell`, and `qemu-capi`
    compile and pass structural image verification against the MPS2 map, and the
    C ABI build-time layout probe passes.
-3. `PendSV`/`SVCall` disassembly was inspected with `llvm-objdump`, and
+3. `PendSV`/`SVCall` disassembly was inspected with `llvm-objdump`,
    `qemu-capi` ABI symbols/Thumb function-pointer constants/C object isolation
-   were inspected with `llvm-nm`/`llvm-objdump`/`arm-none-eabi-readelf`.
+   were inspected with `llvm-nm`/`llvm-objdump`/`arm-none-eabi-readelf`, and
+   the minimum-stack `task_min` loop was confirmed to have no stack frame.
 4. `tools/test_qemu.ps1` runs the ten exit-based images with a timeout and
    drives `qemu-shell` through serial stdin/stdout with a timeout, continues
    after failure, and writes `target/qemu-results.log`.
@@ -616,7 +630,8 @@ Outstanding acceptance verification (not performed in this environment):
    mutex to HIGH before MID can run, `qemu-preempt-queue` blocks on empty
    receive/full send and handles non-blocking Timer0 sends correctly,
    `qemu-preempt-isr-sleep` shows an interrupt queue send preserving a recorded
-   50-tick sleep, `qemu-capi` passes every C ABI task/ISR check and prints
+   50-tick sleep, `qemu-capi` passes every C ABI task/ISR check (including
+   pre-start yield/sleep rejection and the minimum-stack task) and prints
    `QEMU-CAPI RESULT: PASS`, and `qemu-shell` answers `help` (including
    backspace editing), `uptime`, `tasks`, `errors`, unknown, and overlong-line
    inputs with the expected replies, stops echoing past 64 bytes, and reports

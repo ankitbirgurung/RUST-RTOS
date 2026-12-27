@@ -67,26 +67,27 @@ Milestone 4, the UART shell stage, and the C ABI stage provide:
     NULL/misaligned pointers and stack/entry arguments, reject disallowed
     interrupt-context calls, and never let a Rust panic cross into C. A C11
     `_Static_assert` probe checks C object layouts against Rust at build time.
-    `qemu-capi` runs two tasks and a Timer0 hook written in C that call every
-    ABI function.
+    `qemu-capi` runs three tasks (including one on the 80-word minimum stack)
+    and a Timer0 hook written in C that call every ABI function, and checks
+    that yield and sleep are rejected before the scheduler starts.
 
 Milestone 4/5 do **not** include priority aging, recursive or nested mutex
 ownership, notification-based preemptive blocking, SMP, dynamic allocation,
 stack guards or MPU protection (overflow is only detected after the fact),
 filesystems, networking, a bootloader, or motor control.
 
-**Verification status:** host tests (104), target compilation, host-side image
+**Verification status:** host tests (105), target compilation, host-side image
 verification, C ABI layout checks, and `llvm-objdump`/`llvm-nm` inspection of
-the `PendSV`/`SVCall`/start code and `qemu-capi` ABI symbols pass. None of the
-images has been executed in QEMU in this environment because `qemu-system-arm`
-is not installed. Separately, the user reported that an external QEMU 8.2.2 run
-on commit `e380cb0` passed all nine exit-based images then present (`qemu-m3`,
-`qemu-preempt-yield`, `qemu-preempt-slice`, `qemu-preempt-sleep`,
-`qemu-preempt-overflow`, `qemu-preempt-priority`, `qemu-preempt-mutex`,
-`qemu-preempt-queue`, `qemu-preempt-isr-sleep`) and the interactive
-`qemu-shell`. The new `qemu-capi` image and images rebuilt after that commit
-(the `try_start` refactor and shell echo fix changed several hashes, including
-`qemu-shell`) have not been run here or externally.
+the `PendSV`/`SVCall`/start code, `qemu-capi` ABI symbols, and the frameless
+`task_min` loop pass. None of the images has been executed in QEMU in this
+environment because `qemu-system-arm` is not installed. Separately, the user
+reported that an external QEMU 8.2.2 run on commit `d4fe6db` passed all ten
+exit-based images then present (`qemu-m3`, `qemu-preempt-yield`,
+`qemu-preempt-slice`, `qemu-preempt-sleep`, `qemu-preempt-overflow`,
+`qemu-preempt-priority`, `qemu-preempt-mutex`, `qemu-preempt-queue`,
+`qemu-preempt-isr-sleep`, and `qemu-capi`) and the interactive `qemu-shell`
+echo behavior. The current images rebuilt after the pre-start scheduling and
+odd-word stack fixes are **NOT RUN** here or externally.
 
 ## Layers
 
@@ -147,9 +148,9 @@ preempt::start();
 
 | API | Purpose |
 | --- | --- |
-| `preempt::spawn(stack, entry, arg, priority)` | Fill the stack with `STACK_FILL_PATTERN`, write the canary and initial frame, and register a task on a `&'static mut [u32]` stack (at least 79 words) with a fixed `u8` priority; larger runs first, equal priorities rotate round-robin, priority 0 still runs ahead of idle. |
-| `preempt::start()` / `preempt::try_start()` | Initialize the idle stack, select the highest-priority ready task, and enter it through `SVCall`; `start` panics on failure, while `try_start` returns `StartError::NoReadyTask` or `StartError::InvalidIdleStack` without entering a task. |
-| `preempt::yield_now()` / `preempt::sleep(ticks)` | Pend `PendSV` to yield or sleep for `ticks` (clamped to `MAX_SLEEP_TICKS`; zero acts as yield). |
+| `preempt::spawn(stack, entry, arg, priority)` | Fill the stack with `STACK_FILL_PATTERN`, write the canary and initial frame, and register a task on a `&'static mut [u32]` stack (at least 80 words, base 8-byte aligned) with a fixed `u8` priority; the stack top is rounded down to 8 bytes before the frame is written, so odd-word stacks leave at most one alignment word unused at the top. Larger priorities run first, equal priorities rotate round-robin, priority 0 still runs ahead of idle. |
+| `preempt::start()` / `preempt::try_start()` | Initialize the idle stack, select the highest-priority ready task, and enter it through `SVCall`; `start` panics on failure, while `try_start` returns `StartError::NoReadyTask` or `StartError::InvalidIdleStack` without entering a task. `try_start` sets the started state and selects the first task under the runtime critical section with interrupts still masked, then calls the start-first-task assembly while PRIMASK remains set (restoring the original PRIMASK on failure). |
+| `preempt::yield_now()` / `preempt::sleep(ticks)` | Return `Result<(), TaskContextError>`. With a running task, pend `PendSV` to yield or sleep for `ticks` (clamped to `MAX_SLEEP_TICKS`; zero acts as yield). Before the scheduler has selected a task (including all calls before `start`/`try_start`), return `Err(TaskContextError::NoRunningTask)` without pending `PendSV` or changing the pending action. |
 | `preempt::on_tick(now)` | Single SysTick hook: record the tick for deadlines/`preempt::now()` and pend `PendSV`; ticks before the first task starts only record the tick. |
 | `preempt::Mutex` | Blocking mutex with priority inheritance and owner-only unlock; recursive/nested lock, non-owner unlock, and interrupt-context operations return `MutexError` values. |
 | `preempt::Queue<CAP>` | Fixed-capacity `u32` message queue: blocking `send`/`receive`, non-blocking ISR-safe `send_from_isr`/`try_send` (`QueueError::Full` when full); blocking calls from interrupt context return `QueueError::InterruptContext`. |
@@ -173,10 +174,10 @@ allowed from interrupt handlers.
 | ABI symbol | Behavior |
 | --- | --- |
 | `uint32_t nano_rx_abi_version(void)` | Returns `NANO_RX_ABI_VERSION`; callable from Thread or Handler mode. |
-| `nano_rx_status_t nano_rx_task_create(entry, stack, stack_words, arg, priority, out_id)` | Thread mode only. Validates interrupt context, non-NULL entry/stack/out_id, 8-byte stack alignment, 4-byte `out_id` alignment, at least 79 stack words, byte count `<= INT32_MAX`, no address wrap, and an odd (Thumb) entry address; maps `SpawnError::Full`/`InvalidStack` to `NANO_RX_ERR_FULL`/`NANO_RX_ERR_INVALID_STACK`. |
+| `nano_rx_status_t nano_rx_task_create(entry, stack, stack_words, arg, priority, out_id)` | Thread mode only. Validates interrupt context, non-NULL entry/stack/out_id, 8-byte stack alignment, 4-byte `out_id` alignment, at least 80 stack words, byte count `<= INT32_MAX`, no address wrap, and an odd (Thumb) entry address; maps `SpawnError::Full`/`InvalidStack` to `NANO_RX_ERR_FULL`/`NANO_RX_ERR_INVALID_STACK`. |
 | `nano_rx_status_t nano_rx_start(void)` | Thread mode only. Calls `preempt::try_start()`; returns `NANO_RX_ERR_NO_READY_TASK` when no task exists, `NANO_RX_ERR_INTERNAL` for an invalid idle stack, and does not return on success. |
-| `nano_rx_status_t nano_rx_sleep(uint32_t ticks)` | Thread mode only; returns `NANO_RX_ERR_INTERRUPT_CONTEXT` from Handler mode, otherwise `NANO_RX_OK`. |
-| `nano_rx_status_t nano_rx_yield(void)` | Thread mode only; returns `NANO_RX_ERR_INTERRUPT_CONTEXT` from Handler mode, otherwise `NANO_RX_OK`. |
+| `nano_rx_status_t nano_rx_sleep(uint32_t ticks)` | Thread mode only; returns `NANO_RX_ERR_INTERRUPT_CONTEXT` from Handler mode, and `NANO_RX_ERR_INVALID_TASK` before the scheduler has selected a running task (without pending PendSV). Otherwise records the sleep and pends `PendSV`, returning `NANO_RX_OK`. |
+| `nano_rx_status_t nano_rx_yield(void)` | Thread mode only; returns `NANO_RX_ERR_INTERRUPT_CONTEXT` from Handler mode, and `NANO_RX_ERR_INVALID_TASK` before the scheduler has selected a running task (without pending PendSV). Otherwise pends `PendSV` and returns `NANO_RX_OK`. |
 | `nano_rx_status_t nano_rx_mutex_init(mutex)` / `nano_rx_queue_init(queue)` | Thread mode only. Validates NULL/alignment and initializes caller-owned opaque storage with `ptr::write`. Returns `NANO_RX_ERR_INTERRUPT_CONTEXT`, `NULL`, or `MISALIGNED` on rejection. |
 | `nano_rx_status_t nano_rx_mutex_lock(mutex)` / `nano_rx_mutex_unlock(mutex)` | Validate NULL/alignment, then call `Mutex::lock`/`unlock`. Map `NotOwner`, `RecursiveLock`, `NestedLock`, `InterruptContext`, and `InvalidTask` to the matching `NANO_RX_ERR_*` status. |
 | `nano_rx_status_t nano_rx_queue_send(queue, value)` / `nano_rx_queue_receive(queue, out_value)` | Validate queue/out-pointer NULL and alignment, then call blocking `Queue::send`/`receive`. Map `Full`, `Empty`, `InterruptContext`, and `InvalidTask`. |
@@ -286,17 +287,29 @@ saved PSP is at top `-0xD0`.
 
 `cortex_m_arch::preempt` holds a fixed-capacity `PreemptScheduler<8>` runtime.
 `spawn(stack, entry, arg, priority)` takes a `&'static mut [u32]` stack (so the
-stack cannot be dropped or reused while the task may run), rejects stacks
-shorter than `kernel::stack::MIN_STACK_WORDS` (79 words: 52-word initial frame +
-26-word full `PendSV` save + 1 canary word), writes `STACK_CANARY`
-(`0xDEAD_BEEF`) at the low word, records the stack bounds and fixed priority,
-builds the frame, and registers the task. `try_start` (used by `start` and the
-C ABI) initializes the built-in idle stack's canary, bounds, and initial frame
-before checking for a ready task; it returns `StartError::NoReadyTask` if none
-exists without entering any task, and a later call reuses the initialized idle
-stack. On success it selects the highest-priority ready task (round-robin among
-equal priorities) and enters it through `SVCall`; `yield_now` and
-`sleep(ticks)` pend `PendSV`; the single SysTick hook
+stack cannot be dropped or reused while the task may run), requires an
+8-byte-aligned base and rejects stacks shorter than
+`kernel::stack::MIN_STACK_WORDS` (80 words: 52-word initial frame + 26-word
+full `PendSV` save + 1 canary word + 1 alignment-slack word), writes
+`STACK_CANARY` (`0xDEAD_BEEF`) at the low word, records the stack bounds and
+fixed priority, builds the frame, and registers the task.
+`kernel::context::write_initial_frame` rounds the stack top down to an 8-byte
+boundary before computing the frame start, so an odd-word 8-byte-aligned stack
+(such as 81 or 1023 words) leaves one word unused at the top; it rejects any
+frame whose start would fall below the canary plus one full PendSV save.
+`try_start` (used by `start` and the C ABI) initializes the built-in idle
+stack's canary, bounds, and initial frame before checking for a ready task; it
+returns `StartError::NoReadyTask` if none exists without entering any task, and
+a later call reuses the initialized idle stack. On success it disables
+interrupts, selects the highest-priority ready task (round-robin among equal
+priorities) and sets the started state inside the runtime critical section,
+releases the runtime borrow, and enters the first task through `SVCall` while
+PRIMASK remains set; if the start assembly returns, it restores the original
+PRIMASK. This prevents a tick arriving between selection and first-task entry
+from pending `PendSV` before a task stack exists. `yield_now` and `sleep(ticks)`
+return `Result<(), TaskContextError>`; they pend `PendSV` only when the
+scheduler has a running task, and otherwise return `NoRunningTask` without
+pending `PendSV` or changing the pending action. The single SysTick hook
 `on_tick(now)` stores the platform's real tick count and pends `PendSV` so
 sleepers and time-sliced tasks are rescheduled. `now()` returns that value.
 `sleep` records a pending `Sleep` action before pending `PendSV`; `PendSV`
@@ -438,10 +451,11 @@ Console output from tasks uses `mps2_an386::uart::with_console`, which masks
 interrupts around a formatted write so preemptive output cannot interleave.
 The image prints `QEMU-PREEMPT-YIELD RESULT: PASS` or `FAIL` and exits 0/1.
 
-**QEMU execution status: NOT RUN in this environment (`qemu-system-arm` is not
-installed).** The build from commit `e380cb0` was reported passing in the
-user's external QEMU 8.2.2 run; this rebuilt image (after the `try_start`/C ABI
-changes) has not been rerun here or externally.
+**QEMU execution status: NOT RUN for this stage in this environment
+(`qemu-system-arm` is not installed).** The previous build from commit
+`d4fe6db` was reported passing in the user's external QEMU 8.2.2 run; this
+rebuilt image (after the pre-start scheduling and odd-word stack fixes) has not
+been rerun here or externally.
 
 ## Preemptive QEMU image: `qemu-preempt-slice` (Stage 4)
 
@@ -472,10 +486,11 @@ Console writes from tasks and finish paths use `mps2_an386::uart::with_console`,
 which masks interrupts around the whole formatted write so preemptive output
 cannot interleave.
 
-**QEMU execution status: NOT RUN in this environment (`qemu-system-arm` is not
-installed).** The build from commit `e380cb0` was reported passing in the
-user's external QEMU 8.2.2 run; this rebuilt image (after the `try_start`/C ABI
-changes) has not been rerun here or externally.
+**QEMU execution status: NOT RUN for this stage in this environment
+(`qemu-system-arm` is not installed).** The previous build from commit
+`d4fe6db` was reported passing in the user's external QEMU 8.2.2 run; this
+rebuilt image (after the pre-start scheduling and odd-word stack fixes) has not
+been rerun here or externally.
 
 ## Preemptive QEMU image: `qemu-preempt-sleep`
 
@@ -500,10 +515,11 @@ pends `PendSV` so expired sleepers wake and idle can leave `WFI`.
 - The last task verifies wake timing, wake order, idle entry, and the 12
   self-tests, prints `QEMU-PREEMPT-SLEEP RESULT: PASS` or `FAIL`, and exits 0/1.
 
-**QEMU execution status: NOT RUN in this environment (`qemu-system-arm` is not
-installed).** The build from commit `e380cb0` was reported passing in the
-user's external QEMU 8.2.2 run; this rebuilt image (after the `try_start`/C ABI
-changes) has not been rerun here or externally.
+**QEMU execution status: NOT RUN for this stage in this environment
+(`qemu-system-arm` is not installed).** The previous build from commit
+`d4fe6db` was reported passing in the user's external QEMU 8.2.2 run; this
+rebuilt image (after the pre-start scheduling and odd-word stack fixes) has not
+been rerun here or externally.
 
 ## Preemptive QEMU image: `qemu-preempt-overflow`
 
@@ -536,10 +552,11 @@ Because the task deliberately damages its own canary, this image proves that
 the scheduler notices and reports a corrupted stack; it does not prove that
 overflow is prevented. There is no guard page or MPU protection.
 
-**QEMU execution status: NOT RUN in this environment (`qemu-system-arm` is not
-installed).** The build from commit `e380cb0` was reported passing in the
-user's external QEMU 8.2.2 run; this rebuilt image (after the `try_start`/C ABI
-changes) has not been rerun here or externally.
+**QEMU execution status: NOT RUN for this stage in this environment
+(`qemu-system-arm` is not installed).** The previous build from commit
+`d4fe6db` was reported passing in the user's external QEMU 8.2.2 run; this
+rebuilt image (after the pre-start scheduling and odd-word stack fixes) has not
+been rerun here or externally.
 
 ## Preemptive QEMU image: `qemu-preempt-priority`
 
@@ -573,10 +590,11 @@ priorities:
   `QEMU-PREEMPT-PRIORITY RESULT: PASS`/`FAIL`, then exits 0/1. A 300-tick
   watchdog in `SysTick` fails the run on a hang.
 
-**QEMU execution status: NOT RUN in this environment (`qemu-system-arm` is not
-installed).** The build from commit `e380cb0` was reported passing in the
-user's external QEMU 8.2.2 run; this rebuilt image (after the `try_start`/C ABI
-changes) has not been rerun here or externally.
+**QEMU execution status: NOT RUN for this stage in this environment
+(`qemu-system-arm` is not installed).** The previous build from commit
+`d4fe6db` was reported passing in the user's external QEMU 8.2.2 run; this
+rebuilt image (after the pre-start scheduling and odd-word stack fixes) has not
+been rerun here or externally.
 
 ## Preemptive QEMU image: `qemu-preempt-mutex`
 
@@ -608,10 +626,11 @@ priorities:
   self-tests. Without priority inheritance `MID` would keep running after
   `HIGH` blocked and starve `LOW` until the 300-tick watchdog fails the image.
 
-**QEMU execution status: NOT RUN in this environment (`qemu-system-arm` is not
-installed).** The build from commit `e380cb0` was reported passing in the
-user's external QEMU 8.2.2 run; this rebuilt image (after the `try_start`/C ABI
-changes) has not been rerun here or externally.
+**QEMU execution status: NOT RUN for this stage in this environment
+(`qemu-system-arm` is not installed).** The previous build from commit
+`d4fe6db` was reported passing in the user's external QEMU 8.2.2 run; this
+rebuilt image (after the pre-start scheduling and odd-word stack fixes) has not
+been rerun here or externally.
 
 ## Preemptive QEMU image: `qemu-preempt-queue`
 
@@ -640,10 +659,11 @@ then spawns two tasks on static 4 KiB stacks sharing a fixed-capacity
   self-tests), the Timer0 handler calls `mps2_an386::selftest::timer0_isr()`
   and returns so `interrupt.timer0_nvic` passes.
 
-**QEMU execution status: NOT RUN in this environment (`qemu-system-arm` is not
-installed).** The build from commit `e380cb0` was reported passing in the
-user's external QEMU 8.2.2 run; this rebuilt image (after the `try_start`/C ABI
-changes) has not been rerun here or externally.
+**QEMU execution status: NOT RUN for this stage in this environment
+(`qemu-system-arm` is not installed).** The previous build from commit
+`d4fe6db` was reported passing in the user's external QEMU 8.2.2 run; this
+rebuilt image (after the pre-start scheduling and odd-word stack fixes) has not
+been rerun here or externally.
 
 ## Preemptive QEMU image: `qemu-preempt-isr-sleep`
 
@@ -672,10 +692,11 @@ stacks sharing a 1-message queue (`preempt::Queue<1>`):
   `Yield`, so `LOW` resumed immediately and the sleep check failed. After the
   fix the image passes.
 
-**QEMU execution status: NOT RUN in this environment (`qemu-system-arm` is not
-installed).** The build from commit `e380cb0` was reported passing in the
-user's external QEMU 8.2.2 run; this rebuilt image (after the `try_start`/C ABI
-changes) has not been rerun here or externally.
+**QEMU execution status: NOT RUN for this stage in this environment
+(`qemu-system-arm` is not installed).** The previous build from commit
+`d4fe6db` was reported passing in the user's external QEMU 8.2.2 run; this
+rebuilt image (after the pre-start scheduling and odd-word stack fixes) has not
+been rerun here or externally.
 
 ## Interactive QEMU image: `qemu-shell`
 
@@ -724,10 +745,11 @@ reply, then kills QEMU at the test timeout because the shell has no exit
 command. Windows QEMU stdio strips CR from redirected stdin, so the test feeds
 LF-terminated lines; CR and CRLF handling are covered by host tests.
 
-**QEMU execution status: NOT RUN in this environment (`qemu-system-arm` is not
-installed).** The build from commit `e380cb0` was reported passing in the
-user's external QEMU 8.2.2 run; this rebuilt image (after the `try_start`/C ABI
-changes and the echo-suppression fix) has not been rerun here or externally.
+**QEMU execution status: NOT RUN for this stage in this environment
+(`qemu-system-arm` is not installed).** The previous build from commit
+`d4fe6db` was reported passing in the user's external QEMU 8.2.2 run, including
+the shell echo behavior; this rebuilt image (after the pre-start scheduling and
+odd-word stack fixes) has not been rerun here or externally.
 
 ## C ABI QEMU image: `qemu-capi`
 
@@ -737,21 +759,31 @@ unmasks the Timer0 NVIC line after the platform self-test masked it. It then
 calls the C entry point `qemu_capi_demo_run()` on the main stack. The C demo
 runs all scenario logic through `include/nano_rx.h` as described in the
 [C ABI section](#c-abi-capi-and-includenano_rxh): pointer and argument
-validation, an empty `nano_rx_start` check, two C tasks on static 8-byte-aligned
-1024-word stacks, mutex priority-inheritance and error checks, a blocking
-8-entry queue, and two Timer0 phases that check interrupt-context rejection,
-full-queue `send_from_isr`, and wakeup of a blocked receiver. The Rust `TIMER0`
-handler clears the timer and calls the C hook `qemu_capi_timer0_isr()`; the C
-hook uses only the interrupt-safe ABI and writes volatile flags. The C
+validation, an empty `nano_rx_start` check, pre-start yield/sleep rejection
+(`NANO_RX_ERR_INVALID_TASK` without pending PendSV, both before any task exists
+and after tasks are created), two C tasks on static 8-byte-aligned 1024-word
+stacks plus a third C task on the 80-word minimum stack, mutex
+priority-inheritance and error checks, a blocking 8-entry queue, and two Timer0
+phases that check interrupt-context rejection, full-queue `send_from_isr`, and
+wakeup of a blocked receiver. The minimum-stack task stores a volatile flag and
+spins; its disassembly in `qemu-capi.elf` is a load, store, and branch loop
+with no stack frame, so periodic SysTick/PendSV switches exercise the full
+context save/restore on the 80-word stack without touching the canary. The Rust
+`TIMER0` handler clears the timer and calls the C hook `qemu_capi_timer0_isr()`;
+the C hook uses only the interrupt-safe ABI and writes volatile flags. The C
 `qemu_capi_finish` and `qemu_capi_fail` calls return to Rust, which prints the
 check summary and `QEMU-CAPI RESULT: PASS`/`FAIL (stage 0x...)` and exits 0/1.
-A 300-tick SysTick watchdog fails a hang. `capi/build.rs` and `firmware/build.rs`
-check the C layout at build time and compile the C demo with the Arm GNU
-Toolchain for the same Cortex-M4 hard-float ABI as Rust; only `qemu-capi` pulls
-in the C object.
+The finish check also requires the minimum-stack task's flag. A 300-tick
+SysTick watchdog fails a hang. `capi/build.rs` and `firmware/build.rs` check
+the C layout at build time (including the 80-word minimum) and compile the C
+demo with the Arm GNU Toolchain for the same Cortex-M4 hard-float ABI as Rust;
+only `qemu-capi` pulls in the C object.
 
-**QEMU execution status: NOT RUN in this environment (`qemu-system-arm` is not
-installed).** This image is new in this stage and has not been run here or
+**QEMU execution status: NOT RUN for this stage in this environment
+(`qemu-system-arm` is not installed).** The previous build from commit
+`d4fe6db` was reported passing in the user's external QEMU 8.2.2 run; this
+rebuilt image (after the pre-start scheduling and odd-word stack fixes, with
+the new pre-start and minimum-stack checks) has not been rerun here or
 externally.
 
 ## Cooperative executor (compatibility path)
@@ -1013,7 +1045,7 @@ the exit status to QEMU.
 | 4. Timebase and self-tests | SysTick starts at 1 ms; the 6 kernel + 6 MPS2 platform cases run. |
 | 5. Readiness gate | `report.ready()` must be true. Otherwise the report has printed `System Status: FAULT` or `DEGRADED`; `BOOT FAILED` is printed and QEMU exits 1 without starting the scheduler. |
 | 6. Diagnostics reset | `DIAGNOSTICS.reset_runtime_counters()` clears activity counters and task states while keeping the self-test summary. |
-| 7. Scenario | SysTick restarts at tick 0. `qemu-m3` runs the six-task cooperative scenario; `qemu-shell` enables the UART0 RX interrupt, spawns the shell task plus two demo tasks (three total), and runs interactively until QEMU is stopped; the other preemptive images spawn two tasks (four in `qemu-preempt-priority`, three in `qemu-preempt-mutex`, two in `qemu-preempt-queue`, two in `qemu-preempt-isr-sleep`, two C tasks on static C stacks plus a 79-word validation stack in `qemu-capi`) and enter the first through `SVCall`/`PendSV` (yield, 1 ms slicing, sleep/wake with idle `WFI`, intentional canary damage, fixed-priority preemption with idle `WFI`, mutex priority inheritance, blocking queue/ISR send, ISR send preserving a recorded sleep, or C ABI tasks exercising every ABI function). Each exit-based image prints its checks, its `RESULT: PASS`/`FAIL` marker, and exits 0/1 (the overflow image's custom reporter exits 0 only after validating the overflow report; `qemu-capi` also requires zero kernel errors). |
+| 7. Scenario | SysTick restarts at tick 0. `qemu-m3` runs the six-task cooperative scenario; `qemu-shell` enables the UART0 RX interrupt, spawns the shell task plus two demo tasks (three total), and runs interactively until QEMU is stopped; the other preemptive images spawn two tasks (four in `qemu-preempt-priority`, three in `qemu-preempt-mutex`, two in `qemu-preempt-queue`, two in `qemu-preempt-isr-sleep`, two C tasks on static 1024-word C stacks plus one C task on the 80-word minimum stack and an 80-word validation stack in `qemu-capi`) and enter the first through `SVCall`/`PendSV` (yield, 1 ms slicing, sleep/wake with idle `WFI`, intentional canary damage, fixed-priority preemption with idle `WFI`, mutex priority inheritance, blocking queue/ISR send, ISR send preserving a recorded sleep, or C ABI tasks exercising every ABI function). Each exit-based image prints its checks, its `RESULT: PASS`/`FAIL` marker, and exits 0/1 (the overflow image's custom reporter exits 0 only after validating the overflow report; `qemu-capi` also requires zero kernel errors). |
 | 8. Fatal error | Structured `[FAULT]`/`[STACK OVERFLOW]`/`[PANIC]` report, diagnostics record, then semihosting nonzero exit (or park in `WFI`). Never returns. |
 
 ## MPS2 AN386 platform details
@@ -1164,7 +1196,8 @@ safety comment.
   (`PreemptScheduler` supports up to 8 tasks in the architecture runtime). The
   C ABI uses the same static model: C mutex/queue objects and task stacks must
   remain valid for the program lifetime, and `qemu-capi` reserves two 4 KiB C
-  task stacks plus a 79-word validation stack in `.bss`.
+  task stacks, an 80-word minimum-stack task, and an 80-word validation stack
+  in `.bss`.
 - Notifications are binary/coalescing and are not yet wired to preemptive task
   blocking; preemptive sleep is tick-deadline based only.
 - No dynamic memory or dynamic task creation. The C ABI exposes only the
