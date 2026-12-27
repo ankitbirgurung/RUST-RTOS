@@ -200,6 +200,38 @@ function Send-QemuShellText {
     }
 }
 
+function Get-CpuAccountingFailure {
+    param(
+        [Parameter(Mandatory = $true)][string]$TasksText,
+        [Parameter(Mandatory = $true)][string]$UptimeText
+    )
+
+    $cpuPattern = 'cpu=(\d+)\s+ticks\s+\((\d+(?:\.\d+)?)%\)'
+    $cpuMatches = [regex]::Matches($TasksText, $cpuPattern)
+    if ($cpuMatches.Count -ne 6) {
+        return "tasks output did not report six CPU entries (got $($cpuMatches.Count))"
+    }
+    $totalCpuTicks = [long]0
+    foreach ($match in $cpuMatches) {
+        $ticks = [long]::Parse($match.Groups[1].Value, [System.Globalization.CultureInfo]::InvariantCulture)
+        $percent = [double]::Parse($match.Groups[2].Value, [System.Globalization.CultureInfo]::InvariantCulture)
+        if ($percent -gt 100.0) {
+            return "tasks reported CPU percentage $($match.Groups[2].Value)% above 100%"
+        }
+        $totalCpuTicks += $ticks
+    }
+
+    $uptimeMatch = [regex]::Match($UptimeText, 'Uptime:\s+(\d+)\s+ticks\s+\((\d+)\s+ms\)')
+    if (-not $uptimeMatch.Success) {
+        return 'uptime reply missing or malformed after tasks'
+    }
+    $uptimeTicks = [long]::Parse($uptimeMatch.Groups[1].Value, [System.Globalization.CultureInfo]::InvariantCulture)
+    if ($totalCpuTicks -gt $uptimeTicks) {
+        return "task plus idle CPU ticks ($totalCpuTicks) exceed uptime ($uptimeTicks ticks)"
+    }
+    return ''
+}
+
 function Invoke-QemuShellTest {
     param(
         [Parameter(Mandatory = $true)][string]$Elf,
@@ -270,6 +302,31 @@ function Invoke-QemuShellTest {
             }
         }
 
+        $tasksPattern = '(?s)Tasks:\s+5.*id=0\s+state=Running\s+priority=3\s+cpu=\d+\s+ticks\s+\(\d+\.\d+%\).*id=1\s+state=\w+\s+priority=2\s+cpu=\d+\s+ticks\s+\(\d+\.\d+%\).*id=2\s+state=\w+\s+priority=1\s+cpu=\d+\s+ticks\s+\(\d+\.\d+%\).*id=3\s+state=\w+\s+priority=2\s+cpu=\d+\s+ticks\s+\(\d+\.\d+%\).*id=4\s+state=\w+\s+priority=2\s+cpu=\d+\s+ticks\s+\(\d+\.\d+%\).*idle\s+state=Idle\s+cpu=\d+\s+ticks\s+\(\d+\.\d+%\)'
+
+        # Run tasks immediately after boot, then read uptime after tasks, and
+        # verify CPU percentages and tick totals are internally consistent.
+        if ([string]::IsNullOrEmpty($failure)) {
+            $from = $state.Output.Length
+            Send-QemuShellText -State $state -Text "tasks`n"
+            if (-not (Wait-QemuShellText -State $state -Pattern $tasksPattern -TimeoutMs (& $remaining 5000) -From $from)) {
+                $failure = 'missing tasks reply right after boot'
+            } else {
+                $tasksText = Get-QemuShellOutputSlice -State $state -From $from
+                $uptimeFrom = $state.Output.Length
+                Send-QemuShellText -State $state -Text "uptime`n"
+                if (-not (Wait-QemuShellText -State $state -Pattern 'Uptime:\s+\d+\s+ticks\s+\(\d+\s+ms\)' -TimeoutMs (& $remaining 5000) -From $uptimeFrom)) {
+                    $failure = 'missing uptime reply after boot tasks'
+                } else {
+                    $uptimeText = Get-QemuShellOutputSlice -State $state -From $uptimeFrom
+                    $accountingFailure = Get-CpuAccountingFailure -TasksText $tasksText -UptimeText $uptimeText
+                    if (-not [string]::IsNullOrEmpty($accountingFailure)) {
+                        $failure = "boot CPU accounting check failed: $accountingFailure"
+                    }
+                }
+            }
+        }
+
         $commandChecks = @(
             @{
                 Name = 'help via backspace edit'
@@ -280,16 +337,6 @@ function Invoke-QemuShellTest {
                 Name = 'version'
                 Input = "version`n"
                 Pattern = '(?s)NANO-RX 0\.1\.0.*Kernel\s*:\s*0\.1\.0.*Release\s*:\s*2026.*Build\s*:\s*0\.1\.0\+thumbv7em-none-eabihf\.release'
-            },
-            @{
-                Name = 'uptime'
-                Input = "uptime`n"
-                Pattern = 'Uptime:\s+\d+\s+ticks\s+\(\d+\s+ms\)'
-            },
-            @{
-                Name = 'tasks with CPU usage and idle'
-                Input = "tasks`n"
-                Pattern = '(?s)Tasks:\s+5.*id=0\s+state=Running\s+priority=3\s+cpu=\d+\s+ticks\s+\(\d+\.\d+%\).*id=1\s+state=\w+\s+priority=2\s+cpu=\d+\s+ticks\s+\(\d+\.\d+%\).*id=2\s+state=\w+\s+priority=1\s+cpu=\d+\s+ticks\s+\(\d+\.\d+%\).*id=3\s+state=\w+\s+priority=2\s+cpu=\d+\s+ticks\s+\(\d+\.\d+%\).*id=4\s+state=\w+\s+priority=2\s+cpu=\d+\s+ticks\s+\(\d+\.\d+%\).*idle\s+state=Idle\s+cpu=\d+\s+ticks\s+\(\d+\.\d+%\)'
             },
             @{
                 Name = 'errors'
@@ -375,6 +422,29 @@ function Invoke-QemuShellTest {
             $pattern = '(?s)Rebooting\.\.\..*NANO-RX 0\.1\.0 \(2026\).*Boot self-tests:\s+12 passed, 0 failed.*NANO-RX READY.*nano-rx> '
             if (-not (Wait-QemuShellText -State $state -Pattern $pattern -TimeoutMs (& $remaining 15000) -From $from)) {
                 $failure = 'reboot did not return to a fresh banner and prompt'
+            }
+        }
+
+        # Run tasks immediately after reboot, then read uptime after tasks, and
+        # apply the same CPU-accounting consistency checks.
+        if ([string]::IsNullOrEmpty($failure)) {
+            $from = $state.Output.Length
+            Send-QemuShellText -State $state -Text "tasks`n"
+            if (-not (Wait-QemuShellText -State $state -Pattern $tasksPattern -TimeoutMs (& $remaining 5000) -From $from)) {
+                $failure = 'missing tasks reply right after reboot'
+            } else {
+                $tasksText = Get-QemuShellOutputSlice -State $state -From $from
+                $uptimeFrom = $state.Output.Length
+                Send-QemuShellText -State $state -Text "uptime`n"
+                if (-not (Wait-QemuShellText -State $state -Pattern 'Uptime:\s+\d+\s+ticks\s+\(\d+\s+ms\)' -TimeoutMs (& $remaining 5000) -From $uptimeFrom)) {
+                    $failure = 'missing uptime reply after reboot tasks'
+                } else {
+                    $uptimeText = Get-QemuShellOutputSlice -State $state -From $uptimeFrom
+                    $accountingFailure = Get-CpuAccountingFailure -TasksText $tasksText -UptimeText $uptimeText
+                    if (-not [string]::IsNullOrEmpty($accountingFailure)) {
+                        $failure = "reboot CPU accounting check failed: $accountingFailure"
+                    }
+                }
             }
         }
 
