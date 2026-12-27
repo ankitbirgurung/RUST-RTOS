@@ -3,7 +3,8 @@
 //! Linker memory layout is supplied by the platform (each platform has its
 //! own `memory.x`); this module only configures core architecture state.
 
-use cortex_m::peripheral::Peripherals;
+use cortex_m::peripheral::scb::SystemHandler;
+use cortex_m::peripheral::{Peripherals, FPU, SCB};
 
 use super::{fault, set_vector_table};
 
@@ -36,6 +37,40 @@ pub fn init() -> Peripherals {
         set_vector_table(&mut core.SCB, core::ptr::addr_of!(__vector_table));
     }
     fault::enable_configurable_faults(&mut core.SCB);
+    configure_fpu_stacking(&mut core.FPU);
+    configure_pendsv_priority(&mut core.SCB);
 
     core
+}
+
+/// Enables automatic FP context stacking and disables lazy stacking.
+///
+/// With `ASPEN = 1` and `LSPEN = 0`, exception entry always saves the
+/// extended FP frame when the interrupted thread has an active FP context,
+/// and sets `EXC_RETURN` bit 4 clear. PendSV can then save `s16`..`s31`
+/// deterministically without triggering a deferred lazy-stack operation.
+fn configure_fpu_stacking(fpu: &mut FPU) {
+    const FPCCR_ASPEN: u32 = 1 << 31;
+    const FPCCR_LSPEN: u32 = 1 << 30;
+
+    let current = fpu.fpccr.read();
+    // SAFETY: FPCCR is the writable Floating Point Context Control register.
+    // This read-modify-write runs once at boot with interrupts not yet enabled
+    // and changes only the ASPEN and LSPEN bits.
+    unsafe {
+        fpu.fpccr.write((current | FPCCR_ASPEN) & !FPCCR_LSPEN);
+    }
+    cortex_m::asm::dsb();
+    cortex_m::asm::isb();
+}
+
+/// Gives PendSV the lowest configurable exception priority.
+fn configure_pendsv_priority(scb: &mut SCB) {
+    // SAFETY: SHPR3 is the writable system-handler priority register. This
+    // runs once at boot before interrupts are enabled and writes only the
+    // PendSV priority field. 0xFF sets every implemented priority bit, the
+    // lowest possible priority.
+    unsafe {
+        scb.set_priority(SystemHandler::PendSV, 0xFF);
+    }
 }

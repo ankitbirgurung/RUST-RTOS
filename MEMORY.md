@@ -46,12 +46,15 @@ top. There is no guard page or stack-overflow detection.
 
 ## Kernel memory model
 
-Milestone 3 adds no heap and no per-task stacks:
+Milestone 4 adds no heap:
 
 - `Executor<'a, const N: usize>` contains a fixed-size `Scheduler<'a, N>` with
   a pure `Schedule<N>` (states, deadlines, notification flags, cursor) and a
   `[Option<&'a mut dyn Task>; N]` storage array. `N` is chosen at compile time.
   There is no `Box`, `Vec`, `String`, or allocator.
+- The preemptive runtime adds a fixed `PreemptScheduler<8>` static (108 bytes)
+  in `.bss`; each preemptive task's stack is a separate 8-byte-aligned static
+  4 KiB array supplied by the firmware, not a heap allocation.
 - `kernel::diag::DIAGNOSTICS` is a 108-byte (`0x6c`) static block with nonzero
   initial values (`u32::MAX` current/last task sentinels and `u8::MAX`
   task-state slots). It is therefore placed in `.data`, with a load image in
@@ -61,9 +64,10 @@ Milestone 3 adds no heap and no per-task stacks:
   `main`, so they live on the **main stack** (MSP), not in `.bss`. They are
   statically sized and never heap-allocated, but they are not included in the
   ELF `.bss` measurement.
-- Static globals account for 36 bytes of `.bss`: the scenario-active flag,
-  Timer0 self-test state, SysTick tick counter, fault hook pointers, and the
-  `IrqSignal<8>` mailbox, with alignment.
+- Static globals in `qemu-m3` account for 144 bytes of `.bss`: the
+  scenario-active flag, Timer0 self-test state, SysTick tick counter, fault
+  hook pointers, the `IrqSignal<8>` mailbox, and the 108-byte preemptive
+  runtime scheduler state.
 - Task objects are borrowed for the executor's lifetime. Completed task slots
   remain occupied, so the table never grows or reuses slots.
 - Actual main-stack high-water use (including task objects, executor tables,

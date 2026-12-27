@@ -27,7 +27,7 @@ the Arm `thumbv7em-none-eabihf` target.
 | Check | Status |
 | --- | --- |
 | `cargo fmt --all -- --check` | Passes |
-| `cargo test --workspace --locked` | Passes: 69 host tests (33 kernel unit + 36 integration) |
+| `cargo test --workspace --locked` | Passes: 75 host tests (39 kernel unit + 36 integration) |
 | `cargo clippy --workspace --release --locked -- -D warnings` | Passes |
 | Target clippy for the firmware | Passes |
 | `tools/build.ps1` | Passes: builds and verifies `qemu-m3` |
@@ -112,6 +112,8 @@ installed.
 |       |-- lib.rs             Kernel root (#![forbid(unsafe_code)])
 |       |-- task.rs            Task trait, actions, context, TaskId, TaskState
 |       |-- scheduler.rs       Pure Schedule state + cooperative task storage
+|       |-- preempt.rs         Safe preemptive scheduler state (Schedule + SPs)
+|       |-- context.rs         Safe Cortex-M initial stack frame builder
 |       |-- executor.rs        Cooperative executor, idle loop, step/run
 |       |-- notification.rs    IrqSignal mailbox and notification semantics
 |       |-- time.rs            Tick/ms conversion, MAX_SLEEP_TICKS, deadlines
@@ -125,6 +127,8 @@ installed.
 |           |-- boot.rs        boot::init()
 |           |-- interrupt.rs   CortexMPlatform (PRIMASK critical sections)
 |           |-- idle.rs        WFI wrapper
+|           |-- context.rs     PendSV/SVCall context switch assembly
+|           |-- preempt.rs     Preemptive runtime, spawn/start/yield
 |           `-- fault.rs       [FAULT]/[PANIC] capture, reporters, trampolines
 |-- platforms/
 |   `-- mps2-an386/            QEMU MPS2 AN386 platform crate (mps2_an386)

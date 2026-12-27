@@ -30,8 +30,10 @@ struct ScheduleSlot {
 
 impl ScheduleSlot {
     const fn empty() -> Self {
+        // Unoccupied slots never expose their state; using the zero-valued
+        // `Ready` discriminant keeps all-empty scheduler state in `.bss`.
         Self {
-            state: TaskState::Completed,
+            state: TaskState::Ready,
             deadline: 0,
             notified: false,
             occupied: false,

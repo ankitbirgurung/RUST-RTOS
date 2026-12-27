@@ -55,6 +55,36 @@ Separation rules:
 - `firmware` contains only the QEMU image. There are no other firmware
   binaries.
 
+## Preemptive context switch (Milestone 4, Stage 2)
+
+`kernel::preempt::PreemptScheduler<N>` reuses `Schedule<N>` for all task
+selection and lifecycle rules, adding only a saved stack pointer per task and
+the current task ID. `kernel::context::write_initial_frame` builds a task's
+initial extended exception frame in safe Rust at the top of a caller-provided
+stack slice (52 words / 208 bytes, 8-byte aligned): saved `EXC_RETURN`
+(`0xFFFF_FFED`), padding, zeroed `s16`..`s31`, zeroed `r4`..`r11`, the
+hardware FP frame (`s0`..`s15`, `FPSCR`, reserved), and the basic frame
+(`r0` = task argument, `r1`..`r12` = 0, `lr` = 0, `pc` = entry with Thumb bit,
+`xPSR` = `0x0100_0000`).
+
+`cortex_m_arch::preempt` holds a fixed-capacity `PreemptScheduler<8>` runtime.
+`spawn` builds the frame and registers the task; `start` selects the first
+task and enters it through `SVCall`; `yield_now` and SysTick `request_switch`
+pend `PendSV`.
+
+Cortex-M context switching lives in `arch/cortex-m/src/context.rs`:
+
+- Tasks execute in Thread mode on **PSP**; interrupts and `PendSV` execute in
+  Handler mode on **MSP**.
+- `boot::init` sets `PendSV` to priority `0xFF` (lowest configurable priority)
+  and configures `FPCCR` with `ASPEN = 1`, `LSPEN = 0` so exception entry
+  always stacks an extended FP frame when FP context is active.
+- `PendSV` saves `r4`..`r11` on the outgoing PSP, saves `s16`..`s31` when
+  `EXC_RETURN` bit 4 is clear, stores `EXC_RETURN` plus alignment padding on
+  the task stack, calls `nano_rx_pendsv_switch` (which selects the next task
+  through `Schedule`), then restores the incoming task's `EXC_RETURN`,
+  optional `s16`..`s31`, `r4`..`r11`, and PSP before exception return.
+
 ## Cooperative round-robin scheduling
 
 Scheduling state is separated from cooperative task storage so a future
@@ -354,7 +384,9 @@ safety comment.
 | Location | Unsafe operation | Why it is sound / boundary |
 | --- | --- | --- |
 | `arch/cortex-m/src/lib.rs` | `unsafe fn set_vector_table` writing `SCB.VTOR` | Single architecture boundary for VTOR. Caller passes a valid, 128-byte-aligned, persistent vector table before interrupts are enabled. |
-| `arch/cortex-m/src/boot.rs` | `Peripherals::steal()`; calling `set_vector_table` with `&__vector_table` | `boot::init` runs once at startup before any other code takes core peripherals; `__vector_table` is supplied by `link.x` at the platform code base, aligned, and persistent. |
+| `arch/cortex-m/src/boot.rs` | `Peripherals::steal()`; calling `set_vector_table` with `&__vector_table`; `FPCCR` read-modify-write; `SCB::set_priority(PendSV, 0xFF)` | `boot::init` runs once at startup before any other code takes core peripherals; `__vector_table` is supplied by `link.x` at the platform code base, aligned, and persistent. `FPCCR` write changes only ASPEN/LSPEN; PendSV priority write changes only the PendSV field. |
+| `arch/cortex-m/src/context.rs` | `global_asm!` PendSV/SVCall/start-first-task context switch | Assembly only saves/restores the documented task frame on PSP/MSP, reads/writes PSP, and calls the Rust scheduler with a saved PSP; `PendSV` has lowest priority. |
+| `arch/cortex-m/src/preempt.rs` | `UnsafeCell` runtime cell with `unsafe impl Sync`; `Peripherals`-free static scheduler access; calling `nano_rx_start_first_task` | Single-core Cortex-M: thread access is PRIMASK-masked and handler access is only the non-reentrant PendSV handler; SysTick only pends PendSV. The start assembly is called once with a frame built by `kernel::context` on a persistent stack. |
 | `arch/cortex-m/src/fault.rs` | `SHCSR` write in `enable_configurable_faults`; `transmute` of stored reporter/exit hook pointers; `&*SCB::PTR` reads; `HardFault` `unsafe fn`; `global_asm!` trampolines | Called once at boot before interrupts; only the three enable bits are set. Hooks are stored only as valid function pointers and read with acquire ordering. SCB is a fixed core peripheral and only status registers are read. Trampolines only pass the stacked frame to Rust. |
 | `platforms/mps2-an386/src/lib.rs` | `unsafe impl InterruptNumber for Interrupt` | `Interrupt` is a fieldless enum of distinct MPS2 external interrupt numbers; `Timer0 = 8` matches QEMU's wiring. |
 | `platforms/mps2-an386/src/uart.rs` | Volatile MMIO reads/writes to UART0 | Fixed MPS2 AN386 peripheral at documented offsets; TX writes only after `TXFULL` clears. |

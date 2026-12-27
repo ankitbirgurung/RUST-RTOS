@@ -9,10 +9,12 @@
 //! platform support live in separate crates (`cortex-m-arch` and
 //! `platforms/mps2-an386`); host tests exercise these modules directly.
 
+pub mod context;
 pub mod diag;
 pub mod executor;
 pub mod notification;
 pub mod platform;
+pub mod preempt;
 pub mod scheduler;
 pub mod selftest;
 pub mod task;
@@ -25,6 +27,7 @@ pub use diag::{
 pub use executor::{Executor, RegisterError, StepOutcome};
 pub use notification::IrqSignal;
 pub use platform::Platform;
+pub use preempt::PreemptScheduler;
 pub use scheduler::Schedule;
 pub use task::{Task, TaskAction, TaskContext, TaskId, TaskState};
 pub use time::{Clock, Tick};

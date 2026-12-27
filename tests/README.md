@@ -24,7 +24,7 @@ Run all workspace tests from the repository root:
 cargo test --workspace --locked
 ```
 
-This runs **69 tests**: 33 unit tests inside `kernel` plus 36 integration tests
+This runs **75 tests**: 39 unit tests inside `kernel` plus 36 integration tests
 in `tests/runtime/`. The integration package has no library or binary; it
 declares six test targets:
 

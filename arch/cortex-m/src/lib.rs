@@ -12,9 +12,11 @@
 //! empty crate so `cargo test --workspace` does not link Cortex-M register code.
 
 pub mod boot;
+pub mod context;
 pub mod fault;
 pub mod idle;
 pub mod interrupt;
+pub mod preempt;
 
 pub use interrupt::CortexMPlatform;
 
