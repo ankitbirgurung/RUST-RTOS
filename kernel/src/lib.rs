@@ -25,6 +25,7 @@ pub mod preempt;
 pub mod queue;
 pub mod scheduler;
 pub mod selftest;
+pub mod shell;
 pub mod stack;
 pub mod task;
 pub mod time;
