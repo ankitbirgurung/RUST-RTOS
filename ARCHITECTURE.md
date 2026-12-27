@@ -23,20 +23,21 @@ Milestone 4 provides:
    panic handling, trampolines, and `PendSV`/`SVCall` context switching.
 3. A separate `platforms/mps2-an386` crate with its own linker map, vector
    table, UART0, SysTick, Timer0, semihosting exit, and platform self-tests.
-4. Cooperative round-robin scheduling (`Schedule`, `Scheduler`, `Executor`)
-   with corrected sleep/notification semantics, plus a safe preemptive
-   scheduler state (`PreemptScheduler`) with fixed task priorities and an
-   initial stack-frame builder (`kernel::context`). The cooperative executor
-   remains round-robin and is unchanged by priorities.
+4. A preemptive task API as the **main scheduling API**: `PreemptScheduler`
+   with fixed task priorities, `cortex_m_arch::preempt` task registration and
+   runtime, and an initial stack-frame builder (`kernel::context`). The
+   cooperative round-robin `Executor` (`Task`/`Scheduler`/`Executor`) with
+   corrected sleep/notification semantics remains supported and unchanged as a
+   compatibility path; it receives no new features.
 5. Preemptive Cortex-M tasks running on PSP with static per-task stacks,
    fixed per-task priorities (highest ready priority first, equal priorities
    round-robin, idle below every task), `PendSV` context switching, FPU context
-   preservation, optional SysTick time slicing, tick-based sleep, and a
-   built-in idle task that runs `WFI` when no task is ready. Every `PendSV`
-   switch checks the outgoing stack's canary and saved PSP against recorded
-   bounds, including the idle stack; overflow is reported as
-   `FaultCode::StackOverflow` with the task ID and halts the system. This
-   detection is after the fact and does not prevent overflow.
+   preservation, SysTick time slicing, tick-based sleep, and a built-in idle
+   task that runs `WFI` when no task is ready. Every `PendSV` switch checks the
+   outgoing stack's canary and saved PSP against recorded bounds, including the
+   idle stack; overflow is reported as `FaultCode::StackOverflow` with the task
+   ID and halts the system. This detection is after the fact and does not
+   prevent overflow.
 6. A blocking preemptive mutex with priority inheritance: owner-only unlock,
    highest-priority waiter handoff, and errors for recursive locking, nested
    locking, non-owner unlock, and interrupt-context use.
@@ -57,17 +58,18 @@ verification, and `llvm-objdump` inspection of the `PendSV`/`SVCall`/start code
 pass. None of the images has been executed in QEMU in this environment because
 `qemu-system-arm` is not installed. Separately, the user reported that
 `qemu-m3`, `qemu-preempt-yield`, `qemu-preempt-slice`, and `qemu-preempt-sleep`
-pass in an external QEMU 8.2.2 run. `qemu-preempt-overflow` and
-`qemu-preempt-priority` were added later and have not been run externally.
+pass in an external QEMU 8.2.2 run. `qemu-preempt-overflow`,
+`qemu-preempt-priority`, `qemu-preempt-mutex`, `qemu-preempt-queue`, and
+images changed afterward have not been run externally.
 
 ## Layers
 
 | Layer | Crate / module | Hardware-independent? | Responsibility |
 | --- | --- | --- | --- |
-| Kernel core | `kernel::{task, time, platform, notification, scheduler, preempt, mutex, queue, stack, context, executor, diag, selftest}` | Yes | Tasks, scheduling, preemptive scheduler state with fixed priorities, blocking mutex handoff/priority inheritance, and fixed-size queue blocking/wakeups, stack bounds/canary checks, initial frame layout, sleep/wake, notifications, diagnostics, self-tests. |
-| Cortex-M architecture | `cortex_m_arch::{boot, interrupt, idle, context, preempt, fault}` in `arch/cortex-m` | No (bare-metal ARM only) | VTOR setup, PRIMASK critical sections, `WFI`, `PendSV`/`SVCall` switching, preemptive runtime with priorities, sleep, blocking mutex, idle task, and stack checks, fault/panic capture, panic handler, trampolines. |
+| Kernel core | `kernel::{preempt, mutex, queue, stack, context, task, time, platform, notification, scheduler, executor, diag, selftest}` | Yes | Main preemptive scheduler state (`PreemptScheduler`) with fixed priorities, blocking mutex handoff/priority inheritance, and fixed-size queue blocking/wakeups; stack bounds/canary checks and initial frame layout; compatibility cooperative executor with round-robin scheduling, notifications, sleep/wake; diagnostics; self-tests. |
+| Cortex-M architecture | `cortex_m_arch::{boot, interrupt, idle, context, preempt, fault}` in `arch/cortex-m` | No (bare-metal ARM only) | VTOR setup, PRIMASK critical sections, `WFI`, `PendSV`/`SVCall` switching, main preemptive task runtime (`spawn`/`start`/`sleep`/`yield_now`/`on_tick`, `Mutex`, `Queue`, idle task, stack checks), fault/panic capture, panic handler, trampolines. |
 | MPS2 platform | `mps2_an386::{uart, timer, timer0, semihosting, selftest, ...}` in `platforms/mps2-an386` | No | Linker map, vector table, UART0 (including interrupt-masked console), SysTick, Timer0, semihosting, platform self-tests. |
-| Firmware | `firmware/` (`qemu_m3`; binaries `qemu-m3`, `qemu-preempt-yield`, `qemu-preempt-slice`, `qemu-preempt-sleep`, `qemu-preempt-overflow`, `qemu-preempt-priority`, `qemu-preempt-mutex`, `qemu-preempt-queue`) | No | Boot preparation, self-test assembly, cooperative scenario, preemptive yield/time-slice/sleep/overflow/fixed-priority/mutex/queue scenarios, register probes, final checks and exit. |
+| Firmware | `firmware/` (`qemu_m3`; binaries `qemu-preempt-priority`, `qemu-preempt-mutex`, `qemu-preempt-queue`, `qemu-preempt-sleep`, `qemu-preempt-slice`, `qemu-preempt-yield`, `qemu-preempt-overflow`, and compatibility image `qemu-m3`) | No | Boot preparation, self-test assembly, preemptive fixed-priority/mutex/queue/sleep/time-slice/yield/overflow scenarios, register probes, final checks and exit; cooperative compatibility scenario in `qemu-m3`. |
 
 Separation rules:
 
@@ -81,6 +83,47 @@ Separation rules:
   semihosting exit.
 - `firmware` contains only the eight QEMU images described here. There are no
   other firmware binaries.
+
+## Main API: preemptive scheduler
+
+The preemptive scheduler is the main task API of NANO-RX. Firmware builds
+tasks as plain `extern "C" fn(u32) -> !` functions with static stacks and uses
+`cortex_m_arch::preempt`:
+
+```rust
+use cortex_m_arch::preempt;
+
+#[repr(align(8))]
+struct Stack([u32; 1024]);
+static mut WORKER: Stack = Stack([0; 1024]);
+
+extern "C" fn worker(_arg: u32) -> ! {
+    loop {
+        preempt::sleep(10);
+    }
+}
+
+// In main, after timer::init():
+// SAFETY: this image runs once and borrows the static stack exactly once.
+let stack = unsafe { &mut *core::ptr::addr_of_mut!(WORKER.0) };
+preempt::spawn(stack, worker, 7, 2).expect("spawn worker");
+preempt::start();
+```
+
+| API | Purpose |
+| --- | --- |
+| `preempt::spawn(stack, entry, arg, priority)` | Register a task on a `&'static mut [u32]` stack (at least 79 words) with a fixed `u8` priority; larger runs first, equal priorities rotate round-robin, priority 0 still runs ahead of idle. |
+| `preempt::start()` | Initialize the idle stack, select the highest-priority ready task, and enter it through `SVCall`; never returns. |
+| `preempt::yield_now()` / `preempt::sleep(ticks)` | Pend `PendSV` to yield or sleep for `ticks` (clamped to `MAX_SLEEP_TICKS`; zero acts as yield). |
+| `preempt::on_tick(now)` | Single SysTick hook: record the tick for deadlines/`preempt::now()` and pend `PendSV`; ticks before the first task starts only record the tick. |
+| `preempt::Mutex` | Blocking mutex with priority inheritance and owner-only unlock; recursive/nested lock, non-owner unlock, and interrupt-context operations return `MutexError` values. |
+| `preempt::Queue<CAP>` | Fixed-capacity `u32` message queue: blocking `send`/`receive`, non-blocking ISR-safe `send_from_isr`/`try_send` (`QueueError::Full` when full); blocking calls from interrupt context return `QueueError::InterruptContext`. |
+| `preempt::now()`, `preempt::idle_switches()` | Latest recorded tick and count of entries into the built-in idle `WFI` task. |
+
+All scheduler access — thread context, interrupt-context queue sends, and
+`PendSV` — goes through the runtime PRIMASK critical section, and `PendSV`
+reads the tick inside that section. The cooperative `Executor` below is kept
+working as a compatibility path and is not the main API.
 
 ## Preemptive context switch (Milestone 4, Stage 2)
 
@@ -150,6 +193,12 @@ the low-end canary word and verifies the saved PSP is inside
 restoring the corrupted context. `kernel::stack::StackBounds::check` and
 `PreemptScheduler::check_stack` are host-tested in safe code.
 
+This is **after-the-fact detection**: by the time the canary or PSP are checked,
+the task has already written outside its stack. There is no guard page or MPU
+region, so the check cannot prevent the overflow or the memory corruption it
+may already have caused; it only stops the corrupted context from running again
+and reports the fault.
+
 ### Blocking mutex and priority inheritance
 
 `kernel::mutex::MutexState` stores an owner and a fixed waiter bitmask (up to
@@ -208,12 +257,6 @@ runtime critical section.
   — goes through `with_runtime`, which masks interrupts with PRIMASK. A send
   from an interrupt therefore cannot observe or modify scheduler state in the
   middle of a thread-side or `PendSV` access.
-
-This is **after-the-fact detection**: by the time the canary or PSP is checked,
-the task has already written outside its stack. There is no guard page or MPU
-region, so the check cannot prevent the overflow or the memory corruption it
-may already have caused; it only stops the corrupted context from running again
-and reports the fault.
 
 `nano_rx_start_first_task` masks interrupts, writes the initial PSP, raises
 `BASEPRI` to `0x80` (masking `PendSV` at priority `0xFF`), clears `PRIMASK`,
@@ -449,12 +492,13 @@ then spawns two tasks on static 4 KiB stacks sharing a fixed-capacity
 **QEMU execution status: NOT RUN in this environment (`qemu-system-arm` is not
 installed).**
 
-## Cooperative round-robin scheduling
+## Cooperative executor (compatibility path)
 
-The cooperative executor is unchanged by fixed priorities: `Executor::step`
-still selects through `Schedule::pick_next` in round-robin order. Scheduling
-state is separated from cooperative task storage so the preemptive scheduler
-can reuse it:
+The cooperative executor is kept working as a compatibility path, not as the
+main API. It is unchanged by the preemptive work and receives no new features:
+`Executor::step` still selects through `Schedule::pick_next` in round-robin
+order. Scheduling state is separated from cooperative task storage so the
+preemptive scheduler reuses it:
 
 - `Schedule<const N: usize>` is the pure scheduling logic. It owns the
   per-slot `TaskState`, deadline tick, one-bit notification flag, occupancy,
@@ -813,8 +857,9 @@ safety comment.
 - **Diagnostics in `.data`:** `DIAGNOSTICS` has nonzero initial values
   (`u32::MAX` task sentinels and `u8::MAX` task-state slots), so it is placed in
   `.data` (108 bytes, plus 4 bytes each in `qemu-preempt-overflow` and
-  `qemu-preempt-priority` for their nonzero-initialized atomics) with a load
-  image in the code region that `cortex-m-rt` copies to RAM before `main`.
+  `qemu-preempt-priority`, and 16 bytes in `qemu-preempt-mutex`, for their
+  nonzero-initialized atomics) with a load image in the code region that
+  `cortex-m-rt` copies to RAM before `main`.
 - **No heap:** tasks, executors, diagnostics, and self-test reports are
   fixed-size values.
 - **Abort on panic:** release profile uses `panic = "abort"`, `opt-level = "z"`,
@@ -824,8 +869,7 @@ safety comment.
 
 ## Limitations
 
-- `qemu-m3` remains cooperative: a task that loops forever in `poll` hangs the
-  system. Preemptive images support fixed task priorities (highest ready
+- The main preemptive API supports fixed task priorities (highest ready
   priority first, round-robin among equal priorities, idle below every task),
   yield, SysTick time slicing, tick-based sleep, a blocking mutex with
   priority inheritance, and a fixed-size blocking message queue with
@@ -833,6 +877,9 @@ safety comment.
   nested mutex ownership, and no notification-based preemptive blocking yet. A
   higher-priority task that is always ready can still starve lower-priority
   tasks when it is not waiting on a mutex or queue.
+- The cooperative compatibility executor (`qemu-m3`) remains round-robin: a
+  task that loops forever in `poll` hangs the system, and cooperative tasks
+  have no priorities, mutexes, or queues.
 - Preemptive tasks have fixed static 4 KiB stacks with a low-end canary and
   recorded bounds checked on every `PendSV` switch (including the built-in idle
   task's fixed 1 KiB stack). There is no guard page or MPU region, so overflow
@@ -856,7 +903,6 @@ safety comment.
 
 ## Future work (not started)
 
-Natural next steps are a single tick hook for SysTick, notification-based
-blocking for preemptive tasks, priority ceilings, stack guards/MPU protection,
-stack high-water measurement, and tickless idle. None of these exists in this
-commit.
+Natural next steps are notification-based blocking for preemptive tasks,
+priority ceilings, stack guards/MPU protection, stack high-water measurement,
+and tickless idle. None of these exists in this commit.

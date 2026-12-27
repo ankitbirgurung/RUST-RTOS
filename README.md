@@ -7,19 +7,26 @@ eight images:
 > **The firmware images to run are:**
 >
 > ```text
-> target\firmware\qemu-m3.elf                 cooperative scheduler scenario
-> target\firmware\qemu-preempt-yield.elf      PendSV switching on task yield
-> target\firmware\qemu-preempt-slice.elf      SysTick time slicing (1 ms slices)
-> target\firmware\qemu-preempt-sleep.elf      preemptive sleep, wake times, idle WFI
-> target\firmware\qemu-preempt-overflow.elf   stack-overflow canary detection
 > target\firmware\qemu-preempt-priority.elf   fixed-priority preemption test
 > target\firmware\qemu-preempt-mutex.elf      blocking mutex with priority inheritance
 > target\firmware\qemu-preempt-queue.elf      blocking queue and ISR-safe send test
+> target\firmware\qemu-preempt-sleep.elf      preemptive sleep, wake times, idle WFI
+> target\firmware\qemu-preempt-slice.elf      SysTick time slicing (1 ms slices)
+> target\firmware\qemu-preempt-yield.elf      PendSV switching on task yield
+> target\firmware\qemu-preempt-overflow.elf   stack-overflow canary detection
+> target\firmware\qemu-m3.elf                 cooperative executor compatibility scenario
 > ```
 >
 > Build them with `tools/build.ps1` and run them with `qemu-system-arm`. The
 > `.bin` files next to them are only for size and structural verification;
 > QEMU loads the `.elf` files directly.
+
+The **preemptive scheduler is NANO-RX's main API**: static tasks with fixed
+priorities, `PendSV` context switching, tick-based sleep, a blocking mutex with
+priority inheritance, and a fixed-size message queue with an interrupt-safe
+send. The cooperative executor remains supported and working as a compatibility
+path; `qemu-m3` exercises it, and it has no new features. See
+[Main API: preemptive tasks](#main-api-preemptive-tasks) below.
 
 To keep the project small and easy to track, the earlier STM32F446RE examples
 (`boot`, `blink`, `multitask`), the STM32 hardware crate, and the auxiliary
@@ -69,10 +76,11 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\tools\build.ps1
 
 ### Run in QEMU manually
 
-Use the same QEMU flags for any of the eight ELF files, for example:
+Use the same QEMU flags for any of the eight ELF files, for example the
+preemptive mutex image:
 
 ```powershell
-qemu-system-arm -machine mps2-an386 -cpu cortex-m4 -display none -serial stdio -monitor none -semihosting-config enable=on,target=native -icount shift=0,sleep=off -kernel target\firmware\qemu-m3.elf
+qemu-system-arm -machine mps2-an386 -cpu cortex-m4 -display none -serial stdio -monitor none -semihosting-config enable=on,target=native -icount shift=0,sleep=off -kernel target\firmware\qemu-preempt-mutex.elf
 ```
 
 Or use the harness, which runs all eight images, applies a per-image timeout,
@@ -83,7 +91,8 @@ continues after a failure, checks each output and exit code, and writes
 powershell -NoProfile -ExecutionPolicy Bypass -File .\tools\test_qemu.ps1
 ```
 
-Expected `qemu-m3` output includes:
+Every image first runs the same 12 boot self-tests. For example,
+`qemu-preempt-mutex` output includes:
 
 ```text
 NANO-RX OPERATING SYSTEM
@@ -105,25 +114,11 @@ Tests Failed : 0
 Tests Skipped: 0
 System Status: READY
 ...
-QEMU-M3 RESULT: PASS
+QEMU-PREEMPT-MUTEX RESULT: PASS
 ```
 
-The preemptive images run the same boot self-tests and then print their own
-scenario summary and final marker:
+The preemptive images then print their own scenario summary and final marker:
 
-- `qemu-preempt-yield`: two tasks alternate for 16 yields while integer
-  (`r4`..`r11`) and FPU (`s16`..`s31`) patterns survive each switch; final
-  marker `QEMU-PREEMPT-YIELD RESULT: PASS`.
-- `qemu-preempt-slice`: two tasks that never yield both make progress under
-  1 ms SysTick time slices while integer and FPU patterns survive; final marker
-  `QEMU-PREEMPT-SLICE RESULT: PASS`.
-- `qemu-preempt-sleep`: two tasks sleep for different durations, wake-up deltas
-  and wake order are checked, and the built-in idle task runs `WFI` when no
-  task is ready; final marker `QEMU-PREEMPT-SLEEP RESULT: PASS`.
-- `qemu-preempt-overflow`: task A deliberately overwrites the canary at the low
-  end of its stack and yields; `PendSV` must report `FaultCode::StackOverflow`
-  with task A's ID and halt before task B runs; final marker
-  `QEMU-PREEMPT-OVERFLOW RESULT: PASS`.
 - `qemu-preempt-priority`: four tasks at fixed priorities HIGH (2), MID_A (1),
   MID_B (1), and LOW (0) run highest-ready-first, with equal-priority mids
   rotating round-robin; a waking HIGH preempts busy-looping LOW at the next
@@ -140,6 +135,22 @@ scenario summary and final marker:
   blocking send to a full queue, and non-blocking Timer0 interrupt sends (both
   the full-queue error path and waking a blocked receiver); final marker
   `QEMU-PREEMPT-QUEUE RESULT: PASS`.
+- `qemu-preempt-sleep`: two tasks sleep for different durations, wake-up deltas
+  and wake order are checked, and the built-in idle task runs `WFI` when no
+  task is ready; final marker `QEMU-PREEMPT-SLEEP RESULT: PASS`.
+- `qemu-preempt-slice`: two tasks that never yield both make progress under
+  1 ms SysTick time slices while integer and FPU patterns survive; final marker
+  `QEMU-PREEMPT-SLICE RESULT: PASS`.
+- `qemu-preempt-yield`: two tasks alternate for 16 yields while integer
+  (`r4`..`r11`) and FPU (`s16`..`s31`) patterns survive each switch; final
+  marker `QEMU-PREEMPT-YIELD RESULT: PASS`.
+- `qemu-preempt-overflow`: task A deliberately overwrites the canary at the low
+  end of its stack and yields; `PendSV` must report `FaultCode::StackOverflow`
+  with task A's ID and halt before task B runs; final marker
+  `QEMU-PREEMPT-OVERFLOW RESULT: PASS`.
+
+The cooperative compatibility image `qemu-m3` prints `QEMU-M3 RESULT: PASS`
+after its six-task cooperative scenario passes.
 
 Every image exits 0 only if its self-tests and scenario checks pass. These
 outputs have **not** been observed in this environment because QEMU is not
@@ -166,7 +177,7 @@ and `qemu-preempt-queue` have not been run externally.
 |       |-- queue.rs           Fixed-size message queue state and error types
 |       |-- stack.rs           Stack bounds, canary, and overflow-check helpers
 |       |-- context.rs         Safe Cortex-M initial stack frame builder
-|       |-- executor.rs        Cooperative executor, idle loop, step/run
+|       |-- executor.rs        Cooperative executor (compatibility path), idle loop, step/run
 |       |-- notification.rs    IrqSignal mailbox and notification semantics
 |       |-- time.rs            Tick/ms conversion, MAX_SLEEP_TICKS, deadlines
 |       |-- platform.rs        Platform trait (critical section, idle wait)
@@ -194,14 +205,14 @@ and `qemu-preempt-queue` have not been run externally.
 |       |-- lib.rs
 |       |-- boot.rs            Shared boot preparation and self-tests
 |       |-- preempt_test.rs    Integer/FPU register-preservation probe assembly
-|       |-- bin/qemu-m3.rs     Cooperative QEMU firmware entry point and scenario
-|       |-- bin/qemu-preempt-yield.rs  Preemptive yield/register test image
-|       |-- bin/qemu-preempt-slice.rs  SysTick time-slicing test image
-|       |-- bin/qemu-preempt-sleep.rs  Preemptive sleep/wake and idle-WFI test image
-|       |-- bin/qemu-preempt-overflow.rs  Stack-overflow canary-detection test image
 |       |-- bin/qemu-preempt-priority.rs  Fixed-priority preemption test image
 |       |-- bin/qemu-preempt-mutex.rs     Blocking mutex priority-inheritance test image
-|       `-- bin/qemu-preempt-queue.rs     Blocking queue and ISR-safe send test image
+|       |-- bin/qemu-preempt-queue.rs     Blocking queue and ISR-safe send test image
+|       |-- bin/qemu-preempt-sleep.rs     Preemptive sleep/wake and idle-WFI test image
+|       |-- bin/qemu-preempt-slice.rs     SysTick time-slicing test image
+|       |-- bin/qemu-preempt-yield.rs     Preemptive yield/register test image
+|       |-- bin/qemu-preempt-overflow.rs  Stack-overflow canary-detection test image
+|       `-- bin/qemu-m3.rs     Cooperative executor compatibility scenario
 |-- tests/
 |   |-- README.md
 |   |-- verify_image.ps1       Host-only ELF/BIN structural checks
@@ -216,6 +227,98 @@ and `qemu-preempt-queue` have not been run externally.
 |-- BENCHMARKS.md
 `-- MEMORY.md
 ```
+
+## Main API: preemptive tasks
+
+Firmware uses `cortex_m_arch::preempt` (backed by `kernel::PreemptScheduler`)
+as the primary task API. Tasks are plain `extern "C" fn(u32) -> !` functions
+with their own static stacks; the architecture runtime owns the context switch
+and the kernel owns the scheduling state.
+
+```rust
+use cortex_m_arch::preempt;
+
+#[repr(align(8))]
+struct Stack([u32; 1024]);
+static mut WORKER_STACK: Stack = Stack([0; 1024]);
+
+extern "C" fn worker(_arg: u32) -> ! {
+    loop {
+        // Blocks until the next 10 ticks; other tasks run meanwhile.
+        preempt::sleep(10);
+    }
+}
+
+// In main, after timer::init():
+// SAFETY: this image runs once and borrows the static stack exactly once.
+let stack = unsafe { &mut *core::ptr::addr_of_mut!(WORKER_STACK.0) };
+preempt::spawn(stack, worker, 7, 2).expect("spawn worker");
+preempt::start();
+```
+
+- `preempt::spawn(stack, entry, arg, priority)` registers a task on a
+  `&'static mut [u32]` stack of at least 79 words, with a fixed `u8` priority
+  (larger runs first; equal priorities rotate round-robin; priority 0 still
+  runs ahead of idle).
+- `preempt::start()` selects the highest-priority ready task and never returns.
+- `preempt::yield_now()` and `preempt::sleep(ticks)` block the caller and pend
+  `PendSV`. `preempt::sleep(0)` acts as a yield; `ticks` is clamped to
+  `MAX_SLEEP_TICKS`.
+- SysTick calls the single hook `preempt::on_tick(now)`, which records the tick
+  for sleep deadlines and `preempt::now()` and pends `PendSV` to reschedule.
+- `preempt::Mutex` is a blocking mutex with priority inheritance. Only the
+  owner can unlock; the highest-priority waiter receives ownership and runs
+  next. Recursive locking, nested locking, non-owner unlock, and lock/unlock
+  from an interrupt return `MutexError` values.
+- `preempt::Queue<CAP>` is a fixed-capacity `u32` message queue. `send` blocks
+  when full, `receive` blocks when empty, and `send_from_isr`/`try_send` is a
+  non-blocking send safe from an interrupt (it returns `QueueError::Full` when
+  full). Blocking operations from interrupt context return
+  `QueueError::InterruptContext`.
+- When no task is ready, the runtime switches to its built-in idle task, which
+  executes `WFI` on its own static stack.
+- Every `PendSV` switch checks the outgoing stack's low-end canary and saved
+  PSP against recorded bounds (including the idle stack); a failure reports
+  `FaultCode::StackOverflow` with the task ID and halts. This detects overflow
+  after the fact and does not prevent it.
+- All runtime and scheduler access, including interrupt-context queue sends
+  and `PendSV`, is serialized with PRIMASK.
+
+## Cooperative executor (compatibility path)
+
+The cooperative executor (`kernel::Executor`, `kernel::Task`) remains working
+and unchanged; `qemu-m3` exercises it. It is not the main scheduling API and
+receives no new features. A cooperative task implements `kernel::Task`:
+
+```rust
+use kernel::{Task, TaskAction, TaskContext};
+
+struct BlinkTask {
+    ticks: u32,
+}
+
+impl Task for BlinkTask {
+    fn poll(&mut self, ctx: &mut TaskContext<'_>) -> TaskAction {
+        // One bounded step only: never spin or block here.
+        let _ = ctx.has_notification();
+        TaskAction::Sleep { ticks: self.ticks }
+    }
+}
+```
+
+`poll` returns one of four actions:
+
+- `Yield`: stay ready for the next round-robin turn.
+- `Sleep { ticks }`: sleep for `ticks` (clamped to `MAX_SLEEP_TICKS =
+  0x7FFF_FFFF`) from the time the action is applied. `ticks == 0` acts as a
+  `Yield`. A pending notification does not veto the sleep and is preserved; a
+  notification arriving while sleeping wakes the task early.
+- `WaitNotification`: if a notification is already pending, consume it and stay
+  ready; otherwise block until notified.
+- `Complete`: finish permanently.
+
+Cooperative tasks are polled round-robin by `Executor` and share the main
+stack. There is still no heap, filesystem, networking, or bootloader.
 
 ## Firmware behavior
 
@@ -281,57 +384,6 @@ Then each image runs its own scenario:
   `QEMU-PREEMPT-QUEUE RESULT: PASS`/`FAIL` and exits 0/1.
 
 All images exit through semihosting with status 0 on pass and 1 on failure.
-
-## How tasks work in one page
-
-A task implements `kernel::Task`:
-
-```rust
-use kernel::{Task, TaskAction, TaskContext};
-
-struct BlinkTask {
-    ticks: u32,
-}
-
-impl Task for BlinkTask {
-    fn poll(&mut self, ctx: &mut TaskContext<'_>) -> TaskAction {
-        // One bounded step only: never spin or block here.
-        let _ = ctx.has_notification();
-        TaskAction::Sleep { ticks: self.ticks }
-    }
-}
-```
-
-`poll` returns one of four actions:
-
-- `Yield`: stay ready for the next round-robin turn.
-- `Sleep { ticks }`: sleep for `ticks` (clamped to `MAX_SLEEP_TICKS =
-  0x7FFF_FFFF`) from the time the action is applied. `ticks == 0` acts as a
-  `Yield`. A pending notification does not veto the sleep and is preserved; a
-  notification arriving while sleeping wakes the task early.
-- `WaitNotification`: if a notification is already pending, consume it and stay
-  ready; otherwise block until notified.
-- `Complete`: finish permanently.
-
-`qemu-m3` tasks are cooperative and share one main stack; the cooperative
-executor remains round-robin. The preemptive images use
-`kernel::PreemptScheduler` (built on the same `Schedule` logic) with static
-per-task stacks, fixed per-task priorities, and `PendSV` context switching;
-tasks run on PSP and interrupts on MSP. The highest-priority ready task runs
-first, equal priorities rotate round-robin, and a task that wakes preempts a
-lower-priority running task at the next tick. Preemptive tasks can yield, sleep
-for a number of ticks, and fall back to a built-in idle task that executes
-`WFI` only when no task is ready, so idle is below every task including priority
-0. Every `PendSV` switch checks the outgoing stack's low-end canary and saved
-PSP against recorded stack bounds (including the idle stack); a failure reports
-`FaultCode::StackOverflow` with the task ID and halts. This detects overflow
-after the fact and does not prevent it. Preemptive tasks also have a blocking
-mutex with priority inheritance: only the owner can unlock, the
-highest-priority waiter receives ownership and runs next, and recursive
-locking, nested locking, and lock/unlock from interrupt context return errors.
-Preemptive tasks also have a fixed-size message queue with blocking send and
-receive and a non-blocking send safe from an interrupt. There is still no heap,
-filesystem, networking, or bootloader.
 
 ## Documentation map
 

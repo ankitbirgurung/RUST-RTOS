@@ -1,6 +1,8 @@
-//! Minimal cooperative executor.
+//! Minimal cooperative executor (compatibility path).
 //!
-//! The executor owns a fixed-capacity [`Scheduler`] and drives registered
+//! The preemptive scheduler in [`crate::preempt`] is the main scheduling API.
+//! This executor remains supported and unchanged: it owns a fixed-capacity
+//! [`Scheduler`] and drives registered
 //! tasks one poll at a time in round-robin order. Task code always runs in
 //! thread context with interrupts enabled. Interrupt handlers communicate
 //! through an [`IrqSignal`] mailbox, which the executor drains while

@@ -74,7 +74,7 @@ host and are not part of the flat binary.
 | Metric | `qemu-m3` | `qemu-preempt-yield` | `qemu-preempt-slice` | `qemu-preempt-sleep` | `qemu-preempt-overflow` | `qemu-preempt-priority` | `qemu-preempt-mutex` | `qemu-preempt-queue` |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
 | Flat binary (`.bin`, inspection only) | 22516 bytes (`0x57f4`) | 19664 bytes (`0x4cd0`) | 20016 bytes (`0x4e30`) | 19572 bytes (`0x4c74`) | 18884 bytes (`0x49c4`) | 20144 bytes (`0x4eb0`) | 21072 bytes (`0x5250`) | 20772 bytes (`0x5124`) |
-| ELF on disk (`.elf`) | 621488 bytes | 568664 bytes | 571052 bytes | 573112 bytes | 565300 bytes | 580412 bytes | 535572 bytes | 608384 bytes |
+| ELF on disk (`.elf`) | 621484 bytes | 568660 bytes | 571052 bytes | 573108 bytes | 565296 bytes | 580408 bytes | 535568 bytes | 608380 bytes |
 | `llvm-size -B` `text` | 22408 | 19556 | 19908 | 19464 | 18772 | 20032 | 20948 | 20664 |
 | `llvm-size -B` `data` | 108 | 108 | 108 | 108 | 112 | 112 | 124 | 108 |
 | `llvm-size -B` `bss` | 1328 | 9544 | 9536 | 9556 | 9516 | 17784 | 13692 | 9580 |
@@ -133,14 +133,14 @@ Notes:
 
 | File | SHA-256 |
 | --- | --- |
-| `qemu-m3.bin` | `f8ce8a3c572f915792d40932c91240acd002ff60dd654b9a5811d8f84996b518` |
-| `qemu-preempt-yield.bin` | `e0759cda91f1889ab294ebcc698dce8b214a6ec4c055914086a10ccc9edfd348` |
-| `qemu-preempt-slice.bin` | `492e31ac76218904e14a33b6fd1a7eb724859c51dd4f8a9081d92df48545d3bf` |
-| `qemu-preempt-sleep.bin` | `96a915701300d6a328576c12888f4e92c9b66e385bcdf036da6612f159ff2134` |
-| `qemu-preempt-overflow.bin` | `4f2daa791a6cbcb4d05fc6386e615b327d53603e9dc7f97ae224b1b67ea04a05` |
-| `qemu-preempt-priority.bin` | `d12d21287e5cfe7c7713714f313481429240133f8a28aa15f8cc1b6272b0cb98` |
-| `qemu-preempt-mutex.bin` | `9ecf10597fd3c4f98355ebb431f9eec6cd078352fbeb77032a64f91d54b0ec38` |
-| `qemu-preempt-queue.bin` | `aebecfbfb318e02328ca79567997f7751c6d027710ad339e12781e8355e58d58` |
+| `qemu-m3.bin` | `68007fe03ba5eadacc0f246a6f30a727163d82ca9de3d0faeaf45280445266db` |
+| `qemu-preempt-yield.bin` | `0ce5b3f9e7fc0f4f013dda4e0683bd69cd647d6b66ff74575e82f7b55a34a570` |
+| `qemu-preempt-slice.bin` | `97d3756e4291d96422a6c462a22a74da582e4395dd595512da1bfad412bfa380` |
+| `qemu-preempt-sleep.bin` | `56ae146b5b8a2210b0fea2f33542be68774a99a291cde78cda7715aef2452f03` |
+| `qemu-preempt-overflow.bin` | `53c702152345962a4acf9f630bd34835db3026cdd51cc87cd3f2eb93f55ce9a3` |
+| `qemu-preempt-priority.bin` | `6577fbf06bdc8a6dfc8a2caedac135a428b5e214d7bb79294f9b1871e51074bd` |
+| `qemu-preempt-mutex.bin` | `023469c4b439841fa8a9ceb6b1f0ec667a1023a2c4a8027d5abf283143ba3db0` |
+| `qemu-preempt-queue.bin` | `33145f1fae4e4f5695aed31056fad9216d332453594b4959bcd6b2396ceb3fa0` |
 
 The hashes identify the binaries built for this report; they will change
 whenever source, linker inputs, or toolchain versions change. QEMU runs the

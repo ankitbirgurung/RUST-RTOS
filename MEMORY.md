@@ -125,7 +125,7 @@ Measured from the release images built on `rustc 1.101.0` (see
 | `.bss` | 1328 (`0x530`) | 9544 (`0x2548`) | 9536 (`0x2540`) | 9556 (`0x2554`) | 9516 (`0x252c`) | 17784 (`0x4578`) | 13692 (`0x357c`) | 9580 (`0x256c`) | Platform/firmware statics and runtime idle stack; preemptive images also include static 4 KiB task stacks (two in yield/slice/sleep/overflow/queue, four in priority, three in mutex). |
 | `.uninit` | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | No uninitialized static data. |
 | **Flat binary (inspection only)** | **22516 (`0x57f4`)** | **19664 (`0x4cd0`)** | **20016 (`0x4e30`)** | **19572 (`0x4c74`)** | **18884 (`0x49c4`)** | **20144 (`0x4eb0`)** | **21072 (`0x5250`)** | **20772 (`0x5124`)** | QEMU loads the ELF, not these `.bin` files. |
-| **ELF file** | 621488 bytes on disk | 568664 bytes on disk | 571052 bytes on disk | 573112 bytes on disk | 565300 bytes on disk | 580412 bytes on disk | 535572 bytes on disk | 608384 bytes on disk | Includes debug sections. |
+| **ELF file** | 621484 bytes on disk | 568660 bytes on disk | 571052 bytes on disk | 573108 bytes on disk | 565296 bytes on disk | 580408 bytes on disk | 535568 bytes on disk | 608380 bytes on disk | Includes debug sections. |
 
 Section addresses:
 

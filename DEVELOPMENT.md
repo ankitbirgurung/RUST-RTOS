@@ -161,22 +161,22 @@ the ELF directly.
 
 | File | Description |
 | --- | --- |
-| `target/firmware/qemu-m3.elf` | **Cooperative scenario firmware to run.** Pass this to QEMU `-kernel`. |
-| `target/firmware/qemu-m3.bin` | Flat binary for size and structural verification only; QEMU does not load it. |
-| `target/firmware/qemu-preempt-yield.elf` | **Preemptive yield/register test firmware to run.** Pass this to QEMU `-kernel`. |
-| `target/firmware/qemu-preempt-yield.bin` | Flat binary for size and structural verification only. |
-| `target/firmware/qemu-preempt-slice.elf` | **Preemptive 1 ms time-slicing test firmware to run.** Pass this to QEMU `-kernel`. |
-| `target/firmware/qemu-preempt-slice.bin` | Flat binary for size and structural verification only. |
-| `target/firmware/qemu-preempt-sleep.elf` | **Preemptive sleep/wake and idle-WFI test firmware to run.** Pass this to QEMU `-kernel`. |
-| `target/firmware/qemu-preempt-sleep.bin` | Flat binary for size and structural verification only. |
-| `target/firmware/qemu-preempt-overflow.elf` | **Preemptive stack-overflow canary-detection test firmware to run.** Pass this to QEMU `-kernel`. |
-| `target/firmware/qemu-preempt-overflow.bin` | Flat binary for size and structural verification only. |
-| `target/firmware/qemu-preempt-priority.elf` | **Preemptive fixed-priority preemption test firmware to run.** Pass this to QEMU `-kernel`. |
+| `target/firmware/qemu-preempt-priority.elf` | **Main-API fixed-priority preemption test firmware to run.** Pass this to QEMU `-kernel`. |
 | `target/firmware/qemu-preempt-priority.bin` | Flat binary for size and structural verification only. |
-| `target/firmware/qemu-preempt-mutex.elf` | **Preemptive blocking mutex priority-inheritance test firmware to run.** Pass this to QEMU `-kernel`. |
+| `target/firmware/qemu-preempt-mutex.elf` | **Main-API blocking mutex priority-inheritance test firmware to run.** Pass this to QEMU `-kernel`. |
 | `target/firmware/qemu-preempt-mutex.bin` | Flat binary for size and structural verification only. |
-| `target/firmware/qemu-preempt-queue.elf` | **Preemptive message-queue and ISR-safe send test firmware to run.** Pass this to QEMU `-kernel`. |
+| `target/firmware/qemu-preempt-queue.elf` | **Main-API message-queue and ISR-safe send test firmware to run.** Pass this to QEMU `-kernel`. |
 | `target/firmware/qemu-preempt-queue.bin` | Flat binary for size and structural verification only. |
+| `target/firmware/qemu-preempt-sleep.elf` | **Main-API sleep/wake and idle-WFI test firmware to run.** Pass this to QEMU `-kernel`. |
+| `target/firmware/qemu-preempt-sleep.bin` | Flat binary for size and structural verification only. |
+| `target/firmware/qemu-preempt-slice.elf` | **Main-API 1 ms time-slicing test firmware to run.** Pass this to QEMU `-kernel`. |
+| `target/firmware/qemu-preempt-slice.bin` | Flat binary for size and structural verification only. |
+| `target/firmware/qemu-preempt-yield.elf` | **Main-API yield/register test firmware to run.** Pass this to QEMU `-kernel`. |
+| `target/firmware/qemu-preempt-yield.bin` | Flat binary for size and structural verification only. |
+| `target/firmware/qemu-preempt-overflow.elf` | **Main-API stack-overflow canary-detection test firmware to run.** Pass this to QEMU `-kernel`. |
+| `target/firmware/qemu-preempt-overflow.bin` | Flat binary for size and structural verification only. |
+| `target/firmware/qemu-m3.elf` | **Cooperative executor compatibility scenario firmware to run.** Pass this to QEMU `-kernel`. |
+| `target/firmware/qemu-m3.bin` | Flat binary for size and structural verification only; QEMU does not load it. |
 
 The script clears stale files from `target/firmware/` before writing these.
 Cargo's original ELF output remains under
@@ -271,10 +271,10 @@ ELF directly; no flashing or unpacking is required.
 ### Manual command
 
 From the repository root, after `tools/build.ps1` (substitute any of the eight
-`.elf` files for `qemu-m3.elf`):
+`.elf` files for the main-API `qemu-preempt-mutex.elf` example):
 
 ```powershell
-qemu-system-arm -machine mps2-an386 -cpu cortex-m4 -display none -serial stdio -monitor none -semihosting-config enable=on,target=native -icount shift=0,sleep=off -kernel target\firmware\qemu-m3.elf
+qemu-system-arm -machine mps2-an386 -cpu cortex-m4 -display none -serial stdio -monitor none -semihosting-config enable=on,target=native -icount shift=0,sleep=off -kernel target\firmware\qemu-preempt-mutex.elf
 ```
 
 Flags that matter:
@@ -344,29 +344,9 @@ Common to all eight images:
 - `Tests Passed : 12`, `Tests Failed : 0`, `Tests Skipped: 0`,
   `System Status: READY`.
 
-Image-specific:
+Image-specific (main-API preemptive images first; `qemu-m3` is the cooperative
+compatibility path):
 
-- `qemu-m3`: runtime diagnostics from the diagnostic task and final snapshot;
-  scenario checks pass and `QEMU-M3 RESULT: PASS`, exit 0.
-- `qemu-preempt-yield`: 16 alternating records from two tasks, zero register
-  errors, `order=true registers=true selftests=true`, and
-  `QEMU-PREEMPT-YIELD RESULT: PASS`, exit 0.
-- `qemu-preempt-slice`: both tasks complete 4 probes without yielding, at least
-  one SysTick slice request occurs, zero register errors,
-  `progress=true registers=true slicing=true selftests=true`, and
-  `QEMU-PREEMPT-SLICE RESULT: PASS`, exit 0.
-- `qemu-preempt-sleep`: both tasks' sleep deltas are within
-  `requested..=requested+3` ticks, wake order checks pass, the idle task ran
-  (`idle > 0`), zero errors,
-  `timing=true order=true idle=true selftests=true`, and
-  `QEMU-PREEMPT-SLEEP RESULT: PASS`, exit 0.
-- `qemu-preempt-overflow`: task A damages its stack canary and yields; `PendSV`
-  reports `[STACK OVERFLOW]` with `Fault code : StackOverflow (0x0005)`,
-  `Code : FaultStackOverflow (0x0905)`, task A's ID, and the corrupted canary
-  reason, `DIAGNOSTICS` records the same fault with the task ID, the reporter
-  prints `Overflow checks: report=true diagnostics=true selftests=true` and
-  `QEMU-PREEMPT-OVERFLOW RESULT: PASS`, and exits 0. If task B is scheduled,
-  the image prints `FAIL` and exits 1.
 - `qemu-preempt-priority`: four tasks at fixed priorities HIGH (2), MID_A (1),
   MID_B (1), and LOW (0) produce the 10-event order `0,1,2,1,2,3,0,3,3,0`;
   `HIGH`'s wake delta is in `4..=7` ticks, `LOW` busy-loops before that wake
@@ -390,6 +370,28 @@ Image-specific:
   final message. The image prints the received values and checks, and
   `QEMU-PREEMPT-QUEUE RESULT: PASS`, exiting 0. A hang hits the 300-tick
   watchdog and exits 1.
+- `qemu-preempt-sleep`: both tasks' sleep deltas are within
+  `requested..=requested+3` ticks, wake order checks pass, the idle task ran
+  (`idle > 0`), zero errors,
+  `timing=true order=true idle=true selftests=true`, and
+  `QEMU-PREEMPT-SLEEP RESULT: PASS`, exit 0.
+- `qemu-preempt-slice`: both tasks complete 4 probes without yielding, at least
+  one SysTick slice request occurs, zero register errors,
+  `progress=true registers=true slicing=true selftests=true`, and
+  `QEMU-PREEMPT-SLICE RESULT: PASS`, exit 0.
+- `qemu-preempt-yield`: 16 alternating records from two tasks, zero register
+  errors, `order=true registers=true selftests=true`, and
+  `QEMU-PREEMPT-YIELD RESULT: PASS`, exit 0.
+- `qemu-preempt-overflow`: task A damages its stack canary and yields; `PendSV`
+  reports `[STACK OVERFLOW]` with `Fault code : StackOverflow (0x0005)`,
+  `Code : FaultStackOverflow (0x0905)`, task A's ID, and the corrupted canary
+  reason, `DIAGNOSTICS` records the same fault with the task ID, the reporter
+  prints `Overflow checks: report=true diagnostics=true selftests=true` and
+  `QEMU-PREEMPT-OVERFLOW RESULT: PASS`, and exits 0. If task B is scheduled,
+  the image prints `FAIL` and exits 1.
+- `qemu-m3` (cooperative compatibility): runtime diagnostics from the
+  diagnostic task and final snapshot; scenario checks pass and
+  `QEMU-M3 RESULT: PASS`, exit 0.
 
 ## Host-side image verification
 
@@ -455,8 +457,12 @@ simulated time; neither replaces QEMU execution.
   `SAFETY:` comment explaining why it is sound.
 - Do not invent peripheral registers or addresses. Cite QEMU's `hw/arm/mps2.c`,
   the CMSDK UART/Timer documentation, or Armv7-M documentation in comments.
-- Cooperative `qemu-m3` tasks must keep `poll` bounded: no busy-wait, no
-  blocking calls. Preemptive test tasks may spin only to exercise preemption.
+- **The preemptive scheduler is the main API.** New tasks should use
+  `cortex_m_arch::preempt` (`spawn`, `start`, `yield_now`, `sleep`, `Mutex`,
+  `Queue`, `on_tick`). The cooperative executor (`kernel::Task`/`Executor`,
+  exercised by `qemu-m3`) stays working as a compatibility path and receives
+  no new features; its `poll` methods must stay bounded (no busy-wait, no
+  blocking calls). Preemptive test tasks may spin only to exercise preemption.
   No application task code runs in interrupt handlers; ISRs do timer
   bookkeeping and call `preempt::on_tick(now)`, which records the tick and
   pends `PendSV`.

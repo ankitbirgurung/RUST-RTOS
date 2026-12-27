@@ -2,12 +2,18 @@
 #![forbid(unsafe_code)]
 //! NANO-RX kernel.
 //!
-//! The kernel is hardware-independent: static cooperative tasks, a
-//! round-robin executor, notifications, deadline-based sleep, a monotonic clock
-//! interface, structured diagnostics, and a self-test framework. It contains no
-//! `unsafe` code and no MCU/PAC or Cortex-M dependencies. Architecture and
-//! platform support live in separate crates (`cortex-m-arch` and
-//! `platforms/mps2-an386`); host tests exercise these modules directly.
+//! The kernel is hardware-independent. Its main scheduling API is the
+//! preemptive scheduler ([`PreemptScheduler`] plus the architecture
+//! `preempt` runtime): static tasks with fixed priorities, `PendSV` context
+//! switching, tick-based sleep, a blocking mutex with priority inheritance,
+//! and a fixed-size message queue with an interrupt-safe send. The
+//! cooperative [`Executor`] remains available as a compatibility path with
+//! round-robin polling, notifications, and deadline-based sleep. The kernel
+//! also provides a monotonic clock interface, structured diagnostics, and a
+//! self-test framework. It contains no `unsafe` code and no MCU/PAC or
+//! Cortex-M dependencies. Architecture and platform support live in separate
+//! crates (`cortex-m-arch` and `platforms/mps2-an386`); host tests exercise
+//! these modules directly.
 
 pub mod context;
 pub mod diag;

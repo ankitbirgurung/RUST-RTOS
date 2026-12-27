@@ -1,5 +1,8 @@
 //! Hardware-independent scheduling state for preemptive tasks.
 //!
+//! This is the main scheduling API of the kernel; the cooperative
+//! [`Executor`](crate::Executor) is kept as a compatibility path.
+//!
 //! [`PreemptScheduler`] wraps [`Schedule`] with a saved stack pointer, stack
 //! bounds, and a fixed priority per task, and tracks the currently running
 //! task. The highest-priority `Ready` task runs first; equal priorities rotate

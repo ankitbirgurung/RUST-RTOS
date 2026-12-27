@@ -4,12 +4,16 @@ The project has three host-side verification layers, one emulator harness that
 is written but not yet executed, and one firmware package built as eight images:
 
 1. **Host runtime/unit tests** in `tests/runtime/` and `kernel` exercise the
-   hardware-independent kernel with a simulated clock and platform.
+   hardware-independent kernel with a simulated clock and platform. The
+   `kernel::preempt` tests cover the main preemptive scheduler API (priorities,
+   stack checks, sleep, mutex, queue); the executor tests cover the cooperative
+   compatibility path.
 2. **Firmware self-tests** in `kernel` and `platforms/mps2-an386` are real
-   startup tests compiled into all eight images (`qemu-m3`,
-   `qemu-preempt-yield`, `qemu-preempt-slice`, `qemu-preempt-sleep`,
-   `qemu-preempt-overflow`, `qemu-preempt-priority`, `qemu-preempt-mutex`,
-   `qemu-preempt-queue`). The kernel cases also run
+   startup tests compiled into all eight images
+   (`qemu-preempt-priority`, `qemu-preempt-mutex`, `qemu-preempt-queue`,
+   `qemu-preempt-sleep`, `qemu-preempt-slice`, `qemu-preempt-yield`,
+   `qemu-preempt-overflow`, and the cooperative compatibility image
+   `qemu-m3`). The kernel cases also run
    as a host unit test; the MPS2 platform cases require MPS2 core registers,
    UART0, SysTick, and Timer0/NVIC.
 3. **Host image verification** in `tests/verify_image.ps1` checks the structure

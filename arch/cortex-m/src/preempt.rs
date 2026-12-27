@@ -1,9 +1,12 @@
 //! Preemptive task registration and PendSV scheduling for Cortex-M.
 //!
-//! The kernel's [`PreemptScheduler`] makes all scheduling decisions using
-//! [`Schedule`]; this module only stores the global runtime state, builds
-//! initial frames through `kernel::context`, bridges PendSV to the scheduler,
-//! and provides an idle context that executes `WFI` when no task is ready.
+//! This module is the main task API on Cortex-M: firmware spawns tasks with
+//! [`spawn`], starts them with [`start`], and uses [`sleep`], [`yield_now`],
+//! [`Mutex`], [`Queue`], and [`on_tick`] from tasks and interrupts. The
+//! kernel's [`PreemptScheduler`] makes all scheduling decisions using
+//! [`Schedule`]; this module stores the global runtime state, builds initial
+//! frames through `kernel::context`, bridges PendSV to the scheduler, and
+//! provides an idle context that executes `WFI` when no task is ready.
 
 use core::cell::UnsafeCell;
 use core::sync::atomic::{AtomicBool, AtomicU32, Ordering};
