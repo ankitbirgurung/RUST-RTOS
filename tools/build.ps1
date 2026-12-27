@@ -32,7 +32,8 @@ $images = @(
     'qemu-capi',
     'qemu-irq-priority',
     'qemu-async-exec',
-    'qemu-events-timeouts'
+    'qemu-events-timeouts',
+    'qemu-timers-exit'
 )
 
 Push-Location $repoRoot

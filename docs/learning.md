@@ -303,3 +303,45 @@ that a wake for the first task does not increment the second task's poll count.
 Add a task that waits with `EventWaitMode::All` for two bits while another task
 sets only one bit and lets the timeout expire; assert the waiter is removed and
 the second bit set later wakes nobody until a new wait is started.
+
+## v1.0 item 3: Software timers and task exit with safe slot reuse
+
+1. **A timer is a handle plus a fixed slot.** `SoftwareTimer` is a tiny static
+   handle holding an atomic slot index. On its first successful start the
+   scheduler binds it to one of eight `TimerSlot`s in the runtime and records
+   one-shot or periodic mode, the period, the next deadline, and a
+   `fn(TimerId)` callback. Stopping clears the active flag but keeps the slot
+   bound, so restarting the same handle reuses the same slot instead of
+   consuming another one. Callbacks run from `PreemptScheduler::process_timers`
+   inside the scheduler switch path with the runtime borrowed, so they must be
+   short and must not call back into kernel APIs; updating atomics is the
+   intended use.
+
+2. **Exiting a task is a two-step operation.** The task calls
+   `preempt::try_exit()` (or `exit()`) from thread context. The runtime first
+   checks that the current task is `Running` and owns no mutex, then records a
+   PendSV `Exit` action and waits. Only after PendSV has saved the outgoing
+   context does `switch_exit` free the `Schedule` slot and reset every
+   per-slot field (bounds, stack view, priorities, mutex flag, event wait
+   state, CPU ticks). This ordering matters: a slot cannot be reused while its
+   old task is still executing on that stack. The exiting stack itself remains
+   owned by its `'static` allocation; the next `spawn` supplies a fresh static
+   stack, so slot reuse cannot alias the old stack.
+
+3. **Try it:** in `qemu-timers-exit`, the HIGH controller starts a one-shot
+   timer (2 ticks) and a periodic timer (2 ticks), then sleeps 6 ticks. LOW
+   runs while HIGH sleeps, locks a mutex to verify `try_exit()` returns
+   `ExitError::HoldsMutex`, unlocks, and exits with `preempt::exit()`. HIGH
+   wakes to see callback counts 1 and 3, stops the periodic timer, checks that
+   the old slot's `task_info` is `None`, and spawns two replacement tasks that
+   both receive the freed slot ID. Host coverage lives in `kernel::preempt`
+   tests `software_timers_fire_one_shot_and_periodic_and_can_stop`,
+   `software_timer_errors_capacity_and_context_rejection`, and
+   `task_exit_releases_slot_and_reuse_resets_all_state`.
+
+### Exercise
+
+Add a periodic timer that calls a task-wakeup event every few ticks, and let a
+task exit while that timer is still running. Confirm the timer keeps firing
+into the event with no task holding its old slot, then spawn a replacement and
+check that its priority and CPU tick counter start clean.

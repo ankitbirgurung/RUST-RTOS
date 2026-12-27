@@ -22,7 +22,11 @@ use crate::queue::{MessageQueue, QueueError, ReceiveOutcome, SendOutcome, MAX_QU
 use crate::scheduler::{RegisterError, Schedule};
 use crate::stack::{stack_peak_words, StackBounds, StackCheckError};
 use crate::task::{TaskAction, TaskId, TaskState};
-use crate::time::{has_reached, Tick};
+use crate::time::{clamp_sleep_ticks, deadline_after, has_reached, Tick};
+use crate::timer::{
+    SoftwareTimer, TimerCallback, TimerError, TimerId, TimerInfo, TimerMode, TimerSlot,
+    MAX_SOFTWARE_TIMERS, NO_TIMER_SLOT,
+};
 
 /// Fixed preemptive task priority. A larger numeric value is a higher
 /// priority.
@@ -70,6 +74,16 @@ impl TaskInfo {
     }
 }
 
+/// Error returned when the current task cannot exit cleanly.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TaskExitError {
+    /// There is no running task in a registered slot.
+    InvalidTask,
+    /// The task still owns a mutex; unlock it before exiting so waiters and
+    /// priority inheritance are not left behind.
+    HoldsMutex,
+}
+
 /// Returns the ticks elapsed from `last` to `now`, or `None` when `now` is
 /// behind `last`.
 ///
@@ -102,6 +116,7 @@ pub struct PreemptScheduler<const N: usize> {
     event_wait_mode: [EventWaitMode; N],
     event_wait_satisfied: [bool; N],
     cpu_ticks: [u32; N],
+    timers: [TimerSlot; MAX_SOFTWARE_TIMERS],
     current: Option<TaskId>,
 }
 
@@ -120,6 +135,7 @@ impl<const N: usize> PreemptScheduler<N> {
             event_wait_mode: [EventWaitMode::Any; N],
             event_wait_satisfied: [false; N],
             cpu_ticks: [0; N],
+            timers: [TimerSlot::empty(); MAX_SOFTWARE_TIMERS],
             current: None,
         }
     }
@@ -610,10 +626,10 @@ impl<const N: usize> PreemptScheduler<N> {
         if expired {
             return Err(QueueError::Timeout);
         }
-        if !queue.is_send_waiter(current) {
-            if index >= MAX_QUEUE_WAITERS || !queue.add_send_waiter(current) {
-                return Err(QueueError::InvalidTask);
-            }
+        if !queue.is_send_waiter(current)
+            && (index >= MAX_QUEUE_WAITERS || !queue.add_send_waiter(current))
+        {
+            return Err(QueueError::InvalidTask);
         }
         let blocked = match deadline {
             Some(deadline) => self.schedule.block_task_until(current, deadline),
@@ -677,10 +693,10 @@ impl<const N: usize> PreemptScheduler<N> {
         if expired {
             return Err(QueueError::Timeout);
         }
-        if !queue.is_receive_waiter(current) {
-            if index >= MAX_QUEUE_WAITERS || !queue.add_receive_waiter(current) {
-                return Err(QueueError::InvalidTask);
-            }
+        if !queue.is_receive_waiter(current)
+            && (index >= MAX_QUEUE_WAITERS || !queue.add_receive_waiter(current))
+        {
+            return Err(QueueError::InvalidTask);
         }
         let blocked = match deadline {
             Some(deadline) => self.schedule.block_task_until(current, deadline),
@@ -836,6 +852,232 @@ impl<const N: usize> PreemptScheduler<N> {
         Ok(EventWaitOutcome::Blocked)
     }
 
+    /// Starts (or restarts) a software timer bound to `timer`.
+    ///
+    /// The first successful start binds the handle to a free timer slot; later
+    /// starts on the same handle reuse that slot. `ticks` must be non-zero and
+    /// is clamped like sleep durations. One-shot timers become inactive after
+    /// firing; periodic timers reload from the current tick. Urgent and
+    /// kernel-aware interrupt context return their respective errors without
+    /// changing the handle or any slot.
+    pub fn start_timer_in(
+        &mut self,
+        timer: &SoftwareTimer,
+        mode: TimerMode,
+        ticks: Tick,
+        callback: TimerCallback,
+        context: ExecutionContext,
+        now: Tick,
+    ) -> Result<TimerId, TimerError> {
+        match context {
+            ExecutionContext::Urgent => return Err(TimerError::UrgentContext),
+            ExecutionContext::Interrupt => return Err(TimerError::InterruptContext),
+            ExecutionContext::Thread => {}
+        }
+        if ticks == 0 {
+            return Err(TimerError::InvalidTicks);
+        }
+        let index = match timer.raw_slot() {
+            NO_TIMER_SLOT => {
+                let Some(index) = self.timers.iter().position(|slot| !slot.bound) else {
+                    return Err(TimerError::Full);
+                };
+                self.timers[index].bound = true;
+                timer.bind_slot(index);
+                index
+            }
+            raw => {
+                let index = raw as usize;
+                if index >= MAX_SOFTWARE_TIMERS || !self.timers[index].bound {
+                    return Err(TimerError::InvalidTimer);
+                }
+                index
+            }
+        };
+        let slot = &mut self.timers[index];
+        slot.active = true;
+        slot.mode = mode;
+        slot.period = clamp_sleep_ticks(ticks);
+        slot.deadline = deadline_after(now, ticks);
+        slot.callback = Some(callback);
+        Ok(TimerId::from_index(index))
+    }
+
+    /// Starts a software timer from thread context.
+    pub fn start_timer(
+        &mut self,
+        timer: &SoftwareTimer,
+        mode: TimerMode,
+        ticks: Tick,
+        callback: TimerCallback,
+        now: Tick,
+    ) -> Result<TimerId, TimerError> {
+        self.start_timer_in(timer, mode, ticks, callback, ExecutionContext::Thread, now)
+    }
+
+    /// Stops a software timer, leaving its slot bound to the same handle.
+    ///
+    /// Stopping an already inactive timer succeeds. An unbound handle returns
+    /// [`TimerError::InvalidTimer`]; interrupt contexts return their context
+    /// errors without changing the slot.
+    pub fn stop_timer_in(
+        &mut self,
+        timer: &SoftwareTimer,
+        context: ExecutionContext,
+    ) -> Result<(), TimerError> {
+        match context {
+            ExecutionContext::Urgent => return Err(TimerError::UrgentContext),
+            ExecutionContext::Interrupt => return Err(TimerError::InterruptContext),
+            ExecutionContext::Thread => {}
+        }
+        let index = timer.slot().ok_or(TimerError::InvalidTimer)?;
+        if index >= MAX_SOFTWARE_TIMERS || !self.timers[index].bound {
+            return Err(TimerError::InvalidTimer);
+        }
+        self.timers[index].active = false;
+        self.timers[index].callback = None;
+        Ok(())
+    }
+
+    /// Stops a software timer from thread context.
+    pub fn stop_timer(&mut self, timer: &SoftwareTimer) -> Result<(), TimerError> {
+        self.stop_timer_in(timer, ExecutionContext::Thread)
+    }
+
+    /// Returns a read-only snapshot of a bound timer, or `None` for an unbound
+    /// handle.
+    pub fn timer_info(&self, timer: &SoftwareTimer) -> Option<TimerInfo> {
+        let index = timer.slot()?;
+        let slot = self.timers.get(index)?;
+        if !slot.bound {
+            return None;
+        }
+        Some(TimerInfo {
+            id: TimerId::from_index(index),
+            active: slot.active,
+            mode: slot.mode,
+            period: slot.period,
+            deadline: slot.deadline,
+        })
+    }
+
+    /// Returns the earliest armed software timer deadline, if any.
+    pub fn next_timer_deadline(&self, now: Tick) -> Option<Tick> {
+        let mut earliest: Option<Tick> = None;
+        for slot in &self.timers {
+            if !slot.active {
+                continue;
+            }
+            earliest = Some(match earliest {
+                None => slot.deadline,
+                Some(current) => {
+                    let candidate_delta = slot.deadline.wrapping_sub(now) as i32;
+                    let current_delta = current.wrapping_sub(now) as i32;
+                    if candidate_delta < current_delta {
+                        slot.deadline
+                    } else {
+                        current
+                    }
+                }
+            });
+        }
+        earliest
+    }
+
+    /// Fires every active software timer whose deadline has been reached and
+    /// returns how many callbacks ran.
+    ///
+    /// One-shot timers are deactivated before their callback runs; periodic
+    /// timers reload their deadline from `now`. Callbacks must not call back
+    /// into the kernel because this runs with the scheduler borrowed.
+    pub fn process_timers(&mut self, now: Tick) -> u32 {
+        let mut fired = 0;
+        for (index, slot) in self.timers.iter_mut().enumerate() {
+            let callback = {
+                if !slot.bound || !slot.active || !has_reached(now, slot.deadline) {
+                    continue;
+                }
+                let callback = slot.callback;
+                match slot.mode {
+                    TimerMode::OneShot => {
+                        slot.active = false;
+                        slot.callback = None;
+                    }
+                    TimerMode::Periodic => {
+                        slot.deadline = deadline_after(now, slot.period);
+                    }
+                }
+                callback
+            };
+            if let Some(callback) = callback {
+                callback(TimerId::from_index(index));
+                fired += 1;
+            }
+        }
+        fired
+    }
+
+    /// Returns whether the current task may exit and release its slot.
+    ///
+    /// A task may exit only while `Running` and owning no mutex. This keeps
+    /// mutex waiters and priority inheritance from being orphaned.
+    pub fn can_exit_current(&self) -> Result<(), TaskExitError> {
+        let current = self.current.ok_or(TaskExitError::InvalidTask)?;
+        let index = current.index();
+        if index >= N || self.schedule.state(current) != Some(TaskState::Running) {
+            return Err(TaskExitError::InvalidTask);
+        }
+        if self.holds_mutex[index] {
+            return Err(TaskExitError::HoldsMutex);
+        }
+        if self.event_wait_mask[index] != 0 {
+            return Err(TaskExitError::InvalidTask);
+        }
+        Ok(())
+    }
+
+    fn reset_task_slot(&mut self, id: TaskId) {
+        let index = id.index();
+        if index >= N {
+            return;
+        }
+        self.saved_sp[index] = 0;
+        self.bounds[index] = None;
+        self.stacks[index] = None;
+        self.base_priority[index] = DEFAULT_PRIORITY;
+        self.effective_priority[index] = DEFAULT_PRIORITY;
+        self.holds_mutex[index] = false;
+        self.event_wait_mask[index] = 0;
+        self.event_wait_mode[index] = EventWaitMode::Any;
+        self.event_wait_satisfied[index] = false;
+        self.cpu_ticks[index] = 0;
+    }
+
+    /// Saves the exiting task's stack pointer, releases its slot, and selects
+    /// the next ready task.
+    ///
+    /// Called from the PendSV switch path after the exiting task has been
+    /// switched away. If the current task is not actually allowed to exit the
+    /// slot is not freed and the task yields instead, so a malformed exit
+    /// request cannot leave stale scheduler state.
+    pub fn switch_exit(&mut self, current_sp: u32, now: Tick) -> Option<(TaskId, u32)> {
+        if let Some(id) = self.current {
+            self.saved_sp[id.index()] = current_sp;
+            if self.can_exit_current().is_ok() {
+                if self.schedule.free(id) {
+                    self.reset_task_slot(id);
+                } else {
+                    self.record_error(ErrorCode::SchedulerInvalidState, id.index() as u32);
+                }
+            } else if let Err(error) = self.schedule.apply(id, TaskAction::Yield, now) {
+                DIAGNOSTICS.record_error(error);
+            }
+        }
+        self.schedule.wake_expired(now);
+        self.process_timers(now);
+        self.select_next()
+    }
+
     /// Checks a registered task's saved stack pointer and canary value against
     /// its recorded stack bounds.
     ///
@@ -880,6 +1122,7 @@ impl<const N: usize> PreemptScheduler<N> {
             }
         }
         self.schedule.wake_expired(now);
+        self.process_timers(now);
         self.select_next()
     }
 
@@ -894,6 +1137,7 @@ impl<const N: usize> PreemptScheduler<N> {
             self.saved_sp[id.index()] = current_sp;
         }
         self.schedule.wake_expired(now);
+        self.process_timers(now);
         self.select_next()
     }
 
@@ -914,6 +1158,7 @@ impl<const N: usize> PreemptScheduler<N> {
     /// no task is ready, in which case `current` stays `None`.
     pub fn switch_from_idle(&mut self, now: Tick) -> Option<(TaskId, u32)> {
         self.schedule.wake_expired(now);
+        self.process_timers(now);
         self.select_next()
     }
 
@@ -2122,5 +2367,243 @@ mod tests {
         );
         assert_eq!(mutex.owner(), Some(high));
         assert_eq!(scheduler.unlock_mutex(&mutex), Ok(UnlockOutcome::Unlocked));
+    }
+
+    #[test]
+    fn software_timers_fire_one_shot_and_periodic_and_can_stop() {
+        use core::sync::atomic::{AtomicU32, Ordering};
+        static FIRED: AtomicU32 = AtomicU32::new(0);
+        fn callback(_id: TimerId) {
+            FIRED.fetch_add(1, Ordering::SeqCst);
+        }
+
+        let mut scheduler = PreemptScheduler::<1>::new();
+        let task = scheduler
+            .register(0x1000, bounds(0), DEFAULT_PRIORITY)
+            .unwrap();
+        assert_eq!(scheduler.start().unwrap().0, task);
+
+        let one_shot = SoftwareTimer::new();
+        let periodic = SoftwareTimer::new();
+        let one_id = scheduler
+            .start_timer(&one_shot, TimerMode::OneShot, 2, callback, 0)
+            .unwrap();
+        assert_eq!(one_id.index(), 0);
+        let info = scheduler.timer_info(&one_shot).unwrap();
+        assert!(info.active);
+        assert_eq!(info.mode, TimerMode::OneShot);
+        assert_eq!(info.period, 2);
+        assert_eq!(info.deadline, 2);
+        assert_eq!(scheduler.next_timer_deadline(0), Some(2));
+
+        assert_eq!(scheduler.process_timers(1), 0);
+        assert_eq!(scheduler.process_timers(2), 1);
+        assert_eq!(FIRED.load(Ordering::SeqCst), 1);
+        assert!(!scheduler.timer_info(&one_shot).unwrap().active);
+        assert_eq!(scheduler.process_timers(3), 0);
+
+        let periodic_id = scheduler
+            .start_timer(&periodic, TimerMode::Periodic, 3, callback, 3)
+            .unwrap();
+        assert_ne!(periodic_id, one_id);
+        assert_eq!(scheduler.timer_info(&periodic).unwrap().deadline, 6);
+        assert_eq!(scheduler.process_timers(6), 1);
+        assert_eq!(scheduler.timer_info(&periodic).unwrap().deadline, 9);
+        assert_eq!(scheduler.process_timers(8), 0);
+        assert_eq!(scheduler.process_timers(9), 1);
+        assert_eq!(FIRED.load(Ordering::SeqCst), 3);
+        assert!(scheduler.timer_info(&periodic).unwrap().active);
+
+        scheduler.stop_timer(&periodic).unwrap();
+        assert!(!scheduler.timer_info(&periodic).unwrap().active);
+        assert_eq!(scheduler.process_timers(12), 0);
+
+        // Restarting a handle reuses its original slot.
+        let restarted = scheduler
+            .start_timer(&periodic, TimerMode::OneShot, 1, callback, 12)
+            .unwrap();
+        assert_eq!(restarted, periodic_id);
+        assert_eq!(scheduler.process_timers(13), 1);
+        assert_eq!(FIRED.load(Ordering::SeqCst), 4);
+
+        // Timer expiry also runs from the scheduler switch path.
+        let switched = scheduler
+            .start_timer(&one_shot, TimerMode::OneShot, 1, callback, 12)
+            .unwrap();
+        assert_eq!(switched, one_id);
+        assert_eq!(
+            scheduler.switch(0x0F00, TaskAction::Sleep { ticks: 1 }, 14),
+            None
+        );
+        assert_eq!(FIRED.load(Ordering::SeqCst), 5);
+        assert_eq!(scheduler.switch_from_idle(15).unwrap().0, task);
+    }
+
+    #[test]
+    fn software_timer_errors_capacity_and_context_rejection() {
+        use core::sync::atomic::{AtomicU32, Ordering};
+        static FIRED: AtomicU32 = AtomicU32::new(0);
+        fn callback(_id: TimerId) {
+            FIRED.fetch_add(1, Ordering::SeqCst);
+        }
+
+        let mut scheduler = PreemptScheduler::<1>::new();
+        let handle = SoftwareTimer::new();
+        assert_eq!(scheduler.stop_timer(&handle), Err(TimerError::InvalidTimer));
+        assert_eq!(scheduler.timer_info(&handle), None);
+        assert_eq!(
+            scheduler.start_timer(&handle, TimerMode::OneShot, 0, callback, 0),
+            Err(TimerError::InvalidTicks)
+        );
+        assert_eq!(
+            scheduler.start_timer_in(
+                &handle,
+                TimerMode::OneShot,
+                2,
+                callback,
+                ExecutionContext::Interrupt,
+                0
+            ),
+            Err(TimerError::InterruptContext)
+        );
+        assert_eq!(
+            scheduler.start_timer_in(
+                &handle,
+                TimerMode::OneShot,
+                2,
+                callback,
+                ExecutionContext::Urgent,
+                0
+            ),
+            Err(TimerError::UrgentContext)
+        );
+        assert_eq!(handle.slot(), None);
+
+        let handles: [SoftwareTimer; MAX_SOFTWARE_TIMERS] =
+            core::array::from_fn(|_| SoftwareTimer::new());
+        for (index, timer) in handles.iter().enumerate() {
+            assert_eq!(
+                scheduler
+                    .start_timer(timer, TimerMode::OneShot, 1, callback, 0)
+                    .unwrap()
+                    .index(),
+                index
+            );
+        }
+        let extra = SoftwareTimer::new();
+        assert_eq!(
+            scheduler.start_timer(&extra, TimerMode::OneShot, 1, callback, 0),
+            Err(TimerError::Full)
+        );
+        assert_eq!(extra.slot(), None);
+        assert_eq!(
+            scheduler.stop_timer_in(&handles[0], ExecutionContext::Interrupt),
+            Err(TimerError::InterruptContext)
+        );
+        assert_eq!(
+            scheduler.stop_timer_in(&handles[0], ExecutionContext::Urgent),
+            Err(TimerError::UrgentContext)
+        );
+        assert!(scheduler.timer_info(&handles[0]).unwrap().active);
+
+        scheduler.stop_timer(&handles[0]).unwrap();
+        assert!(!scheduler.timer_info(&handles[0]).unwrap().active);
+        assert_eq!(
+            scheduler
+                .start_timer(&handles[0], TimerMode::Periodic, 5, callback, 10)
+                .unwrap()
+                .index(),
+            0
+        );
+        let info = scheduler.timer_info(&handles[0]).unwrap();
+        assert!(info.active);
+        assert_eq!(info.mode, TimerMode::Periodic);
+        assert_eq!(info.period, 5);
+        assert_eq!(info.deadline, 15);
+        assert_eq!(FIRED.load(Ordering::SeqCst), 0);
+
+        // A stopped handle still owns its slot, so capacity stays full.
+        assert_eq!(
+            scheduler.start_timer(&extra, TimerMode::OneShot, 1, callback, 0),
+            Err(TimerError::Full)
+        );
+    }
+
+    #[test]
+    fn task_exit_releases_slot_and_reuse_resets_all_state() {
+        let mut scheduler = PreemptScheduler::<3>::new();
+        let low = scheduler
+            .register(0x1000, bounds(0), LOWEST_PRIORITY)
+            .unwrap();
+        let high = scheduler.register(0x2000, bounds(0), 2).unwrap();
+        let mid = scheduler.register(0x3000, bounds(0), 1).unwrap();
+        let mutex = MutexState::new();
+
+        assert_eq!(scheduler.start().unwrap().0, high);
+        scheduler.account_cpu(high, 7);
+        assert_eq!(scheduler.can_exit_current(), Ok(()));
+
+        // A task that still owns a mutex cannot exit.
+        assert_eq!(scheduler.lock_mutex(&mutex), Ok(LockOutcome::Acquired));
+        assert_eq!(scheduler.can_exit_current(), Err(TaskExitError::HoldsMutex));
+        // A forced exit request while owning the mutex falls back to a yield
+        // instead of freeing the slot.
+        let (id, _) = scheduler.switch_exit(0x2F00, 1).unwrap();
+        assert_eq!(id, high);
+        assert_eq!(scheduler.state(high), Some(TaskState::Running));
+        assert_eq!(scheduler.task_count(), 3);
+        assert_eq!(mutex.owner(), Some(high));
+        assert_eq!(scheduler.unlock_mutex(&mutex), Ok(UnlockOutcome::Unlocked));
+        assert_eq!(scheduler.can_exit_current(), Ok(()));
+
+        let (id, _) = scheduler.switch_exit(0x2E00, 2).unwrap();
+        assert_eq!(id, mid);
+        assert_eq!(scheduler.task_count(), 2);
+        assert_eq!(scheduler.task_info(high), None);
+        assert_eq!(scheduler.state(high), None);
+        assert_eq!(scheduler.saved_sp(high), None);
+        assert_eq!(scheduler.bounds(high), None);
+        assert_eq!(scheduler.priority(high), None);
+        assert_eq!(scheduler.effective_priority(high), None);
+        assert_eq!(scheduler.holds_mutex(high), None);
+
+        // The freed slot is reused with fresh priority, CPU ticks, and mutex
+        // ownership state.
+        let replacement = scheduler.register(0x4000, bounds(0), 3).unwrap();
+        assert_eq!(replacement, high);
+        assert_eq!(scheduler.task_count(), 3);
+        let info = scheduler.task_info(replacement).unwrap();
+        assert_eq!(info.state, TaskState::Ready);
+        assert_eq!(info.priority, 3);
+        assert_eq!(info.effective_priority, 3);
+        assert_eq!(info.cpu_ticks, 0);
+        assert_eq!(info.stack_used_words, 0);
+        assert_eq!(scheduler.holds_mutex(replacement), Some(false));
+
+        // The higher-priority replacement runs ahead of the older ready task.
+        let (id, _) = scheduler.switch(0x3F00, TaskAction::Yield, 3).unwrap();
+        assert_eq!(id, replacement);
+
+        // Exiting every remaining task empties the scheduler and frees all
+        // slots for reuse.
+        let (id, _) = scheduler.switch_exit(0x4E00, 4).unwrap();
+        assert_eq!(id, mid);
+        let (id, _) = scheduler.switch_exit(0x3E00, 5).unwrap();
+        assert_eq!(id, low);
+        assert_eq!(scheduler.switch_exit(0x0E00, 6), None);
+        assert_eq!(scheduler.current(), None);
+        assert_eq!(scheduler.task_count(), 0);
+        let first = scheduler
+            .register(0x5000, bounds(0), LOWEST_PRIORITY)
+            .unwrap();
+        let second = scheduler
+            .register(0x6000, bounds(0), LOWEST_PRIORITY)
+            .unwrap();
+        let third = scheduler
+            .register(0x7000, bounds(0), LOWEST_PRIORITY)
+            .unwrap();
+        assert_eq!(first.index(), 0);
+        assert_eq!(second.index(), 1);
+        assert_eq!(third.index(), 2);
     }
 }

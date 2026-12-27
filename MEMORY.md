@@ -2,12 +2,12 @@
 
 ## QEMU MPS2 AN386 memory
 
-The single firmware target is the QEMU **MPS2 AN386** machine, built as fourteen
+The single firmware target is the QEMU **MPS2 AN386** machine, built as fifteen
 images (`qemu-m3`, `qemu-preempt-yield`, `qemu-preempt-slice`,
 `qemu-preempt-sleep`, `qemu-preempt-overflow`, `qemu-preempt-priority`,
 `qemu-preempt-mutex`, `qemu-preempt-queue`, `qemu-preempt-isr-sleep`,
-`nano-rx`, `qemu-capi`, `qemu-irq-priority`, `qemu-async-exec`, and
-`qemu-events-timeouts`). It is an
+`nano-rx`, `qemu-capi`, `qemu-irq-priority`, `qemu-async-exec`,
+`qemu-events-timeouts`, and `qemu-timers-exit`). It is an
 Arm Cortex-M4 board model, not an STM32 and not an x86 386.
 
 | Region | Address range | Size | Use |
@@ -36,6 +36,13 @@ The `qemu-async-exec` image also adds no new memory region: its one static
 `WakeSet`, static `AsyncWakerData` descriptors, and the one-message async wake
 queue live in `.bss`. The `AsyncExecutor<2>` value and the two pinned futures
 are local to the executor task and live on its task stack, not in `.bss`.
+
+`qemu-events-timeouts` has two static 4 KiB task stacks, an event group, a
+one-message queue, a mutex, and scenario flags in `.bss`. `qemu-timers-exit`
+has four static 4 KiB task stacks (the initial LOW/controller pair plus two
+replacement stacks), two timer handles, a mutex, and scenario flags in `.bss`;
+the kernel runtime cell also carries the fixed 8-slot software timer table
+inside the existing scheduler storage.
 
 - Initial MSP: `0x2040_0000` (`ORIGIN(RAM) + LENGTH(RAM)`).
 - Vector table: 16 core exceptions + 32 external interrupts = 48 entries
@@ -162,9 +169,10 @@ The runtime adds no heap:
   (8192 bytes total for two tasks; 16384 bytes for four tasks in
   `qemu-preempt-priority`; 12288 bytes for three tasks in
   `qemu-preempt-mutex`; 20480 bytes for five tasks in `nano-rx`; 8192 bytes
-  for two tasks in `qemu-preempt-queue`, `qemu-preempt-isr-sleep`, and
-  `qemu-irq-priority`; 4096 bytes for the single executor task in
-  `qemu-async-exec`), the runtime's 1 KiB idle stack, platform statics, and
+  for two tasks in `qemu-preempt-queue`, `qemu-preempt-isr-sleep`,
+  `qemu-irq-priority`, and `qemu-events-timeouts`; 4096 bytes for the single
+  executor task in `qemu-async-exec`; 16384 bytes for the four stacks in
+  `qemu-timers-exit`), the runtime's 1 KiB idle stack, platform statics, and
   small atomic scenario state (progress counters, wake/delta tables, error
   masks, canary address, queue state, and completion flags). `nano-rx`
   additionally stores `uart_rx`'s `Queue<64>`, the 8-entry demo queue, RX loss
@@ -328,12 +336,24 @@ Notes on the table:
 - The "free before stack" figure is not a claim that all remaining RAM is safe
   for stack use; it is simply the space above static data.
 
+### v1.0 item 3 measurements (host static image check, QEMU NOT RUN)
+
+After adding event/timeout, software-timer, and task-exit code,
+`tools/build.ps1` built and structurally verified all 15 images. The two new
+images are `qemu-events-timeouts` (flash 25480 bytes, static RAM 9952 bytes:
+`.data=120`, `.bss=9832`) and `qemu-timers-exit` (flash 23316 bytes, static RAM
+18116 bytes: `.data=124`, `.bss=17992`). The product `nano-rx` image is flash
+28220 bytes and static RAM 22556 bytes (`.data=116`, `.bss=22440`). Full
+per-image numbers and SHA-256 hashes are recorded in `target/build-item3.log`
+and refreshed in `BENCHMARKS.md`; QEMU execution remains **NOT RUN** because
+`qemu-system-arm` is not installed.
+
 ## Vector table
 
 The MPS2 AN386 vector table has 16 system exception entries followed by 32
 external interrupt entries, for 48 entries total (192 bytes). `device.x`
 provides weak aliases for all 32 IRQs; `src/vectors.rs` defines
-`__INTERRUPTS`; `src/interrupt.rs` declares the handler names. All fourteen
+`__INTERRUPTS`; `src/interrupt.rs` declares the handler names. All fifteen
 images override `SVCall`, `PendSV`, `SysTick` (core exceptions 11, 14, 15) and
 `TIMER0` (external IRQ 8). `nano-rx` also provides a strong `UART0RX` handler
 (external IRQ 0, vector index 16), and `qemu-capi` and `qemu-irq-priority`
@@ -380,6 +400,7 @@ image.
 - Urgent interrupts (`0x40`) are not masked by kernel `BASEPRI` critical
   sections (`0x80`) and must not touch kernel state or allocate memory; the
   urgent-context checks return errors but do not provide memory protection.
-- Completed executor slots are retained; task capacity cannot be reclaimed at
-  runtime.
+- Cooperative executor slots are retained when tasks complete; preemptive task
+  exit releases its scheduler slot for safe reuse, but the exiting task's
+  `'static` stack allocation remains reserved.
 - MPS2 memory sizes are model properties, not physical hardware limits.

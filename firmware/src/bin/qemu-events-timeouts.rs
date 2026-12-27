@@ -43,6 +43,9 @@ static mut STACK_LOW: AlignedStack = AlignedStack([0; 1024]);
 static EVENT: preempt::Event = preempt::Event::new();
 static QUEUE: preempt::Queue<1> = preempt::Queue::new();
 static MUTEX: preempt::Mutex = preempt::Mutex::new();
+static TIMER: preempt::Timer = preempt::Timer::new();
+
+fn noop_timer_callback(_id: preempt::TimerId) {}
 
 static SCENARIO_ACTIVE: AtomicBool = AtomicBool::new(false);
 static FINISHED: AtomicBool = AtomicBool::new(false);
@@ -89,7 +92,12 @@ fn TIMER0() {
     let context_ok = EVENT.wait(0b0011, EventWaitMode::Any) == Err(EventError::InterruptContext)
         && EVENT.wait_timeout(0b0011, EventWaitMode::Any, 1) == Err(EventError::InterruptContext)
         && QUEUE.receive_timeout(1) == Err(preempt::QueueError::InterruptContext)
-        && MUTEX.lock_timeout(1) == Err(preempt::MutexError::InterruptContext);
+        && MUTEX.lock_timeout(1) == Err(preempt::MutexError::InterruptContext)
+        && TIMER.start_one_shot(1, noop_timer_callback)
+            == Err(preempt::TimerError::InterruptContext)
+        && TIMER.stop() == Err(preempt::TimerError::InterruptContext)
+        && TIMER.info().is_none()
+        && preempt::try_exit() == Err(preempt::ExitError::InterruptContext);
     let set_ok = EVENT.set(0b0011) == Ok(true);
     let clear_ok = EVENT.clear(0b0010) == Ok(0b0001);
     ISR_COUNT.fetch_add(1, Ordering::SeqCst);
@@ -224,7 +232,7 @@ extern "C" fn task_high(_arg: u32) -> ! {
     ISR_ARMED.store(true, Ordering::SeqCst);
     timer0::init_periodic(TIMER0_RELOAD);
     match EVENT.wait_timeout(0b0011, EventWaitMode::Any, 50) {
-        Ok(bits) if bits == 0b0001 => {}
+        Ok(0b0001) => {}
         _ => fail(15),
     }
     if EVENT.waiter_count() != 0 {

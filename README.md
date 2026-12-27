@@ -7,7 +7,7 @@ hardware-independent kernel free of `unsafe` code.
 
 The v0.2.0 product image is **`nano-rx.elf`**. It boots to a short banner and
 the `nano-rx> ` prompt, then stays running until you type `shutdown` or stop
-QEMU. The same firmware package also builds thirteen regression images that test
+QEMU. The same firmware package also builds fourteen regression images that test
 the scheduler, mutex, queue, interrupt priorities and paths, async executor,
 stack protection, and C ABI.
 
@@ -21,6 +21,10 @@ stack protection, and C ABI.
   `send_from_isr`, latched event flag groups (`Event`), and bounded
   `lock_timeout` / `send_timeout` / `receive_timeout` / `wait_timeout` waits
   with waiter cleanup on timeout.
+- **Software timers and task lifecycle:** static-safe one-shot and periodic
+  software timers fire from the scheduler switch path, and a preemptive task
+  can exit cleanly to release its task slot for safe reuse (exit is rejected
+  while the task still owns a mutex).
 - **Interrupt priority levels:** kernel-aware interrupts (SysTick, UART0,
   Timer0, priority `0x80`) are masked by the preemptive kernel's `BASEPRI`
   critical sections and may call non-blocking `*_from_isr` APIs; urgent
@@ -119,6 +123,7 @@ and writes `target\dist\nano-rx-v0.2.0.zip` containing:
 | `qemu-irq-priority.elf` | Urgent vs kernel-aware interrupt priority behavior |
 | `qemu-async-exec.elf` | No-heap async executor with Timer0 interrupt wake-ups |
 | `qemu-events-timeouts.elf` | Event signals, `Any`/`All` waits, and bounded event/queue/mutex timeouts |
+| `qemu-timers-exit.elf` | One-shot/periodic software timers and safe task-slot reuse after task exit |
 | `qemu-m3.elf` | Cooperative executor compatibility scenario |
 
 The automated QEMU harness runs those images and drives `nano-rx.elf` through

@@ -29,7 +29,7 @@ here, and no interrupt-latency or real-time figure is claimed from QEMU.
 
 ## Method
 
-`tools/build.ps1` builds the fourteen QEMU firmware images and writes an ELF
+`tools/build.ps1` builds the fifteen QEMU firmware images and writes an ELF
 and a flat `.bin` for each to `target/firmware/`:
 
 1. Builds all binaries in the firmware package:
@@ -44,7 +44,8 @@ and a flat `.bin` for each to `target/firmware/`:
    `qemu-preempt-sleep.elf`, `qemu-preempt-overflow.elf`,
    `qemu-preempt-priority.elf`, `qemu-preempt-mutex.elf`,
    `qemu-preempt-queue.elf`, `qemu-preempt-isr-sleep.elf`, `nano-rx.elf`,
-   `qemu-capi.elf`, `qemu-irq-priority.elf`, and `qemu-async-exec.elf`.
+   `qemu-capi.elf`, `qemu-irq-priority.elf`, `qemu-async-exec.elf`,
+   `qemu-events-timeouts.elf`, and `qemu-timers-exit.elf`.
 3. Converts each ELF with `llvm-objcopy -O binary` to a matching `.bin` for
    size and structural verification (QEMU loads the ELF directly).
 4. Prints `llvm-size -A -x` section sizes for each image.
@@ -221,6 +222,23 @@ The hashes identify the binaries built for this report; they will change
 whenever source, linker inputs, or toolchain versions change. QEMU runs the
 `.elf` files, not these `.bin` files.
 
+## v1.0 item 3 measurements (host static image check, QEMU NOT RUN)
+
+The item 2/3 additions (events and bounded waits, software timers, and task
+exit with slot reuse) were built with `tools/build.ps1`. The two new images
+are:
+
+| Image | Flash (`.bin`) | Static RAM (`.data` + `.bss`) | Notes |
+| --- | ---: | ---: | --- |
+| `qemu-events-timeouts` | 25480 (`0x6388`) | 9952 (`.data=120`, `.bss=9832`) | Event/timeout scenario |
+| `qemu-timers-exit` | 23316 (`0x5B14`) | 18116 (`.data=124`, `.bss=17992`) | Four static 4 KiB task stacks |
+
+The product `nano-rx` image is 28232 bytes of flash and 22556 bytes of static
+RAM (`.data=116`, `.bss=22440`). Full per-image numbers and SHA-256 hashes are
+in `target/build-item3.log`; the item 9 final measurement pass refreshes the
+complete tables. QEMU execution status for all images remains **NOT RUN**
+(`qemu-system-arm` is not installed); no runtime or real-time claim is made.
+
 ## Timing and runtime behavior
 
 **No runtime benchmark has been executed.** In particular:
@@ -380,7 +398,7 @@ After QEMU verification, the intended measurements are:
 - Executor pass overhead, idle wake-up latency, and notification latency.
 - Per-image feature-level code-size breakdown (total flash and static RAM are
   already recorded above).
-- Main-stack, idle-stack, and per-task stack high-water marks for all fourteen
+- Main-stack, idle-stack, and per-task stack high-water marks for all fifteen
   images, including the `nano-rx` `tasks` output.
 
 None of these runtime results exist yet.

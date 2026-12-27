@@ -54,12 +54,14 @@ impl Clock for SimClock {
 /// `on_wait` is invoked each time the executor enters `WFI`. A test can use it
 /// to advance a simulated clock or post an interrupt-style notification, which
 /// is how the idle path makes progress without real hardware.
+type WaitCallback = Box<dyn FnMut(Option<Tick>)>;
+
 #[derive(Default)]
 pub struct TestPlatform {
     waits: Cell<u32>,
     critical_sections: Cell<u32>,
     wait_deadlines: RefCell<Vec<Option<Tick>>>,
-    on_wait: RefCell<Option<Box<dyn FnMut(Option<Tick>)>>>,
+    on_wait: RefCell<Option<WaitCallback>>,
 }
 
 impl TestPlatform {

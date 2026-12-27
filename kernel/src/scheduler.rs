@@ -83,6 +83,22 @@ impl<const N: usize> Schedule<N> {
         Ok(TaskId::from_index(index))
     }
 
+    /// Releases an occupied slot so a later [`Self::register`] can reuse it.
+    ///
+    /// Used by the preemptive scheduler after an exiting task has switched
+    /// away. The cooperative executor never calls this, so its completed slots
+    /// remain occupied. Returns `false` for an empty or out-of-range slot.
+    pub(crate) fn free(&mut self, id: TaskId) -> bool {
+        let Some(slot) = self.slots.get_mut(id.index()) else {
+            return false;
+        };
+        if !slot.occupied {
+            return false;
+        }
+        *slot = ScheduleSlot::empty();
+        true
+    }
+
     /// Returns the state of a registered task, or `None` for an empty or
     /// out-of-range slot.
     pub fn state(&self, id: TaskId) -> Option<TaskState> {

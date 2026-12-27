@@ -115,7 +115,8 @@ $images = @(
     @{ Name = 'qemu-capi'; Marker = 'QEMU-CAPI RESULT: PASS' },
     @{ Name = 'qemu-irq-priority'; Marker = 'QEMU-IRQ-PRIORITY RESULT: PASS' },
     @{ Name = 'qemu-async-exec'; Marker = 'QEMU-ASYNC-EXEC RESULT: PASS' },
-    @{ Name = 'qemu-events-timeouts'; Marker = 'QEMU-EVENTS-TIMEOUTS RESULT: PASS' }
+    @{ Name = 'qemu-events-timeouts'; Marker = 'QEMU-EVENTS-TIMEOUTS RESULT: PASS' },
+    @{ Name = 'qemu-timers-exit'; Marker = 'QEMU-TIMERS-EXIT RESULT: PASS' }
 )
 
 # Runs the MPS2 firmware under QEMU and captures combined stdout/stderr plus

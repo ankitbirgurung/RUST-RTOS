@@ -57,6 +57,9 @@ static MUTEX: preempt::Mutex = preempt::Mutex::new();
 static URGENT_WAKE_SET: WakeSet = WakeSet::new();
 static URGENT_WAKER: AsyncWakerData = AsyncWakerData::new(&URGENT_WAKE_SET, 0);
 static EVENT: preempt::Event = preempt::Event::new();
+static TIMER: preempt::Timer = preempt::Timer::new();
+
+fn noop_timer_callback(_id: preempt::TimerId) {}
 
 static SCENARIO_ACTIVE: AtomicBool = AtomicBool::new(false);
 static FINISHED: AtomicBool = AtomicBool::new(false);
@@ -115,7 +118,12 @@ fn TIMER0() {
     // Blocking kernel calls are rejected in kernel-aware context.
     let blocking_ok = QUEUE.send(0) == Err(preempt::QueueError::InterruptContext)
         && QUEUE.receive() == Err(preempt::QueueError::InterruptContext)
-        && MUTEX.lock() == Err(preempt::MutexError::InterruptContext);
+        && MUTEX.lock() == Err(preempt::MutexError::InterruptContext)
+        && TIMER.start_one_shot(1, noop_timer_callback)
+            == Err(preempt::TimerError::InterruptContext)
+        && TIMER.stop() == Err(preempt::TimerError::InterruptContext)
+        && TIMER.info().is_none()
+        && preempt::try_exit() == Err(preempt::ExitError::InterruptContext);
     let send_ok = QUEUE.send_from_isr(KERNEL_MESSAGE).is_ok();
     let count_ok = preempt::task_count() == 1;
 
@@ -166,6 +174,13 @@ fn TIMER1() {
         && EVENT.wait_timeout(1, EventWaitMode::Any, 1) == Err(EventError::UrgentContext)
         && EVENT.bits() == 0
         && EVENT.waiter_count() == 0;
+    let timer_ok = TIMER.start_one_shot(1, noop_timer_callback)
+        == Err(preempt::TimerError::UrgentContext)
+        && TIMER.start_periodic(1, noop_timer_callback) == Err(preempt::TimerError::UrgentContext)
+        && TIMER.stop() == Err(preempt::TimerError::UrgentContext)
+        && TIMER.info().is_none()
+        && !TIMER.is_active();
+    let exit_ok = preempt::try_exit() == Err(preempt::ExitError::UrgentContext);
     let task_ok = preempt::sleep(1) == Err(preempt::TaskContextError::UrgentContext)
         && preempt::yield_now() == Err(preempt::TaskContextError::UrgentContext)
         && preempt::on_tick(1) == Err(preempt::TaskContextError::UrgentContext)
@@ -194,6 +209,8 @@ fn TIMER1() {
             && mutex_ok
             && async_ok
             && event_ok
+            && timer_ok
+            && exit_ok
             && task_ok
             && spawn_ok
             && read_only_ok,

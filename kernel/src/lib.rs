@@ -31,6 +31,7 @@ pub mod shell;
 pub mod stack;
 pub mod task;
 pub mod time;
+pub mod timer;
 
 pub use async_exec::{AsyncExecutor, AsyncTaskId, PollOutcome, WakeSet, MAX_WAKE_TASKS};
 pub use diag::{
@@ -45,7 +46,7 @@ pub use mutex::{
 };
 pub use notification::IrqSignal;
 pub use platform::Platform;
-pub use preempt::{PreemptScheduler, TaskInfo};
+pub use preempt::{PreemptScheduler, TaskExitError, TaskInfo};
 pub use queue::{MessageQueue, QueueError, ReceiveOutcome, SendOutcome, MAX_QUEUE_WAITERS};
 pub use scheduler::Schedule;
 pub use stack::{
@@ -53,3 +54,7 @@ pub use stack::{
 };
 pub use task::{Task, TaskAction, TaskContext, TaskId, TaskState};
 pub use time::{Clock, Tick};
+pub use timer::{
+    SoftwareTimer, TimerCallback, TimerError, TimerId, TimerInfo, TimerMode, MAX_SOFTWARE_TIMERS,
+    NO_TIMER_SLOT,
+};

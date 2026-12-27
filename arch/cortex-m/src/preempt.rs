@@ -31,6 +31,7 @@ use kernel::scheduler::RegisterError;
 use kernel::stack::{StackBounds, IDLE_TASK_ID, MIN_STACK_WORDS, STACK_CANARY, STACK_FILL_PATTERN};
 use kernel::task::{TaskAction, TaskId};
 use kernel::time::{deadline_after, Tick};
+use kernel::timer::SoftwareTimer;
 
 use crate::fault;
 use crate::interrupt::{self, KernelCriticalSection};
@@ -39,6 +40,7 @@ pub use kernel::event::{EventError, EventWaitMode};
 pub use kernel::mutex::MutexError;
 pub use kernel::preempt::{Priority, TaskInfo, DEFAULT_PRIORITY, LOWEST_PRIORITY};
 pub use kernel::queue::QueueError;
+pub use kernel::timer::{TimerCallback, TimerError, TimerId, TimerInfo, TimerMode};
 
 /// Action applied by the next `PendSV` switch.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -47,6 +49,8 @@ enum PendingAction {
     Task(TaskAction),
     /// The task already marked itself `Waiting` on a mutex or queue wait list.
     Block,
+    /// The current task is exiting; release its slot after saving its context.
+    Exit,
 }
 
 /// Maximum number of preemptive tasks supported by this architecture runtime.
@@ -86,6 +90,19 @@ pub enum TaskContextError {
     NoRunningTask,
     /// The operation is not allowed from an urgent interrupt handler.
     UrgentContext,
+}
+
+/// Error returned when the current task cannot exit and release its slot.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ExitError {
+    /// No task is running, or the scheduler has not started.
+    NoRunningTask,
+    /// Task exit is not allowed from a kernel-aware interrupt handler.
+    InterruptContext,
+    /// Task exit is not allowed from an urgent interrupt handler.
+    UrgentContext,
+    /// The task still owns a mutex; unlock it before exiting.
+    HoldsMutex,
 }
 
 #[repr(align(8))]
@@ -450,6 +467,51 @@ pub fn yield_now() -> Result<(), TaskContextError> {
 /// interrupt handler without touching kernel state.
 pub fn sleep(ticks: u32) -> Result<(), TaskContextError> {
     pend_switch(TaskAction::Sleep { ticks })
+}
+
+/// Exits the calling task and releases its scheduler slot for reuse.
+///
+/// The slot is released by PendSV after the task context has been saved, so
+/// the exiting stack is never touched by a newly spawned task. Exiting while
+/// holding a mutex is rejected so waiters and priority inheritance are never
+/// orphaned. Returns [`ExitError`] on failure; on success this function never
+/// returns because PendSV switches to another ready task or the idle context.
+pub fn try_exit() -> Result<(), ExitError> {
+    if interrupt::in_urgent_interrupt() {
+        return Err(ExitError::UrgentContext);
+    }
+    if interrupt::in_interrupt() {
+        return Err(ExitError::InterruptContext);
+    }
+    let result = with_runtime(|runtime| {
+        if !STARTED.load(Ordering::SeqCst) {
+            return Err(ExitError::NoRunningTask);
+        }
+        match runtime.scheduler.can_exit_current() {
+            Ok(()) => {
+                pend_action_locked(runtime, PendingAction::Exit);
+                Ok(())
+            }
+            Err(kernel::preempt::TaskExitError::InvalidTask) => Err(ExitError::NoRunningTask),
+            Err(kernel::preempt::TaskExitError::HoldsMutex) => Err(ExitError::HoldsMutex),
+        }
+    });
+    match result {
+        Ok(()) => loop {
+            asm::wfi();
+        },
+        Err(error) => Err(error),
+    }
+}
+
+/// Exits the calling task, panicking if exit is not allowed.
+pub fn exit() -> ! {
+    match try_exit() {
+        Ok(()) => loop {
+            asm::wfi();
+        },
+        Err(_) => panic!("preempt: task exit failed"),
+    }
 }
 
 /// Returns how many times the runtime has switched from a task to idle.
@@ -1012,6 +1074,98 @@ impl Default for Event {
     }
 }
 
+/// Static-safe software timer handle for preemptive tasks.
+///
+/// The handle binds to one scheduler timer slot on its first successful start
+/// and reuses that slot for later starts and stops. Callbacks run from the
+/// scheduler switch path with the kernel runtime locked, so they must be short
+/// and must not call kernel APIs; updating atomics or urgent-safe state is the
+/// intended use. Timer operations are rejected from kernel-aware interrupt
+/// context with [`TimerError::InterruptContext`] and from urgent interrupt
+/// context with [`TimerError::UrgentContext`].
+pub struct Timer {
+    handle: SoftwareTimer,
+}
+
+impl Timer {
+    /// Creates an unbound software timer handle.
+    pub const fn new() -> Self {
+        Self {
+            handle: SoftwareTimer::new(),
+        }
+    }
+
+    /// Starts or restarts this timer as a one-shot timer for `ticks` ticks.
+    pub fn start_one_shot(
+        &self,
+        ticks: u32,
+        callback: TimerCallback,
+    ) -> Result<TimerId, TimerError> {
+        self.start(TimerMode::OneShot, ticks, callback)
+    }
+
+    /// Starts or restarts this timer as a periodic timer with period `ticks`.
+    pub fn start_periodic(
+        &self,
+        ticks: u32,
+        callback: TimerCallback,
+    ) -> Result<TimerId, TimerError> {
+        self.start(TimerMode::Periodic, ticks, callback)
+    }
+
+    fn start(
+        &self,
+        mode: TimerMode,
+        ticks: u32,
+        callback: TimerCallback,
+    ) -> Result<TimerId, TimerError> {
+        if interrupt::in_urgent_interrupt() {
+            return Err(TimerError::UrgentContext);
+        }
+        if interrupt::in_interrupt() {
+            return Err(TimerError::InterruptContext);
+        }
+        with_runtime(|runtime| {
+            let now = TICK.load(Ordering::Relaxed);
+            runtime
+                .scheduler
+                .start_timer(&self.handle, mode, ticks, callback, now)
+        })
+    }
+
+    /// Stops this timer while keeping its slot bound to this handle.
+    pub fn stop(&self) -> Result<(), TimerError> {
+        if interrupt::in_urgent_interrupt() {
+            return Err(TimerError::UrgentContext);
+        }
+        if interrupt::in_interrupt() {
+            return Err(TimerError::InterruptContext);
+        }
+        with_runtime(|runtime| runtime.scheduler.stop_timer(&self.handle))
+    }
+
+    /// Returns a read-only snapshot of this timer, or `None` if it has never
+    /// been started. Urgent context returns `None` without touching runtime
+    /// state.
+    pub fn info(&self) -> Option<TimerInfo> {
+        if interrupt::in_urgent_interrupt() {
+            return None;
+        }
+        with_runtime(|runtime| runtime.scheduler.timer_info(&self.handle))
+    }
+
+    /// Returns whether this timer is currently armed.
+    pub fn is_active(&self) -> bool {
+        self.info().is_some_and(|info| info.active)
+    }
+}
+
+impl Default for Timer {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 /// One-message coalescing wake channel for the async executor task.
 static ASYNC_WAKE_QUEUE: Queue<1> = Queue::new();
 
@@ -1121,6 +1275,7 @@ pub extern "C" fn nano_rx_pendsv_switch(current_sp: u32) -> u32 {
         let next = match action {
             PendingAction::Task(action) => runtime.scheduler.switch(current_sp, action, now),
             PendingAction::Block => runtime.scheduler.switch_blocked(current_sp, now),
+            PendingAction::Exit => runtime.scheduler.switch_exit(current_sp, now),
         };
         match next {
             Some((_id, sp)) => {
