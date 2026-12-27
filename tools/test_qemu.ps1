@@ -43,7 +43,8 @@ $images = @(
     @{ Name = 'qemu-preempt-overflow'; Marker = 'QEMU-PREEMPT-OVERFLOW RESULT: PASS' },
     @{ Name = 'qemu-preempt-priority'; Marker = 'QEMU-PREEMPT-PRIORITY RESULT: PASS' },
     @{ Name = 'qemu-preempt-mutex'; Marker = 'QEMU-PREEMPT-MUTEX RESULT: PASS' },
-    @{ Name = 'qemu-preempt-queue'; Marker = 'QEMU-PREEMPT-QUEUE RESULT: PASS' }
+    @{ Name = 'qemu-preempt-queue'; Marker = 'QEMU-PREEMPT-QUEUE RESULT: PASS' },
+    @{ Name = 'qemu-preempt-isr-sleep'; Marker = 'QEMU-PREEMPT-ISR-SLEEP RESULT: PASS' }
 )
 
 # Runs the MPS2 firmware under QEMU and captures combined stdout/stderr plus

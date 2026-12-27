@@ -4,15 +4,17 @@
 
 NANO-RX is a minimal `#![no_std]` RTOS. The repository contains one firmware
 target built for the QEMU **MPS2 AN386** machine (an Arm Cortex-M4 board model,
-not an x86 386), with eight images from the `firmware` package: `qemu-m3`
-(cooperative scenario), `qemu-preempt-yield` (preemptive yield/register test),
-`qemu-preempt-slice` (SysTick time-slicing test), `qemu-preempt-sleep`
-(preemptive sleep/wake and idle-WFI test), `qemu-preempt-overflow`
-(stack-overflow canary-detection test), `qemu-preempt-priority`
-(fixed-priority preemption test), `qemu-preempt-mutex` (blocking mutex
-priority-inheritance test), and `qemu-preempt-queue` (blocking queue and
-ISR-safe send test). The earlier STM32F446RE examples, hardware crate, and
-auxiliary test images were removed.
+not an x86 386), with nine images from the `firmware` package:
+`qemu-preempt-priority` (fixed-priority preemption test),
+`qemu-preempt-mutex` (blocking mutex priority-inheritance test),
+`qemu-preempt-queue` (blocking queue and ISR-safe send test),
+`qemu-preempt-isr-sleep` (ISR send preserves a recorded sleep test),
+`qemu-preempt-sleep` (preemptive sleep/wake and idle-WFI test),
+`qemu-preempt-slice` (SysTick time-slicing test), `qemu-preempt-yield`
+(preemptive yield/register test), `qemu-preempt-overflow` (stack-overflow
+canary-detection test), and the cooperative compatibility image `qemu-m3`.
+The earlier STM32F446RE examples, hardware crate, and auxiliary test images
+were removed.
 
 Milestone 4 provides:
 
@@ -59,8 +61,9 @@ pass. None of the images has been executed in QEMU in this environment because
 `qemu-system-arm` is not installed. Separately, the user reported that
 `qemu-m3`, `qemu-preempt-yield`, `qemu-preempt-slice`, and `qemu-preempt-sleep`
 pass in an external QEMU 8.2.2 run. `qemu-preempt-overflow`,
-`qemu-preempt-priority`, `qemu-preempt-mutex`, `qemu-preempt-queue`, and
-images changed afterward have not been run externally.
+`qemu-preempt-priority`, `qemu-preempt-mutex`, `qemu-preempt-queue`,
+`qemu-preempt-isr-sleep`, and images changed afterward have not been run
+externally.
 
 ## Layers
 
@@ -69,7 +72,7 @@ images changed afterward have not been run externally.
 | Kernel core | `kernel::{preempt, mutex, queue, stack, context, task, time, platform, notification, scheduler, executor, diag, selftest}` | Yes | Main preemptive scheduler state (`PreemptScheduler`) with fixed priorities, blocking mutex handoff/priority inheritance, and fixed-size queue blocking/wakeups; stack bounds/canary checks and initial frame layout; compatibility cooperative executor with round-robin scheduling, notifications, sleep/wake; diagnostics; self-tests. |
 | Cortex-M architecture | `cortex_m_arch::{boot, interrupt, idle, context, preempt, fault}` in `arch/cortex-m` | No (bare-metal ARM only) | VTOR setup, PRIMASK critical sections, `WFI`, `PendSV`/`SVCall` switching, main preemptive task runtime (`spawn`/`start`/`sleep`/`yield_now`/`on_tick`, `Mutex`, `Queue`, idle task, stack checks), fault/panic capture, panic handler, trampolines. |
 | MPS2 platform | `mps2_an386::{uart, timer, timer0, semihosting, selftest, ...}` in `platforms/mps2-an386` | No | Linker map, vector table, UART0 (including interrupt-masked console), SysTick, Timer0, semihosting, platform self-tests. |
-| Firmware | `firmware/` (`qemu_m3`; binaries `qemu-preempt-priority`, `qemu-preempt-mutex`, `qemu-preempt-queue`, `qemu-preempt-sleep`, `qemu-preempt-slice`, `qemu-preempt-yield`, `qemu-preempt-overflow`, and compatibility image `qemu-m3`) | No | Boot preparation, self-test assembly, preemptive fixed-priority/mutex/queue/sleep/time-slice/yield/overflow scenarios, register probes, final checks and exit; cooperative compatibility scenario in `qemu-m3`. |
+| Firmware | `firmware/` (`qemu_m3`; binaries `qemu-preempt-priority`, `qemu-preempt-mutex`, `qemu-preempt-queue`, `qemu-preempt-isr-sleep`, `qemu-preempt-sleep`, `qemu-preempt-slice`, `qemu-preempt-yield`, `qemu-preempt-overflow`, and compatibility image `qemu-m3`) | No | Boot preparation, self-test assembly, preemptive fixed-priority/mutex/queue/ISR-sleep/sleep/time-slice/yield/overflow scenarios, register probes, final checks and exit; cooperative compatibility scenario in `qemu-m3`. |
 
 Separation rules:
 
@@ -81,7 +84,7 @@ Separation rules:
 - `mps2-an386` is compiled only for bare-metal ARM. It defines the MPS2 memory
   map, 48-entry vector table, CMSDK UART0/Timer0, SysTick timebase, and
   semihosting exit.
-- `firmware` contains only the eight QEMU images described here. There are no
+- `firmware` contains only the nine QEMU images described here. There are no
   other firmware binaries.
 
 ## Main API: preemptive scheduler
@@ -245,8 +248,14 @@ runtime critical section.
 - `PreemptScheduler::queue_try_send` is non-blocking: it pushes or returns
   `QueueError::Full`, and on success wakes the highest-priority blocked
   receiver. The arch `Queue::send_from_isr`/`try_send` wrappers call it under
-  the same PRIMASK critical section as thread operations and `PendSV`, and pend
-  `PendSV` only when a receiver was woken.
+  the same PRIMASK critical section as thread operations and `PendSV`, and when
+  a receiver was woken they only set the `PendSV` pending bit; they never write
+  `pending_action`. A send from an interrupt can therefore wake a receiver
+  without overwriting a `Sleep` or `Yield` action that the interrupted task
+  already recorded before `PendSV` ran. The only other interrupt-context
+  scheduler hook, `on_tick`, also only sets the `PendSV` pending bit; mutex and
+  blocking queue operations reject interrupt context before touching
+  `pending_action`.
 - `cortex_m_arch::preempt::Queue<CAP>` wraps `MessageQueue<CAP>`. Blocking
   `send`/`receive` loop: each iteration runs the scheduler operation under
   `interrupt::free`; a blocked attempt pends `PendSV` with
@@ -487,7 +496,39 @@ then spawns two tasks on static 4 KiB stacks sharing a fixed-capacity
   checks, blocking-send completion, and the 12 self-tests. All queue and
   scheduler accesses, including the Timer0 send and `PendSV`, run with
   interrupts masked through the runtime critical section so an interrupt send
-  cannot race with a context switch.
+  cannot race with a context switch. While the scenario is not active (boot
+  self-tests), the Timer0 handler calls `mps2_an386::selftest::timer0_isr()`
+  and returns so `interrupt.timer0_nvic` passes.
+
+**QEMU execution status: NOT RUN in this environment (`qemu-system-arm` is not
+installed).**
+
+## Preemptive QEMU image: `qemu-preempt-isr-sleep`
+
+`qemu-preempt-isr-sleep` boots through the shared preparation and 12
+self-tests, then spawns HIGH (priority 2) and LOW (priority 0) on static 4 KiB
+stacks sharing a 1-message queue (`preempt::Queue<1>`):
+
+- `HIGH` runs first, sets the scenario active, and blocks receiving from the
+  empty queue.
+- `LOW` runs inside one `interrupt::free` critical section: it records the
+  current tick, arms the Timer0 handler, pends Timer0 through the NVIC, and
+  calls `preempt::sleep(50)`. Because interrupts are masked, the Timer0
+  handler cannot run until the `Sleep` action has been recorded and `PendSV`
+  has been pended.
+- After the critical section, Timer0 has higher priority than `PendSV`, so the
+  Timer0 handler runs first. It calls `send_from_isr`, which enqueues the
+  message and wakes blocked `HIGH`. The interrupt path only sets the `PendSV`
+  pending bit; it must not overwrite `pending_action`.
+- `PendSV` then applies `LOW`'s recorded `Sleep(50)`, switches to `HIGH`, and
+  `HIGH` receives the message, verifies it, and blocks receiving again.
+- `LOW` must resume only when the 50-tick deadline expires (with the idle task
+  running `WFI` in between). The image computes `wake - start` and passes only
+  if `LOW` slept at least 50 ticks, the ISR send succeeded, `HIGH` received the
+  message, and the 12 self-tests passed.
+- Before the `try_send` fix, `send_from_isr` overwrote the pending `Sleep` with
+  `Yield`, so `LOW` resumed immediately and the sleep check failed. After the
+  fix the image passes.
 
 **QEMU execution status: NOT RUN in this environment (`qemu-system-arm` is not
 installed).**
@@ -665,11 +706,11 @@ running the suite does not touch the application scheduler.
 | `timer.systick` | SysTick ENABLE/TICKINT/CLKSOURCE are set, reload matches, and a real SysTick interrupt advances time by at least 3 ticks. |
 | `interrupt.timer0_nvic` | Timer0 IRQ 8 stays pending while PRIMASK is set, is delivered exactly once after unmasking, and the handler clears the source. |
 
-All eight images (`qemu-m3`, `qemu-preempt-yield`, `qemu-preempt-slice`,
+All nine images (`qemu-m3`, `qemu-preempt-yield`, `qemu-preempt-slice`,
 `qemu-preempt-sleep`, `qemu-preempt-overflow`, `qemu-preempt-priority`,
-`qemu-preempt-mutex`, `qemu-preempt-queue`) run all 12 cases (6 kernel + 6
-MPS2) at boot and require 12 passed, 0 failed, 0 skipped before starting their
-scenario.
+`qemu-preempt-mutex`, `qemu-preempt-queue`, `qemu-preempt-isr-sleep`) run all
+12 cases (6 kernel + 6 MPS2) at boot and require 12 passed, 0 failed, 0 skipped
+before starting their scenario.
 
 ## Fault and panic reporting
 
@@ -751,7 +792,7 @@ the exit status to QEMU.
 | 4. Timebase and self-tests | SysTick starts at 1 ms; the 6 kernel + 6 MPS2 platform cases run. |
 | 5. Readiness gate | `report.ready()` must be true. Otherwise the report has printed `System Status: FAULT` or `DEGRADED`; `BOOT FAILED` is printed and QEMU exits 1 without starting the scheduler. |
 | 6. Diagnostics reset | `DIAGNOSTICS.reset_runtime_counters()` clears activity counters and task states while keeping the self-test summary. |
-| 7. Scenario | SysTick restarts at tick 0. `qemu-m3` runs the six-task cooperative scenario; the preemptive images spawn two tasks (four in `qemu-preempt-priority`, three in `qemu-preempt-mutex`, two in `qemu-preempt-queue`) and enter the first through `SVCall`/`PendSV` (yield, 1 ms slicing, sleep/wake with idle `WFI`, intentional canary damage, fixed-priority preemption with idle `WFI`, mutex priority inheritance, or blocking queue/ISR send). Each image prints its checks, its `RESULT: PASS`/`FAIL` marker, and exits 0/1 (the overflow image's custom reporter exits 0 only after validating the overflow report). |
+| 7. Scenario | SysTick restarts at tick 0. `qemu-m3` runs the six-task cooperative scenario; the preemptive images spawn two tasks (four in `qemu-preempt-priority`, three in `qemu-preempt-mutex`, two in `qemu-preempt-queue`, two in `qemu-preempt-isr-sleep`) and enter the first through `SVCall`/`PendSV` (yield, 1 ms slicing, sleep/wake with idle `WFI`, intentional canary damage, fixed-priority preemption with idle `WFI`, mutex priority inheritance, blocking queue/ISR send, or ISR send preserving a recorded sleep). Each image prints its checks, its `RESULT: PASS`/`FAIL` marker, and exits 0/1 (the overflow image's custom reporter exits 0 only after validating the overflow report). |
 | 8. Fatal error | Structured `[FAULT]`/`[STACK OVERFLOW]`/`[PANIC]` report, diagnostics record, then semihosting nonzero exit (or park in `WFI`). Never returns. |
 
 ## MPS2 AN386 platform details
@@ -825,7 +866,7 @@ safety comment.
 | `arch/cortex-m/src/context.rs` | `global_asm!` PendSV/SVCall/start-first-task context switch | Assembly only saves/restores the documented task frame on PSP/MSP, reads/writes PSP, and calls the Rust scheduler with a saved PSP; `PendSV` has lowest priority. |
 | `arch/cortex-m/src/preempt.rs` | `UnsafeCell` runtime cell with `unsafe impl Sync`; static scheduler/pending-action/idle-context access; calling `nano_rx_start_first_task`; volatile canary read at the low word of a recorded stack; inline `mrs xpsr` to detect interrupt context | Single-core Cortex-M: every runtime access goes through `with_runtime`, which masks interrupts with PRIMASK, including PendSV and interrupt-context queue sends; the non-reentrant PendSV handler also enters through that critical section. The idle frame is built by `kernel::context` on the runtime's 8-byte-aligned static 1 KiB stack. The start assembly is called once with a frame built on a persistent task stack. Stack bounds come from a `&'static mut [u32]` moved into `spawn` or the runtime's static idle stack, so the 4-byte-aligned canary word remains valid and owned for the life of the program. `mrs xpsr` only reads the status register to inspect IPSR. |
 | `firmware/src/preempt_test.rs` | `global_asm!` register probes and calls into them | Assembly loads/checks `r4`..`r11` and `s16`..`s31`, reads 16 words from the static `FP_PATTERN`, preserves all callee-saved registers it uses, keeps the stack 8-byte aligned, and calls only `nano_rx_yield_now` (or spins while preemptible). |
-| `firmware/src/bin/qemu-preempt-yield.rs`, `qemu-preempt-slice.rs`, `qemu-preempt-sleep.rs`, `qemu-preempt-overflow.rs`, `qemu-preempt-priority.rs`, `qemu-preempt-mutex.rs`, `qemu-preempt-queue.rs` | `static mut` task stacks borrowed with `addr_of_mut!` as `&'static mut [u32]`; in the overflow image, a raw pointer to the low word of `STACK_A` is written once by task A; the queue image calls `NVIC::unmask` for Timer0 after the platform self-test masked it | Each image runs once; each static 8-byte-aligned 4 KiB stack is borrowed exactly once in `main` and moved into `preempt::spawn`, which requires a `'static` borrow and owns it for the rest of the program. The overflow image's pointer is recorded before the move and is used only by task A to overwrite its own canary deliberately after `spawn` has returned. The queue image's `NVIC::unmask` enables only the Timer0 line (IRQ 8) it owns, and the handler clears the timer and never unmasks other interrupts. |
+| `firmware/src/bin/qemu-preempt-yield.rs`, `qemu-preempt-slice.rs`, `qemu-preempt-sleep.rs`, `qemu-preempt-overflow.rs`, `qemu-preempt-priority.rs`, `qemu-preempt-mutex.rs`, `qemu-preempt-queue.rs`, `qemu-preempt-isr-sleep.rs` | `static mut` task stacks borrowed with `addr_of_mut!` as `&'static mut [u32]`; in the overflow image, a raw pointer to the low word of `STACK_A` is written once by task A; the queue and ISR-sleep images call `NVIC::unmask` for Timer0 after the platform self-test masked it | Each image runs once; each static 8-byte-aligned 4 KiB stack is borrowed exactly once in `main` and moved into `preempt::spawn`, which requires a `'static` borrow and owns it for the rest of the program. The overflow image's pointer is recorded before the move and is used only by task A to overwrite its own canary deliberately after `spawn` has returned. The queue and ISR-sleep images' `NVIC::unmask` enables only the Timer0 line (IRQ 8) it owns, and the handler clears the timer and never unmasks other interrupts. |
 | `arch/cortex-m/src/fault.rs` | `SHCSR` write in `enable_configurable_faults`; `transmute` of stored reporter/exit hook pointers; `&*SCB::PTR` reads; `HardFault` `unsafe fn`; `global_asm!` trampolines | Called once at boot before interrupts; only the three enable bits are set. Hooks are stored only as valid function pointers and read with acquire ordering. SCB is a fixed core peripheral and only status registers are read. Trampolines only pass the stacked frame to Rust. |
 | `platforms/mps2-an386/src/lib.rs` | `unsafe impl InterruptNumber for Interrupt` | `Interrupt` is a fieldless enum of distinct MPS2 external interrupt numbers; `Timer0 = 8` matches QEMU's wiring. |
 | `platforms/mps2-an386/src/uart.rs` | Volatile MMIO reads/writes to UART0 | Fixed MPS2 AN386 peripheral at documented offsets; TX writes only after `TXFULL` clears. |
@@ -842,7 +883,7 @@ safety comment.
 | `kernel` | local | Hardware-independent, zero-unsafe kernel. |
 | `cortex-m-arch` | local | Cortex-M architecture support, compiled only for bare-metal ARM. Depends on `kernel`, `cortex-m`, and `cortex-m-rt`; `kernel` does not. |
 | `mps2-an386` | local | MPS2 AN386 platform drivers and self-tests, compiled only for bare-metal ARM. |
-| `qemu-m3` | local | The single firmware package in `firmware/`; binaries `qemu-m3`, `qemu-preempt-yield`, `qemu-preempt-slice`, `qemu-preempt-sleep`, `qemu-preempt-overflow`, `qemu-preempt-priority`, `qemu-preempt-mutex`, and `qemu-preempt-queue`. |
+| `qemu-m3` | local | The single firmware package in `firmware/`; binaries `qemu-m3`, `qemu-preempt-yield`, `qemu-preempt-slice`, `qemu-preempt-sleep`, `qemu-preempt-overflow`, `qemu-preempt-priority`, `qemu-preempt-mutex`, `qemu-preempt-queue`, and `qemu-preempt-isr-sleep`. |
 | `cortex-m` | 0.7.10 | Core peripherals (`SCB`, `SYST`), barriers, `interrupt::free`, `WFI`. |
 | `cortex-m-rt` | 0.7.7 | Vector table, reset handler, `.data`/`.bss` initialization, FPU enable, `#[entry]`, `#[exception]`, `link.x`. The `device` feature includes `device.x`. |
 

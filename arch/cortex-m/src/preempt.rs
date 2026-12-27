@@ -110,6 +110,19 @@ fn with_runtime<R>(f: impl FnOnce(&mut Runtime) -> R) -> R {
     })
 }
 
+/// Pends PendSV without changing the recorded pending action.
+///
+/// Must be called with interrupts masked (for example inside
+/// `interrupt::free` or `with_runtime`). Interrupt-context code that only
+/// wakes a task uses this instead of [`pend_action_locked`]: the interrupted
+/// task may already have recorded `Sleep` or `Yield` for the next PendSV, and
+/// overwriting `pending_action` would lose that action.
+fn pend_pendsv_locked() {
+    SCB::set_pendsv();
+    asm::dsb();
+    asm::isb();
+}
+
 /// Records `action` as the next PendSV action and pends PendSV.
 ///
 /// Must be called with interrupts masked (for example inside
@@ -117,9 +130,7 @@ fn with_runtime<R>(f: impl FnOnce(&mut Runtime) -> R) -> R {
 /// exception become visible atomically with respect to interrupt handlers.
 fn pend_action_locked(runtime: &mut Runtime, action: PendingAction) {
     runtime.pending_action = action;
-    SCB::set_pendsv();
-    asm::dsb();
-    asm::isb();
+    pend_pendsv_locked();
 }
 
 /// Records the current kernel tick and requests a reschedule.
@@ -498,20 +509,25 @@ impl<const CAP: usize> Queue<CAP> {
     ///
     /// Returns [`QueueError::Full`] if the queue is full, without changing task
     /// state. On success, if a receiver was blocked it is made ready and a
-    /// switch is pended so it can run after the interrupt returns.
+    /// switch is pended so it can run after the interrupt returns. Only the
+    /// PendSV pending bit is set; any pending action already recorded by the
+    /// interrupted task (for example a `Sleep`) is preserved.
     pub fn send_from_isr(&self, value: u32) -> Result<(), QueueError> {
         self.try_send(value)
     }
 
     /// Non-blocking send usable from thread or interrupt context.
     ///
-    /// Returns [`QueueError::Full`] if the queue is full.
+    /// Returns [`QueueError::Full`] if the queue is full. On success, a woken
+    /// receiver pends PendSV without overwriting the pending action, so a
+    /// send from an interrupt cannot lose a `Sleep` recorded just before the
+    /// interrupt.
     pub fn try_send(&self, value: u32) -> Result<(), QueueError> {
         cortex_m::interrupt::free(|_| {
             with_runtime(|runtime| {
                 let woke_receiver = runtime.scheduler.queue_try_send(&self.state, value)?;
                 if woke_receiver {
-                    pend_action_locked(runtime, PendingAction::Task(TaskAction::Yield));
+                    pend_pendsv_locked();
                 }
                 Ok(())
             })

@@ -1,7 +1,7 @@
 # Tests and Verification
 
 The project has three host-side verification layers, one emulator harness that
-is written but not yet executed, and one firmware package built as eight images:
+is written but not yet executed, and one firmware package built as nine images:
 
 1. **Host runtime/unit tests** in `tests/runtime/` and `kernel` exercise the
    hardware-independent kernel with a simulated clock and platform. The
@@ -9,16 +9,16 @@ is written but not yet executed, and one firmware package built as eight images:
    stack checks, sleep, mutex, queue); the executor tests cover the cooperative
    compatibility path.
 2. **Firmware self-tests** in `kernel` and `platforms/mps2-an386` are real
-   startup tests compiled into all eight images
+   startup tests compiled into all nine images
    (`qemu-preempt-priority`, `qemu-preempt-mutex`, `qemu-preempt-queue`,
-   `qemu-preempt-sleep`, `qemu-preempt-slice`, `qemu-preempt-yield`,
-   `qemu-preempt-overflow`, and the cooperative compatibility image
-   `qemu-m3`). The kernel cases also run
+   `qemu-preempt-isr-sleep`, `qemu-preempt-sleep`, `qemu-preempt-slice`,
+   `qemu-preempt-yield`, `qemu-preempt-overflow`, and the cooperative
+   compatibility image `qemu-m3`). The kernel cases also run
    as a host unit test; the MPS2 platform cases require MPS2 core registers,
    UART0, SysTick, and Timer0/NVIC.
 3. **Host image verification** in `tests/verify_image.ps1` checks the structure
    of each built `target/firmware/*.{elf,bin}`.
-4. **QEMU regression harness** in `tools/test_qemu.ps1` runs all eight
+4. **QEMU regression harness** in `tools/test_qemu.ps1` runs all nine
    `target/firmware/*.elf` images, checks output and exit code, and writes
    `target/qemu-results.log`. **It has not been executed against QEMU in this
    environment** because QEMU is not installed.
@@ -90,7 +90,7 @@ failure or overflow prints `FAULT`; no passes or a required skip prints
 
 ### Kernel cases (`KERNEL_CASES`)
 
-Run on the MPS2 target by all eight images; also run by
+Run on the MPS2 target by all nine images; also run by
 `kernel::selftest::tests::kernel_cases_pass_on_host`.
 
 | Case | Focus |
@@ -104,7 +104,7 @@ Run on the MPS2 target by all eight images; also run by
 
 ### MPS2 platform cases (`mps2_an386::selftest::CASES`)
 
-Run by all eight images after the kernel cases. They touch real core registers,
+Run by all nine images after the kernel cases. They touch real core registers,
 UART0, SysTick, and Timer0/NVIC.
 
 | Case | Focus |
@@ -163,6 +163,12 @@ passed, 0 failed, 0 skipped before running its scenario.
   blocking send to a full queue, highest-priority wakeups, and non-blocking
   Timer0 interrupt sends (full-queue error and waking a blocked receiver);
   final marker `QEMU-PREEMPT-QUEUE RESULT: PASS`.
+- `qemu-preempt-isr-sleep`: HIGH (2) blocks on an empty queue; LOW (0), inside
+  `interrupt::free`, pends Timer0 and calls `sleep(50)`. The Timer0 handler's
+  `send_from_isr` wakes HIGH but must only pend `PendSV` and preserve LOW's
+  recorded sleep, so LOW must resume at least 50 ticks later; final marker
+  `QEMU-PREEMPT-ISR-SLEEP RESULT: PASS`. Fails before the `try_send` fix and
+  passes after it.
 
 ## Host-side image verification
 
@@ -172,7 +178,7 @@ not a substitute for QEMU.
 
 ### Running
 
-Build and verify all eight images:
+Build and verify all nine images:
 
 ```powershell
 powershell -NoProfile -ExecutionPolicy Bypass -File .\tools\build.ps1
@@ -280,6 +286,7 @@ out, exited non-zero, or missed its marker.
 | `qemu-preempt-priority.elf` | Exit 0 | Same boot checks plus `QEMU-PREEMPT-PRIORITY RESULT: PASS` after the fixed-priority ordering, preemption, idle, and timing checks. |
 | `qemu-preempt-mutex.elf` | Exit 0 | Same boot checks plus `QEMU-PREEMPT-MUTEX RESULT: PASS` after the priority-inheritance, handoff, error, and event-order checks. |
 | `qemu-preempt-queue.elf` | Exit 0 | Same boot checks plus `QEMU-PREEMPT-QUEUE RESULT: PASS` after the blocking send/receive and Timer0 interrupt-send checks. |
+| `qemu-preempt-isr-sleep.elf` | Exit 0 | Same boot checks plus `QEMU-PREEMPT-ISR-SLEEP RESULT: PASS` after verifying the ISR send preserved LOW's recorded sleep for at least 50 ticks. |
 
 **Current status:** QEMU is not installed in this environment, so the harness
 has been syntax-checked and run only far enough to confirm it reports the
@@ -288,7 +295,7 @@ missing executable cleanly. It has not run any image and has not produced
 `qemu-preempt-yield`, `qemu-preempt-slice`, and `qemu-preempt-sleep` pass in an
 external QEMU 8.2.2 run; they have not been run in this environment.
 `qemu-preempt-overflow`, `qemu-preempt-priority`, `qemu-preempt-mutex`,
-`qemu-preempt-queue`, and images added/changed later are not covered by that
-external run. See
+`qemu-preempt-queue`, `qemu-preempt-isr-sleep`, and images added/changed later
+are not covered by that external run. See
 [DEVELOPMENT.md](../DEVELOPMENT.md#qemu-regression) for the exact command, flags,
 and expected output.
