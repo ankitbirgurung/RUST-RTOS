@@ -90,8 +90,9 @@ The runtime adds no heap:
   the canary at the low word, and records the task's fixed priority.
   `preempt::task_info` scans that fill
   pattern from the canary upward without writing memory. The latest tick
-  (`TICK`) and the `STARTED` flag are separate atomics in
-  `cortex_m_arch::preempt`.
+  (`TICK`), the `STARTED` flag, and the CPU-accounting baseline are in
+  `cortex_m_arch::preempt`; the platform `timer::init` resets the tick and
+  baseline through `preempt::reset_tick()` on every timer restart.
 - A `MutexState` (wrapped by `cortex_m_arch::preempt::Mutex`) is a small static
   value with an atomic owner word and a 32-bit waiter mask. No heap is used.
 - A `kernel::queue::MessageQueue<CAP>` (wrapped by
@@ -170,20 +171,20 @@ Measured from the release images built on `rustc 1.101.0` (see
 | Section | `qemu-m3` | `qemu-preempt-yield` | `qemu-preempt-slice` | `qemu-preempt-sleep` | `qemu-preempt-overflow` | `qemu-preempt-priority` | `qemu-preempt-mutex` | `qemu-preempt-queue` | `qemu-preempt-isr-sleep` | `nano-rx` | `qemu-capi` | Notes |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | --- |
 | `.vector_table` | 192 (`0xc0`) | 192 (`0xc0`) | 192 (`0xc0`) | 192 (`0xc0`) | 192 (`0xc0`) | 192 (`0xc0`) | 192 (`0xc0`) | 192 (`0xc0`) | 192 (`0xc0`) | 192 (`0xc0`) | 192 (`0xc0`) | 48 entries x 4 bytes at `0x0000_0000`. |
-| `.text` | 17980 (`0x463c`) | 16124 (`0x3efc`) | 16336 (`0x3fd0`) | 15984 (`0x3e70`) | 15524 (`0x3ca4`) | 16568 (`0x40b8`) | 17524 (`0x4474`) | 17384 (`0x43e8`) | 16460 (`0x404c`) | 22080 (`0x5640`) | 19724 (`0x4d0c`) | Reset/boot, kernel, architecture, MPS2 platform, firmware code; `nano-rx` adds the product shell, CPU reporting, demo, reboot, and shutdown; `qemu-capi` adds the C ABI and C demo object. |
+| `.text` | 17984 (`0x4640`) | 16124 (`0x3efc`) | 16336 (`0x3fd0`) | 15984 (`0x3e70`) | 15524 (`0x3ca4`) | 16568 (`0x40b8`) | 17524 (`0x4474`) | 17384 (`0x43e8`) | 16460 (`0x404c`) | 22076 (`0x563c`) | 19724 (`0x4d0c`) | Reset/boot, kernel, architecture, MPS2 platform, firmware code; `nano-rx` adds the product shell, CPU reporting, demo, reboot, and shutdown; `qemu-capi` adds the C ABI and C demo object. |
 | `.rodata` | 4368 (`0x1110`) | 3860 (`0xf14`) | 4000 (`0xfa0`) | 3908 (`0xf44`) | 3684 (`0xe64`) | 3888 (`0xf30`) | 3852 (`0xf0c`) | 3836 (`0xefc`) | 3812 (`0xee4`) | 4712 (`0x1268`) | 3644 (`0xe3c`) | Strings, test names, and tables. |
 | `.gnu.sgstubs` | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | No secure gateway veneers. |
 | `.data` | 108 (`0x6c`) | 108 (`0x6c`) | 108 (`0x6c`) | 108 (`0x6c`) | 112 (`0x70`) | 112 (`0x70`) | 124 (`0x7c`) | 108 (`0x6c`) | 108 (`0x6c`) | 116 (`0x74`) | 108 (`0x6c`) | Kernel `DIAGNOSTICS`; overflow, priority, and mutex images add nonzero-initialized atomics; `nano-rx` adds the 8-byte `DEMO_LOCK`. |
 | `.bss` | 1432 (`0x598`) | 9648 (`0x25b0`) | 9640 (`0x25a8`) | 9660 (`0x25bc`) | 9620 (`0x2594`) | 17888 (`0x45e0`) | 13796 (`0x35e4`) | 9688 (`0x25d8`) | 9652 (`0x25b4`) | 22264 (`0x56f8`) | 10528 (`0x2920`) | Platform/firmware statics and runtime idle stack; preemptive images also include static 4 KiB task stacks (two in yield/slice/sleep/overflow/queue/isr-sleep, four in priority, three in mutex, five in `nano-rx`); `qemu-capi` has two 4 KiB C stacks, two 80-word stacks (minimum-stack task and validation), probe bytes, and C objects. |
 | `.uninit` | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | No uninitialized static data. |
-| **Flat binary (inspection only)** | **22648 (`0x5878`)** | **20284 (`0x4f3c`)** | **20636 (`0x509c`)** | **20192 (`0x4ee0`)** | **19512 (`0x4c38`)** | **20760 (`0x5118`)** | **21692 (`0x54bc`)** | **21520 (`0x5410`)** | **20572 (`0x505c`)** | **27100 (`0x69dc`)** | **23668 (`0x5c74`)** | QEMU loads the ELF, not these `.bin` files. |
-| **ELF file** | 624872 bytes on disk | 577120 bytes on disk | 579472 bytes on disk | 581636 bytes on disk | 573588 bytes on disk | 588876 bytes on disk | 544164 bytes on disk | 620048 bytes on disk | 605008 bytes on disk | 714424 bytes on disk | 634888 bytes on disk | Includes debug sections. |
+| **Flat binary (inspection only)** | **22652 (`0x587c`)** | **20284 (`0x4f3c`)** | **20636 (`0x509c`)** | **20192 (`0x4ee0`)** | **19512 (`0x4c38`)** | **20760 (`0x5118`)** | **21692 (`0x54bc`)** | **21520 (`0x5410`)** | **20572 (`0x505c`)** | **27096 (`0x69d8`)** | **23668 (`0x5c74`)** | QEMU loads the ELF, not these `.bin` files. |
+| **ELF file** | 628160 bytes on disk | 580384 bytes on disk | 582764 bytes on disk | 584900 bytes on disk | 576852 bytes on disk | 592144 bytes on disk | 547440 bytes on disk | 623312 bytes on disk | 608272 bytes on disk | 717668 bytes on disk | 638140 bytes on disk | Includes debug sections. |
 
 Section addresses:
 
 | Image | `.vector_table` | `.text` | `.rodata` | `.data` VMA / LMA | `.bss` | `.uninit` |
 | --- | --- | --- | --- | --- | --- | --- |
-| `qemu-m3` | `0x0000_0000` | `0x0000_00c0` | `0x0000_46fc` | `0x2000_0000` / `0x0000_580c` | `0x2000_0070` | `0x2000_0608` |
+| `qemu-m3` | `0x0000_0000` | `0x0000_00c0` | `0x0000_4700` | `0x2000_0000` / `0x0000_5810` | `0x2000_0070` | `0x2000_0608` |
 | `qemu-preempt-yield` | `0x0000_0000` | `0x0000_00c0` | `0x0000_3fbc` | `0x2000_0000` / `0x0000_4ed0` | `0x2000_0070` | `0x2000_2620` |
 | `qemu-preempt-slice` | `0x0000_0000` | `0x0000_00c0` | `0x0000_4090` | `0x2000_0000` / `0x0000_5030` | `0x2000_0070` | `0x2000_2618` |
 | `qemu-preempt-sleep` | `0x0000_0000` | `0x0000_00c0` | `0x0000_3f30` | `0x2000_0000` / `0x0000_4e74` | `0x2000_0070` | `0x2000_262c` |
@@ -192,13 +193,13 @@ Section addresses:
 | `qemu-preempt-mutex` | `0x0000_0000` | `0x0000_00c0` | `0x0000_4534` | `0x2000_0000` / `0x0000_5440` | `0x2000_0080` | `0x2000_3664` |
 | `qemu-preempt-queue` | `0x0000_0000` | `0x0000_00c0` | `0x0000_44a8` | `0x2000_0000` / `0x0000_53a4` | `0x2000_0070` | `0x2000_2648` |
 | `qemu-preempt-isr-sleep` | `0x0000_0000` | `0x0000_00c0` | `0x0000_410c` | `0x2000_0000` / `0x0000_4ff0` | `0x2000_0070` | `0x2000_2624` |
-| `nano-rx` | `0x0000_0000` | `0x0000_00c0` | `0x0000_5700` | `0x2000_0000` / `0x0000_6968` | `0x2000_0078` | `0x2000_5770` |
+| `nano-rx` | `0x0000_0000` | `0x0000_00c0` | `0x0000_56fc` | `0x2000_0000` / `0x0000_6964` | `0x2000_0078` | `0x2000_5770` |
 | `qemu-capi` | `0x0000_0000` | `0x0000_00c0` | `0x0000_4dcc` | `0x2000_0000` / `0x0000_5c08` | `0x2000_0070` | `0x2000_2990` |
 
 Notes on the table:
 
 - `llvm-size -B` reports:
-  - `qemu-m3`: `text = 22540`, `data = 108`, `bss = 1432`, `dec = 24080`.
+  - `qemu-m3`: `text = 22544`, `data = 108`, `bss = 1432`, `dec = 24084`.
   - `qemu-preempt-yield`: `text = 20176`, `data = 108`, `bss = 9648`,
     `dec = 29932`.
   - `qemu-preempt-slice`: `text = 20528`, `data = 108`, `bss = 9640`,
@@ -215,8 +216,8 @@ Notes on the table:
     `dec = 31208`.
   - `qemu-preempt-isr-sleep`: `text = 20464`, `data = 108`, `bss = 9652`,
     `dec = 30224`.
-  - `nano-rx`: `text = 26984`, `data = 116`, `bss = 22264`,
-    `dec = 49364`.
+  - `nano-rx`: `text = 26980`, `data = 116`, `bss = 22264`,
+    `dec = 49360`.
   - `qemu-capi`: `text = 23560`, `data = 108`, `bss = 10528`,
     `dec = 34196`.
   `llvm-size`'s `text` column includes `.vector_table`, `.text`, and `.rodata`,
@@ -237,7 +238,7 @@ Notes on the table:
 
 | Image | Image size | Region size | Free | Used |
 | --- | ---: | ---: | ---: | ---: |
-| `qemu-m3` | 22648 bytes (`0x5878`) | 4194304 bytes | 4171656 bytes | 0.540% |
+| `qemu-m3` | 22652 bytes (`0x587c`) | 4194304 bytes | 4171652 bytes | 0.540% |
 | `qemu-preempt-yield` | 20284 bytes (`0x4f3c`) | 4194304 bytes | 4174020 bytes | 0.484% |
 | `qemu-preempt-slice` | 20636 bytes (`0x509c`) | 4194304 bytes | 4173668 bytes | 0.492% |
 | `qemu-preempt-sleep` | 20192 bytes (`0x4ee0`) | 4194304 bytes | 4174112 bytes | 0.481% |
@@ -246,7 +247,7 @@ Notes on the table:
 | `qemu-preempt-mutex` | 21692 bytes (`0x54bc`) | 4194304 bytes | 4172612 bytes | 0.517% |
 | `qemu-preempt-queue` | 21520 bytes (`0x5410`) | 4194304 bytes | 4172784 bytes | 0.513% |
 | `qemu-preempt-isr-sleep` | 20572 bytes (`0x505c`) | 4194304 bytes | 4173732 bytes | 0.490% |
-| `nano-rx` | 27100 bytes (`0x69dc`) | 4194304 bytes | 4167204 bytes | 0.646% |
+| `nano-rx` | 27096 bytes (`0x69d8`) | 4194304 bytes | 4167208 bytes | 0.646% |
 | `qemu-capi` | 23668 bytes (`0x5c74`) | 4194304 bytes | 4170636 bytes | 0.564% |
 
 ### RAM

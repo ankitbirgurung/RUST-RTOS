@@ -56,8 +56,12 @@ The kernel, UART shell, C ABI, and v0.1.0 product stages provide:
    `STACK_FILL_PATTERN`, and `preempt::task_count`/`preempt::task_info` report
    ID, state, base/effective priority, per-task CPU ticks, and fill-pattern peak
    stack use without mutating scheduler state. The Cortex-M `PendSV` path
-   attributes elapsed ticks to the outgoing task or to idle, and
-   `preempt::idle_cpu_ticks()` exposes idle ticks.
+   attributes elapsed ticks to the outgoing task or to idle, rejects backwards
+   or wrapped deltas, and `preempt::idle_cpu_ticks()` exposes idle ticks. The
+   MPS2 `timer::init` resets both the platform tick counter and the kernel tick
+   baseline through `preempt::reset_tick()`, so restarting the timer before the
+   scheduler starts cannot leave stale boot self-test ticks in the accounting
+   baseline.
 10. An interrupt-driven UART0 receive path and a no-heap product shell:
     the `UART0RX` handler queues bytes with `Queue::send_from_isr` and counts
     drops/overruns; the shell task blocks on that queue and serves `help`,
@@ -82,7 +86,7 @@ ownership, notification-based preemptive blocking, SMP, dynamic allocation,
 stack guards or MPU protection (overflow is only detected after the fact),
 filesystems, networking, a bootloader, or motor control.
 
-**Verification status:** host tests (106: 70 kernel unit + 36 integration),
+**Verification status:** host tests (107: 71 kernel unit + 36 integration),
 formatting, host clippy, target clippy, target compilation, host-side image
 verification, the C ABI layout checks, and packaging checks pass. The v0.1.0
 images have **not** been executed in QEMU in this environment because
@@ -101,7 +105,7 @@ the current v0.1.0 images are **NOT RUN** here or externally.
 | --- | --- | --- | --- |
 | Kernel core | `kernel::{preempt, mutex, queue, stack, shell, context, task, time, platform, notification, scheduler, executor, diag, selftest}` | Yes | Main preemptive scheduler state (`PreemptScheduler`) with fixed priorities, blocking mutex handoff/priority inheritance, and fixed-size queue blocking/wakeups; read-only task snapshots with per-task CPU ticks and fill-pattern stack high-water marks; stack bounds/canary checks and initial frame layout; fixed-buffer shell line editor/parser for all product commands; compatibility cooperative executor with round-robin scheduling, notifications, sleep/wake; diagnostics; self-tests. |
 | Cortex-M architecture | `cortex_m_arch::{boot, interrupt, idle, context, preempt, fault}` in `arch/cortex-m` | No (bare-metal ARM only) | VTOR setup, PRIMASK critical sections, `WFI`, `PendSV`/`SVCall` switching, main preemptive task runtime (`spawn`/`start`/`sleep`/`yield_now`/`on_tick`, `Mutex`, `Queue`, task snapshots, per-task/idle CPU tick accounting, idle task, stack checks), system reset, fault/panic capture, panic handler, trampolines. |
-| MPS2 platform | `mps2_an386::{uart, timer, timer0, semihosting, selftest, ...}` in `platforms/mps2-an386` | No | Linker map, vector table, UART0 (polled TX plus RX interrupt primitives, including interrupt-masked console), SysTick, Timer0, semihosting, platform self-tests. |
+| MPS2 platform | `mps2_an386::{uart, timer, timer0, semihosting, selftest, ...}` in `platforms/mps2-an386` | No | Linker map, vector table, UART0 (polled TX plus RX interrupt primitives, including interrupt-masked console), SysTick (whose `init` also resets the preemptive kernel tick baseline), Timer0, semihosting, platform self-tests. |
 | C ABI | `capi` (`nano_rx_capi`; `src/lib.rs`, `src/layout.rs`, `build.rs`), public header `include/nano_rx.h` | No (bare-metal ARM only) | `extern "C"` task create/start, sleep, yield, mutex, and queue functions with status codes, pointer/stack/entry validation, interrupt-context rejection, compile-time layout asserts, and a build-time Arm GCC C11 layout probe. |
 | Firmware | `firmware/` (`qemu_m3`; binaries `nano-rx`, `qemu-preempt-priority`, `qemu-preempt-mutex`, `qemu-preempt-queue`, `qemu-preempt-isr-sleep`, `qemu-preempt-sleep`, `qemu-preempt-slice`, `qemu-preempt-yield`, `qemu-preempt-overflow`, `qemu-capi`, and compatibility image `qemu-m3`) | No | Boot preparation, compact product boot and silent self-test path, full self-test reporting for regression images, interrupt-driven UART0 RX queue and counters, product shell with CPU accounting, producer/consumer queue+mutex demo, reboot, and shutdown, preemptive fixed-priority/mutex/queue/ISR-sleep/sleep/time-slice/yield/overflow scenarios, C ABI demo tasks and Timer0 hook in `firmware/csrc/qemu_capi_demo.c`, register probes, final checks and exit; cooperative compatibility scenario in `qemu-m3`. |
 
@@ -158,6 +162,7 @@ preempt::start();
 | `preempt::start()` / `preempt::try_start()` | Initialize the idle stack, select the highest-priority ready task, and enter it through `SVCall`; `start` panics on failure, while `try_start` returns `StartError::NoReadyTask` or `StartError::InvalidIdleStack` without entering a task. `try_start` sets the started state and selects the first task under the runtime critical section with interrupts still masked, then calls the start-first-task assembly while PRIMASK remains set (restoring the original PRIMASK on failure). |
 | `preempt::yield_now()` / `preempt::sleep(ticks)` | Return `Result<(), TaskContextError>`. With a running task, pend `PendSV` to yield or sleep for `ticks` (clamped to `MAX_SLEEP_TICKS`; zero acts as yield). Before the scheduler has selected a task (including all calls before `start`/`try_start`), return `Err(TaskContextError::NoRunningTask)` without pending `PendSV` or changing the pending action. |
 | `preempt::on_tick(now)` | Single SysTick hook: record the tick for deadlines/`preempt::now()` and pend `PendSV`; ticks before the first task starts only record the tick. |
+| `preempt::reset_tick()` | Reset the recorded kernel tick and CPU-accounting baseline to zero; called by platform timer initialization before the scheduler starts so restarted timer ticks and kernel ticks stay synchronized. |
 | `preempt::Mutex` | Blocking mutex with priority inheritance and owner-only unlock; recursive/nested lock, non-owner unlock, and interrupt-context operations return `MutexError` values. |
 | `preempt::Queue<CAP>` | Fixed-capacity `u32` message queue: blocking `send`/`receive`, non-blocking ISR-safe `send_from_isr`/`try_send` (`QueueError::Full` when full); blocking calls from interrupt context return `QueueError::InterruptContext`. |
 | `preempt::now()`, `preempt::idle_switches()` | Latest recorded tick and count of entries into the built-in idle `WFI` task. |
@@ -318,7 +323,10 @@ scheduler has a running task, and otherwise return `NoRunningTask` without
 pending `PendSV` or changing the pending action. The single SysTick hook
 `on_tick(now)` stores the platform's real tick count and pends `PendSV` so
 sleepers and time-sliced tasks are rescheduled. `now()` returns that value.
-`sleep` records a pending `Sleep` action before pending `PendSV`; `PendSV`
+`reset_tick()` clears both the recorded tick and the runtime's CPU-accounting
+baseline; the MPS2 `timer::init` calls it on every timer restart, so every
+image that reinitializes SysTick before starting the scheduler resets the
+kernel tick automatically. `sleep` records a pending `Sleep` action before pending `PendSV`; `PendSV`
 consumes the action inside the runtime critical section, reads the tick there,
 and passes it to `PreemptScheduler::switch`, which applies the action, calls
 `wake_expired` with that tick rather than zero, and selects the
@@ -751,7 +759,11 @@ enabled; the NVIC line is unmasked only by this image.
 CPU accounting is performed in `cortex_m_arch::preempt` at every `PendSV`
 entry: the elapsed ticks since the previous switch are added to the outgoing
 task's `cpu_ticks`, or to `idle_cpu_ticks` when the idle context was running.
-Counters wrap modulo `2^32`. The `tasks` command reads
+The elapsed value comes from `kernel::preempt::elapsed_ticks`, which uses a
+signed 32-bit difference: a normal `u32` tick wrap remains a small positive
+delta, while a backwards jump (for example a stale baseline of 7 followed by a
+restarted timer tick of 1) returns `None`, so accounting re-baselines instead
+of adding a huge wrapped delta. Counters wrap modulo `2^32`. The `tasks` command reads
 `preempt::task_count()`, `preempt::task_info()`, and `preempt::idle_cpu_ticks()`
 and prints each task's ID, state, base priority, `cpu=<ticks> ticks (<tenths>%)`,
 and peak stack use (`stack=used/total words (used / total bytes)`), followed by
@@ -777,14 +789,17 @@ Commands:
 
 `tools/run_shell.ps1` launches this image interactively. `tools/test_qemu.ps1`
 drives it through serial stdin/stdout pipes: it checks the short boot output,
-then sends `help` via a backspace-edited line (`helx\bp`), `version`, `uptime`,
-`tasks`, `errors`, `demo`, an unknown command, and an 80-character overlong
-line, checking each reply. It then runs `demo start`, polls `demo status` until
-produced and consumed are nonzero, stops the demo and checks the stopped
-counters, sends `reboot` and waits for a fresh banner and a prompt that answers
-`version`, and finally sends `shutdown` and requires QEMU to exit with status
-0. Windows QEMU stdio strips CR from redirected stdin, so the test feeds
-LF-terminated lines; CR and CRLF handling are covered by host tests.
+then immediately sends `tasks` followed by `uptime` and fails if any CPU
+percentage exceeds 100% or the sum of task plus idle ticks exceeds uptime. It
+then sends `help` via a backspace-edited line (`helx\bp`), `version`, `errors`,
+`demo`, an unknown command, and an 80-character overlong line, checking each
+reply. It then runs `demo start`, polls `demo status` until produced and
+consumed are nonzero, stops the demo and checks the stopped counters, sends
+`reboot` and waits for a fresh banner, immediately repeats the `tasks` plus
+`uptime` CPU-accounting check, checks that the prompt answers `version`, and
+finally sends `shutdown` and requires QEMU to exit with status 0. Windows QEMU
+stdio strips CR from redirected stdin, so the test feeds LF-terminated lines;
+CR and CRLF handling are covered by host tests.
 
 **QEMU execution status: NOT RUN for the v0.1.0 stage in this environment
 (`qemu-system-arm` is not installed).** The user-reported external QEMU 8.2.2
@@ -1187,7 +1202,7 @@ safety comment.
 | --- | --- | --- |
 | `kernel` | local | Hardware-independent, zero-unsafe kernel. |
 | `cortex-m-arch` | local | Cortex-M architecture support, compiled only for bare-metal ARM. Depends on `kernel`, `cortex-m`, and `cortex-m-rt`; `kernel` does not. |
-| `mps2-an386` | local | MPS2 AN386 platform drivers and self-tests, compiled only for bare-metal ARM. |
+| `mps2-an386` | local | MPS2 AN386 platform drivers and self-tests, compiled only for bare-metal ARM. Depends on `kernel`, `cortex-m`, and `cortex-m-arch` (the timer driver resets the kernel tick baseline through `cortex_m_arch::preempt::reset_tick`). |
 | `capi` | local | C ABI (`nano_rx_capi`) over the Cortex-M preemptive runtime, compiled only for bare-metal ARM; header in `include/nano_rx.h`, build-time C11 layout probe via `arm-none-eabi-gcc`. |
 | `qemu-m3` | local | The single firmware package in `firmware/`; binaries `qemu-m3`, `qemu-preempt-yield`, `qemu-preempt-slice`, `qemu-preempt-sleep`, `qemu-preempt-overflow`, `qemu-preempt-priority`, `qemu-preempt-mutex`, `qemu-preempt-queue`, `qemu-preempt-isr-sleep`, `nano-rx`, and `qemu-capi`. |
 | Arm GNU Toolchain | 16.2.Rel1 (`arm-none-eabi-gcc 16.2.1`) | Build-time C compiler/archiver for the C ABI layout probe and `firmware/csrc/qemu_capi_demo.c`; located by `tools/build.ps1` or `ARM_NONE_EABI_GCC`/`ARM_NONE_EABI_AR`. |

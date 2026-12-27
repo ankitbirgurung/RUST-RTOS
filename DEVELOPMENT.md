@@ -4,8 +4,12 @@
 
 As of 2026-12-27:
 
-- Host workspace build, host tests (106: 70 kernel unit + 36 integration),
+- Host workspace build, host tests (107: 71 kernel unit + 36 integration),
   formatting, host clippy, and target clippy pass.
+- CPU-accounting tick reset is covered: the MPS2 `timer::init` resets the
+  platform tick counter and the preemptive kernel tick baseline together on
+  every timer restart; `kernel::preempt::elapsed_ticks` rejects backwards
+  deltas (host-tested with a stale baseline of 7 and a next tick of 1).
 - All eleven firmware images (`qemu-m3`, `qemu-preempt-yield`,
   `qemu-preempt-slice`, `qemu-preempt-sleep`, `qemu-preempt-overflow`,
   `qemu-preempt-priority`, `qemu-preempt-mutex`, `qemu-preempt-queue`,
@@ -40,11 +44,13 @@ As of 2026-12-27:
 - **The current v0.1.0 firmware images have not been executed in QEMU in this
   environment.** QEMU is not installed here. `tools/test_qemu.ps1` runs the
   ten exit-based images with a per-image timeout and drives the `nano-rx`
-  product image through serial stdin/stdout: short boot checks, `help` via a
-  backspace edit, `version`, `uptime`, `tasks` (five tasks plus idle CPU),
-  `errors`, `demo` usage, unknown/overlong input, `demo start`/progress/
-  `stop`/status, `reboot` back to a working prompt, and `shutdown` exiting
-  QEMU with status 0. It continues after failure and writes
+  product image through serial stdin/stdout: short boot checks, `tasks`
+  immediately after boot and after `reboot` with a following `uptime` (fails if
+  any CPU percentage exceeds 100% or task plus idle ticks exceed uptime),
+  `help` via a backspace edit, `version`, `errors`, `demo` usage,
+  unknown/overlong input, `demo start`/progress/`stop`/status, `reboot` back to
+  a working prompt, and `shutdown` exiting QEMU with status 0. It continues
+  after failure and writes
   `target/qemu-results.log`; it has been syntax-checked and fails cleanly when
   `qemu-system-arm` is missing, but its image-execution path has not run.
 - **User-reported external QEMU 8.2.2 results (separate from the above):** the
@@ -62,7 +68,7 @@ Verification levels are kept separate:
 
 | Level | What it means here | Status |
 | --- | --- | --- |
-| Host-tested | Hardware-independent kernel logic exercised on the host with `SimClock` and `TestPlatform`, plus unit tests for diagnostics, `FaultCode`, `RuntimeDiagnostics`, the self-test framework, initial task frames (including rounded-down tops for odd-word stacks), stack bounds/canary checks and fill-pattern peak scan, read-only task snapshots, per-task CPU tick accounting, preemptive scheduling state including fixed priorities, idle selection, real-tick wake-ups, blocking mutex state with priority inheritance, fixed-size message queues with blocking and non-blocking operations, and shell line editing/command parsing (including `version`, `reboot`, `shutdown`, and `demo` subcommands). | Passes (106 tests) |
+| Host-tested | Hardware-independent kernel logic exercised on the host with `SimClock` and `TestPlatform`, plus unit tests for diagnostics, `FaultCode`, `RuntimeDiagnostics`, the self-test framework, initial task frames (including rounded-down tops for odd-word stacks), stack bounds/canary checks and fill-pattern peak scan, read-only task snapshots, per-task CPU tick accounting (including rejection of a stale baseline of 7 followed by tick 1), preemptive scheduling state including fixed priorities, idle selection, real-tick wake-ups, blocking mutex state with priority inheritance, fixed-size message queues with blocking and non-blocking operations, and shell line editing/command parsing (including `version`, `reboot`, `shutdown`, and `demo` subcommands). | Passes (107 tests) |
 | Target-compiled | `qemu-m3`, `qemu-preempt-yield`, `qemu-preempt-slice`, `qemu-preempt-sleep`, `qemu-preempt-overflow`, `qemu-preempt-priority`, `qemu-preempt-mutex`, `qemu-preempt-queue`, `qemu-preempt-isr-sleep`, `nano-rx`, and `qemu-capi` compiled and linked for `thumbv7em-none-eabihf`; ELF/BIN structurally verified on host against the MPS2 map; C ABI layout probe and C demo compiled with Arm GNU GCC 16.2.1. | Passes |
 | Disassembly-inspected | `PendSV`/`SVCall`/start-first-task code in `qemu-preempt-sleep.elf`, `qemu-preempt-overflow.elf`, `qemu-preempt-priority.elf`, and `qemu-preempt-mutex.elf` inspected with `llvm-objdump`; `qemu-capi` ABI symbols, Thumb function-pointer constants, and C object isolation checked with `llvm-nm`/`llvm-objdump`/`arm-none-eabi-readelf`; `task_min` inspected as a frameless flag-store/spin loop. | Passes (static inspection only) |
 | QEMU-verified | Current `.elf` images executed under `qemu-system-arm` and checked by `tools/test_qemu.ps1`. | **NOT RUN** for the v0.1.0 stage here (QEMU not installed). User-reported external QEMU 8.2.2 run on the prior stage: all ten exit-based images then present (`qemu-m3`, `qemu-preempt-yield`, `qemu-preempt-slice`, `qemu-preempt-sleep`, `qemu-preempt-overflow`, `qemu-preempt-priority`, `qemu-preempt-mutex`, `qemu-preempt-queue`, `qemu-preempt-isr-sleep`, and `qemu-capi`) passed three runs each. The current v0.1.0 product and regression images are NOT RUN here or externally. |
@@ -179,7 +185,10 @@ Target gating:
   `cortex-m`/`cortex-m-rt` dependencies and compiles with
   `#![forbid(unsafe_code)]`.
 - `platforms/mps2-an386` is `#![cfg(target_arch = "arm")]` and has bare-metal
-  target dependencies only; on the host it is an empty crate.
+  target dependencies only (`cortex-m`, `cortex-m-arch`, `kernel`); on the host
+  it is an empty crate. Its timer driver calls
+  `cortex_m_arch::preempt::reset_tick` so every timer restart resets the kernel
+  tick baseline automatically.
 - `capi` is `#![cfg(all(target_arch = "arm", target_os = "none"))]` and has
   bare-metal target dependencies only; on the host it is an empty crate.
 - `firmware`'s library is `#![cfg(target_os = "none")]`; its binary requires
@@ -258,7 +267,7 @@ Run all host tests with:
 cargo test --workspace --locked
 ```
 
-This runs **106 tests**: 70 unit tests inside `kernel` and 36 integration tests
+This runs **107 tests**: 71 unit tests inside `kernel` and 36 integration tests
 in `tests/runtime/`. The integration package has no library or binary; it
 declares six test targets:
 
@@ -271,7 +280,7 @@ declares six test targets:
 | `tests/runtime/tests/sleep_wake_tests.rs` | Exact deadline expiry, simultaneous sleeping wake-ups in round-robin order, mixed timer/notification wake-ups, idle with only waiting tasks, zero-tick sleep as yield, deadline anchored at action application rather than poll start. |
 | `tests/runtime/tests/timer_tests.rs` | Tick/ms conversion and saturation, `MAX_SLEEP_TICKS` clamp, deadline wraparound arithmetic, full sleep across `u32` wrap, exact deadline boundary, mixed long/short deadlines, `MAX_SLEEP_TICKS`/`2^31`/`u32::MAX` boundary clamping, and a `2^31`-tick sleep request clamped through the executor. |
 
-The 70 kernel unit tests cover:
+The 71 kernel unit tests cover:
 
 - `diag` (9): error-code round trips and severity, `FaultCode` round trips,
   mapping, and severity, fatal-error promotion to fault fields vs recoverable
@@ -290,7 +299,7 @@ The 70 kernel unit tests cover:
   1023, and 1024 words while leaving room for the canary and one full PendSV
   save (79 words is rejected by `spawn`/the ABI minimum even though the frame
   itself still fits after rounding).
-- `preempt` (17): `PreemptScheduler` start/switch rotation and saved SP tracking,
+- `preempt` (18): `PreemptScheduler` start/switch rotation and saved SP tracking,
   capacity/empty-start errors, per-task stack-bounds and priority registration,
   stack-check detection of a corrupted canary or out-of-bounds saved SP,
   sleep/deadline handling through `Schedule`, all-sleeping idle selection plus
@@ -303,8 +312,10 @@ The 70 kernel unit tests cover:
   nested, non-owner, and interrupt-context operations, queue blocking on empty
   receive/full send, highest-priority waiter wakeup, non-blocking send,
   rejection of blocking queue operations from interrupt context, read-only
-  `task_info` snapshots with fill-pattern stack peaks, and per-task CPU tick
-  accounting (including wrapping and unknown task IDs).
+  `task_info` snapshots with fill-pattern stack peaks, per-task CPU tick
+  accounting (including wrapping and unknown task IDs), and `elapsed_ticks`
+  rejecting a stale baseline of 7 followed by a restarted tick of 1 while still
+  accepting a real `u32` tick wrap.
 - `mutex` (2): owner/waiter bitmask round trips and rejection of out-of-range
   task IDs.
 - `queue` (2): FIFO ring-buffer behavior with wrap-around and full/empty
@@ -420,16 +431,19 @@ What the harness does:
    overall timeout (default 30 s). It waits for `NANO-RX READY`, checks the
    short product boot identification (`NANO-RX 0.1.0 (2026)`), the
    `Boot self-tests: 12 passed, 0 failed` summary, the prompt, and the absence
-   of per-test `[PASS]` lines. It then sends `help` via a backspace-edited line
-   (`helx\bp`), `version`, `uptime`, `tasks` (five tasks with CPU ticks and
-   percentages plus idle CPU), `errors`, `demo` usage, `bogus`, and an
-   80-character overlong line, waiting for each expected reply. Next it starts
-   the producer/consumer demo and polls `demo status` until produced and
-   consumed are nonzero, stops the demo, checks stopped status, sends `reboot`
-   and waits for a fresh banner/prompt, sends `version` to prove the prompt
-   works, and finally sends `shutdown` and requires QEMU to exit with status 0.
-   Lines are LF-terminated because QEMU's Windows stdio backend strips CR from
-   redirected stdin; CR and CRLF are covered by host unit tests.
+   of per-test `[PASS]` lines. Immediately after boot it sends `tasks` and then
+   `uptime`, failing if any of the six CPU percentages exceeds 100% or the sum
+   of task plus idle ticks exceeds the uptime read after `tasks`. It then sends
+   `help` via a backspace-edited line (`helx\bp`), `version`, `errors`, `demo`
+   usage, `bogus`, and an 80-character overlong line, waiting for each expected
+   reply. Next it starts the producer/consumer demo and polls `demo status`
+   until produced and consumed are nonzero, stops the demo, checks stopped
+   status, sends `reboot` and waits for a fresh banner/prompt, immediately
+   repeats the `tasks` plus `uptime` CPU-accounting check, sends `version` to
+   prove the prompt works, and finally sends `shutdown` and requires QEMU to
+   exit with status 0. Lines are LF-terminated because QEMU's Windows stdio
+   backend strips CR from redirected stdin; CR and CRLF are covered by host
+   unit tests.
 6. Writes the captured output, exit codes, and per-image/overall status to
    `target/qemu-results.log`, then fails if any image failed.
 
@@ -531,7 +545,9 @@ compatibility path):
   `help` reply (including `version`, `demo`, `reboot`, and `shutdown`),
   `NANO-RX 0.1.0` / `Release : 2026` version output, `Uptime: <n> ticks
   (<n> ms)`, `Tasks: 5` with CPU ticks/percentages for every task and an
-  `idle state=Idle` line, `Kernel errors: count=0` with `last error: none`/
+  `idle state=Idle` line (checked immediately after boot and after reboot,
+  with every percentage at most 100% and task plus idle ticks at most the
+  following `uptime` reading), `Kernel errors: count=0` with `last error: none`/
   `last fault: none` and `UART RX: dropped=0 overrun=0`, `usage: demo
   start|stop|status`, `unknown command: bogus`, and `error: line too long (max
   64 bytes)`. `demo start` runs the queue + mutex producer/consumer without
@@ -639,7 +655,7 @@ simulated time; neither replaces QEMU execution.
 
 Host-side implementation work is complete:
 
-1. The required release workspace build, 106 host tests, host clippy, fmt, and
+1. The required release workspace build, 107 host tests, host clippy, fmt, and
    target clippy pass.
 2. `qemu-m3`, `qemu-preempt-yield`, `qemu-preempt-slice`, `qemu-preempt-sleep`,
    `qemu-preempt-overflow`, `qemu-preempt-priority`, `qemu-preempt-mutex`,
@@ -666,11 +682,12 @@ Outstanding acceptance verification (not performed in this environment):
 1. Run `tools/test_qemu.ps1` with QEMU installed and record the results of all
    eleven images in `target/qemu-results.log`.
 2. Confirm the ten regression images still pass, and `nano-rx` answers `help`
-   (including backspace editing), `version`, `uptime`, `tasks` (five tasks plus
-   idle CPU usage), `errors`, `demo` usage, unknown, and overlong-line inputs;
-   `demo start` makes producer/consumer progress, `demo stop` stops it,
-   `reboot` returns to a fresh working prompt, and `shutdown` exits QEMU with
-   status 0.
+   (including backspace editing), `version`, `uptime`, `tasks` immediately
+   after boot and after reboot (five tasks plus idle CPU usage; no percentage
+   above 100% and task plus idle ticks no greater than the following uptime),
+   `errors`, `demo` usage, unknown, and overlong-line inputs; `demo start`
+   makes producer/consumer progress, `demo stop` stops it, `reboot` returns to
+   a fresh working prompt, and `shutdown` exits QEMU with status 0.
 3. Record tool versions, commands, results, and any deviations.
 
 QEMU execution must be reported separately from host tests and target

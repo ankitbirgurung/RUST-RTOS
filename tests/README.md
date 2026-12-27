@@ -41,7 +41,7 @@ Run all workspace tests from the repository root:
 cargo test --workspace --locked
 ```
 
-This runs **106 tests**: 70 unit tests inside `kernel` plus 36 integration tests
+This runs **107 tests**: 71 unit tests inside `kernel` plus 36 integration tests
 in `tests/runtime/`. The integration package has no library or binary; it
 declares six test targets:
 
@@ -54,14 +54,14 @@ declares six test targets:
 | `tests/runtime/tests/sleep_wake_tests.rs` | Exact deadline expiry, simultaneous sleeping wake-ups in round-robin order, mixed timer/notification wake-ups, idle with only waiting tasks, zero-tick sleep as yield, and deadline anchored at action application rather than poll start. |
 | `tests/runtime/tests/timer_tests.rs` | Tick/ms conversion and saturation, `MAX_SLEEP_TICKS` clamp, wraparound-safe deadline arithmetic, a full sleep across the `u32` wrap, the exact-deadline boundary, mixed long/short deadlines, `MAX_SLEEP_TICKS`/`2^31`/`u32::MAX` boundary clamping, and a `2^31`-tick sleep request clamped through the executor. |
 
-The 70 `kernel` unit tests are:
+The 71 `kernel` unit tests are:
 
 | Module | Count | Focus |
 | --- | ---: | --- |
 | `kernel::diag::tests` | 9 | Error-code round trips/severity, `FaultCode` round trips/mapping/severity, fatal-error promotion to fault fields, diagnostics error and fault recording, task-state snapshots, read-only snapshots with self-test summary, runtime counter reset preserving errors/faults/self-tests, boot banner identity, diagnostics report formatting. |
 | `kernel::selftest::tests` | 10 | Report counts/readiness, required vs optional skips, no-pass degradation, overflow as failure, runner output, `SelfTestRunner` reporting, `READY`/`DEGRADED`/`FAULT` status mapping, and `KERNEL_CASES` passing/repeatability on the host. |
 | `kernel::context::tests` | 5 | Initial extended-frame layout, ARMv7-M basic-before-FP offsets from stack top (`r0 -0x68`, `lr -0x54`, `pc -0x50`, `xPSR -0x4C`, `s0-s15 -0x48..-0x0C`, `FPSCR -0x08`, reserved `-0x04`, saved PSP top `-0xD0`), `EXC_RETURN`/`xPSR`/PC/argument values, 8-byte PSP alignment, top-of-stack placement, rejection of too-small or misaligned stacks, and rounding odd-word 8-byte-aligned stack tops down for stack sizes 79, 80, 81, 1023, and 1024 words while keeping room for the canary and one full PendSV save. |
-| `kernel::preempt::tests` | 17 | `PreemptScheduler` start/switch rotation and saved stack pointers, capacity/empty-start errors, per-task stack-bounds and priority registration, stack-check detection of corrupted canaries and out-of-bounds saved SPs, sleep/deadline handling through `Schedule`, selection of idle when all tasks sleep followed by wake-up at the real tick passed to `switch_from_idle`, highest-priority selection and preemption of a lower-priority task when a higher-priority sleeper wakes, round-robin rotation among equal priorities, priority 0 running ahead of idle while idle wakes the highest-priority ready task, blocking mutex acquisition with owner priority inheritance and highest-priority handoff, equal-priority tie-breaking by task ID, rejection of recursive, nested, non-owner, and interrupt-context operations, queue blocking on empty receive/full send, highest-priority waiter wakeup, non-blocking send, rejection of blocking queue operations from interrupt context, read-only `task_info` snapshots with fill-pattern stack peaks, and per-task CPU tick accounting (including wrapping and unknown task IDs). |
+| `kernel::preempt::tests` | 18 | `PreemptScheduler` start/switch rotation and saved stack pointers, capacity/empty-start errors, per-task stack-bounds and priority registration, stack-check detection of corrupted canaries and out-of-bounds saved SPs, sleep/deadline handling through `Schedule`, selection of idle when all tasks sleep followed by wake-up at the real tick passed to `switch_from_idle`, highest-priority selection and preemption of a lower-priority task when a higher-priority sleeper wakes, round-robin rotation among equal priorities, priority 0 running ahead of idle while idle wakes the highest-priority ready task, blocking mutex acquisition with owner priority inheritance and highest-priority handoff, equal-priority tie-breaking by task ID, rejection of recursive, nested, non-owner, and interrupt-context operations, queue blocking on empty receive/full send, highest-priority waiter wakeup, non-blocking send, rejection of blocking queue operations from interrupt context, read-only `task_info` snapshots with fill-pattern stack peaks, per-task CPU tick accounting (including wrapping and unknown task IDs), and `elapsed_ticks` rejecting a stale baseline of 7 with next tick 1 while accepting a real `u32` wrap. |
 | `kernel::mutex::tests` | 2 | Owner/waiter bitmask round trips and rejection of out-of-range task IDs. |
 | `kernel::queue::tests` | 2 | FIFO ring-buffer behavior with wrap-around and full/empty handling, and separate send/receive waiter masks with out-of-range ID rejection. |
 | `kernel::shell::tests` | 5 | Printable ASCII storage/echo up to 64 bytes, echo suppression for excess bytes, backspace/delete editing without underflow (discarding excess bytes before erasing visible text), CR/LF/CRLF single termination, overlong-line flagging and backspace recovery, and exact command parsing (including `version`, `reboot`, `shutdown`, and `demo start|stop|status`) with whitespace trimming and unknown commands. |
@@ -214,8 +214,11 @@ passed, 0 failed, 0 skipped before running its scenario.
   `reboot`, and `shutdown`. The producer/consumer demo uses a `Queue<8>` and a
   `Mutex`; the demo tasks never write to UART. `reboot` resets the Cortex-M and
   returns to a fresh prompt; `shutdown` exits QEMU with semihosting status 0.
-  The serial harness checks the short boot, commands, demo progress, reboot,
-  and shutdown.
+  MPS2 `timer::init` resets both the platform tick counter and the preemptive
+  kernel tick baseline on every timer restart, and CPU accounting rejects
+  backwards wrapped deltas. The serial harness checks the short boot, commands,
+  demo progress, reboot, and shutdown, including `tasks` immediately after boot
+  and after reboot followed by `uptime` to verify percentages and tick totals.
 
 ## Host-side image verification
 
@@ -335,7 +338,7 @@ out, exited non-zero, or missed its marker.
 | `qemu-preempt-queue.elf` | Exit 0 | Same boot checks plus `QEMU-PREEMPT-QUEUE RESULT: PASS` after the blocking send/receive and Timer0 interrupt-send checks. |
 | `qemu-preempt-isr-sleep.elf` | Exit 0 | Same boot checks plus `QEMU-PREEMPT-ISR-SLEEP RESULT: PASS` after verifying the ISR send preserved LOW's recorded sleep for at least 50 ticks. |
 | `qemu-capi.elf` | Exit 0 | Same boot checks plus `QEMU-CAPI RESULT: PASS` after the C tasks pass pre-start yield/sleep rejection, pointer/argument validation, task create/start (including a minimum 80-word stack task), sleep, yield, mutex, queue, Timer0 interrupt-context, full-queue, and wakeup checks with zero kernel errors. |
-| `nano-rx.elf` | Product run; exits 0 on `shutdown` | Short boot checks (`NANO-RX 0.1.0 (2026)`, `Boot self-tests: 12 passed, 0 failed`, `NANO-RX READY`, prompt, no per-test `[PASS]` lines), then serial-driven replies for backspace-edited `help`, `version`, `uptime`, `tasks` (5 tasks with CPU ticks/percentages plus idle CPU), `errors` (0 kernel errors, 0 dropped/overrun), `demo` usage, `bogus` (unknown), and an 80-character line (too long). `demo start` must be acknowledged; polling `demo status` must show running, nonzero produced/consumed, and a checksum; `demo stop` then status must show stopped with nonzero counters. `reboot` must return to a fresh banner and a prompt that answers `version`; `shutdown` must exit QEMU with status 0. Echo stops at 64 bytes; excess characters are not echoed. |
+| `nano-rx.elf` | Product run; exits 0 on `shutdown` | Short boot checks (`NANO-RX 0.1.0 (2026)`, `Boot self-tests: 12 passed, 0 failed`, `NANO-RX READY`, prompt, no per-test `[PASS]` lines), then `tasks` immediately after boot and after reboot followed by `uptime`; fail if any of the six percentages exceeds 100% or task plus idle ticks exceed uptime. Serial-driven replies for backspace-edited `help`, `version`, `errors` (0 kernel errors, 0 dropped/overrun), `demo` usage, `bogus` (unknown), and an 80-character line (too long). `demo start` must be acknowledged; polling `demo status` must show running, nonzero produced/consumed, and a checksum; `demo stop` then status must show stopped with nonzero counters. `reboot` must return to a fresh banner and prompt; `shutdown` must exit QEMU with status 0. Echo stops at 64 bytes; excess characters are not echoed. |
 
 The harness starts `nano-rx` with stdin/stdout pipes, sends commands one
 byte at a time with a short delay (QEMU's Windows stdio backend can drop input

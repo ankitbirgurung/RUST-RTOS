@@ -68,7 +68,7 @@ host and are not part of the flat binary.
 | Section | `qemu-m3` | `qemu-preempt-yield` | `qemu-preempt-slice` | `qemu-preempt-sleep` | `qemu-preempt-overflow` | `qemu-preempt-priority` | `qemu-preempt-mutex` | `qemu-preempt-queue` | `qemu-preempt-isr-sleep` | `nano-rx` | `qemu-capi` | Notes |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | --- |
 | `.vector_table` | 192 (`0xc0`) | 192 (`0xc0`) | 192 (`0xc0`) | 192 (`0xc0`) | 192 (`0xc0`) | 192 (`0xc0`) | 192 (`0xc0`) | 192 (`0xc0`) | 192 (`0xc0`) | 192 (`0xc0`) | 192 (`0xc0`) | 48 entries x 4 bytes at `0x0000_0000`. |
-| `.text` | 17980 (`0x463c`) | 16124 (`0x3efc`) | 16336 (`0x3fd0`) | 15984 (`0x3e70`) | 15524 (`0x3ca4`) | 16568 (`0x40b8`) | 17524 (`0x4474`) | 17384 (`0x43e8`) | 16460 (`0x404c`) | 22080 (`0x5640`) | 19724 (`0x4d0c`) | Reset/boot, kernel, architecture, MPS2 platform, scenario/probe/shell code; `nano-rx` adds CPU reporting, the producer/consumer demo, reboot, and shutdown; `qemu-capi` adds the C ABI and C demo object. |
+| `.text` | 17984 (`0x4640`) | 16124 (`0x3efc`) | 16336 (`0x3fd0`) | 15984 (`0x3e70`) | 15524 (`0x3ca4`) | 16568 (`0x40b8`) | 17524 (`0x4474`) | 17384 (`0x43e8`) | 16460 (`0x404c`) | 22076 (`0x563c`) | 19724 (`0x4d0c`) | Reset/boot, kernel, architecture, MPS2 platform, scenario/probe/shell code; `nano-rx` adds CPU reporting, the producer/consumer demo, reboot, and shutdown; `qemu-capi` adds the C ABI and C demo object. |
 | `.rodata` | 4368 (`0x1110`) | 3860 (`0xf14`) | 4000 (`0xfa0`) | 3908 (`0xf44`) | 3684 (`0xe64`) | 3888 (`0xf30`) | 3852 (`0xf0c`) | 3836 (`0xefc`) | 3812 (`0xee4`) | 4712 (`0x1268`) | 3644 (`0xe3c`) | Formatting strings, test names, diagnostics tables, shell help/command text, C expected values. |
 | `.gnu.sgstubs` | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | No secure gateway veneers. |
 | `.data` | 108 (`0x6c`) | 108 (`0x6c`) | 108 (`0x6c`) | 108 (`0x6c`) | 112 (`0x70`) | 112 (`0x70`) | 124 (`0x7c`) | 108 (`0x6c`) | 108 (`0x6c`) | 116 (`0x74`) | 108 (`0x6c`) | Kernel `DIAGNOSTICS` block with nonzero initial values; overflow, priority, and mutex images add nonzero-initialized atomics; `nano-rx` adds the 8-byte `DEMO_LOCK` mutex. |
@@ -79,14 +79,14 @@ host and are not part of the flat binary.
 
 | Metric | `qemu-m3` | `qemu-preempt-yield` | `qemu-preempt-slice` | `qemu-preempt-sleep` | `qemu-preempt-overflow` | `qemu-preempt-priority` | `qemu-preempt-mutex` | `qemu-preempt-queue` | `qemu-preempt-isr-sleep` | `nano-rx` | `qemu-capi` |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| Flat binary (`.bin`, inspection only) | 22648 bytes (`0x5878`) | 20284 bytes (`0x4f3c`) | 20636 bytes (`0x509c`) | 20192 bytes (`0x4ee0`) | 19512 bytes (`0x4c38`) | 20760 bytes (`0x5118`) | 21692 bytes (`0x54bc`) | 21520 bytes (`0x5410`) | 20572 bytes (`0x505c`) | 27100 bytes (`0x69dc`) | 23668 bytes (`0x5c74`) |
-| ELF on disk (`.elf`) | 624872 bytes | 577120 bytes | 579472 bytes | 581636 bytes | 573588 bytes | 588876 bytes | 544164 bytes | 620048 bytes | 605008 bytes | 714424 bytes | 634888 bytes |
-| `llvm-size -B` `text` | 22540 | 20176 | 20528 | 20084 | 19400 | 20648 | 21568 | 21412 | 20464 | 26984 | 23560 |
+| Flat binary (`.bin`, inspection only) | 22652 bytes (`0x587c`) | 20284 bytes (`0x4f3c`) | 20636 bytes (`0x509c`) | 20192 bytes (`0x4ee0`) | 19512 bytes (`0x4c38`) | 20760 bytes (`0x5118`) | 21692 bytes (`0x54bc`) | 21520 bytes (`0x5410`) | 20572 bytes (`0x505c`) | 27096 bytes (`0x69d8`) | 23668 bytes (`0x5c74`) |
+| ELF on disk (`.elf`) | 628160 bytes | 580384 bytes | 582764 bytes | 584900 bytes | 576852 bytes | 592144 bytes | 547440 bytes | 623312 bytes | 608272 bytes | 717668 bytes | 638140 bytes |
+| `llvm-size -B` `text` | 22544 | 20176 | 20528 | 20084 | 19400 | 20648 | 21568 | 21412 | 20464 | 26980 | 23560 |
 | `llvm-size -B` `data` | 108 | 108 | 108 | 108 | 112 | 112 | 124 | 108 | 108 | 116 | 108 |
 | `llvm-size -B` `bss` | 1432 | 9648 | 9640 | 9660 | 9620 | 17888 | 13796 | 9688 | 9652 | 22264 | 10528 |
-| `llvm-size -B` `dec` | 24080 | 29932 | 30276 | 29852 | 29132 | 38648 | 35488 | 31208 | 30224 | 49364 | 34196 |
+| `llvm-size -B` `dec` | 24084 | 29932 | 30276 | 29852 | 29132 | 38648 | 35488 | 31208 | 30224 | 49360 | 34196 |
 | Code region used of 4194304 bytes | 0.540% | 0.484% | 0.492% | 0.481% | 0.465% | 0.495% | 0.517% | 0.513% | 0.490% | 0.646% | 0.564% |
-| Code region free | 4171656 bytes | 4174020 bytes | 4173668 bytes | 4174112 bytes | 4174792 bytes | 4173544 bytes | 4172612 bytes | 4172784 bytes | 4173732 bytes | 4167204 bytes | 4170636 bytes |
+| Code region free | 4171652 bytes | 4174020 bytes | 4173668 bytes | 4174112 bytes | 4174792 bytes | 4173544 bytes | 4172612 bytes | 4172784 bytes | 4173732 bytes | 4167208 bytes | 4170636 bytes |
 | Static RAM (`.data` + `.bss` + `.uninit`) | 1540 bytes | 9756 bytes | 9748 bytes | 9768 bytes | 9732 bytes | 18000 bytes | 13920 bytes | 9796 bytes | 9760 bytes | 22380 bytes | 10636 bytes |
 | RAM free before stack (of 4194304) | 4192764 bytes | 4184548 bytes | 4184556 bytes | 4184536 bytes | 4184572 bytes | 4176304 bytes | 4180384 bytes | 4184508 bytes | 4184544 bytes | 4171924 bytes | 4183668 bytes |
 
@@ -95,7 +95,7 @@ region):
 
 | Image | `.vector_table` | `.text` | `.rodata` | `.data` VMA / LMA | `.bss` |
 | --- | --- | --- | --- | --- | --- |
-| `qemu-m3` | `0x0000_0000` | `0x0000_00c0` | `0x0000_46fc` | `0x2000_0000` / `0x0000_580c` | `0x2000_0070` |
+| `qemu-m3` | `0x0000_0000` | `0x0000_00c0` | `0x0000_4700` | `0x2000_0000` / `0x0000_5810` | `0x2000_0070` |
 | `qemu-preempt-yield` | `0x0000_0000` | `0x0000_00c0` | `0x0000_3fbc` | `0x2000_0000` / `0x0000_4ed0` | `0x2000_0070` |
 | `qemu-preempt-slice` | `0x0000_0000` | `0x0000_00c0` | `0x0000_4090` | `0x2000_0000` / `0x0000_5030` | `0x2000_0070` |
 | `qemu-preempt-sleep` | `0x0000_0000` | `0x0000_00c0` | `0x0000_3f30` | `0x2000_0000` / `0x0000_4e74` | `0x2000_0070` |
@@ -104,7 +104,7 @@ region):
 | `qemu-preempt-mutex` | `0x0000_0000` | `0x0000_00c0` | `0x0000_4534` | `0x2000_0000` / `0x0000_5440` | `0x2000_0080` |
 | `qemu-preempt-queue` | `0x0000_0000` | `0x0000_00c0` | `0x0000_44a8` | `0x2000_0000` / `0x0000_53a4` | `0x2000_0070` |
 | `qemu-preempt-isr-sleep` | `0x0000_0000` | `0x0000_00c0` | `0x0000_410c` | `0x2000_0000` / `0x0000_4ff0` | `0x2000_0070` |
-| `nano-rx` | `0x0000_0000` | `0x0000_00c0` | `0x0000_5700` | `0x2000_0000` / `0x0000_6968` | `0x2000_0078` |
+| `nano-rx` | `0x0000_0000` | `0x0000_00c0` | `0x0000_56fc` | `0x2000_0000` / `0x0000_6964` | `0x2000_0078` |
 | `qemu-capi` | `0x0000_0000` | `0x0000_00c0` | `0x0000_4dcc` | `0x2000_0000` / `0x0000_5c08` | `0x2000_0070` |
 
 Notes:
@@ -140,9 +140,9 @@ Notes:
   or C runtime allocation.
 - Static RAM does not include the `qemu-m3` scenario task values, executor
   table, or stack frames in `main`; they live on the main stack.
-- `qemu-m3.bin` is 22648 bytes: 192-byte vector table + 17980-byte `.text` +
+- `qemu-m3.bin` is 22652 bytes: 192-byte vector table + 17984-byte `.text` +
   4368-byte `.rodata` + 108-byte `.data` load image. The preemptive images,
-  including `nano-rx` (27100 = 192 + 22080 + 4712 + 116) and `qemu-capi`
+  including `nano-rx` (27096 = 192 + 22076 + 4712 + 116) and `qemu-capi`
   (23668 = 192 + 19724 + 3644 + 108), follow the same sum.
 - The ELFs are dominated by DWARF debug information from `debug = true` and
   symbol tables; they should not be compared with the code region capacity.
@@ -152,17 +152,17 @@ Notes:
 
 | File | SHA-256 |
 | --- | --- |
-| `qemu-m3.bin` | `7d9943c8afc8fd020c26be0e3db670d18d4b0f2375e037b87724e4176c32b853` |
-| `qemu-preempt-yield.bin` | `42b68bd5bc990f3d6ad7daeac566b70d5d820162947876234d931265c7b2dd1a` |
-| `qemu-preempt-slice.bin` | `083118334f48b4d023cb20744824d9ee890b8cb0c1d801df8d123d4eb1604492` |
-| `qemu-preempt-sleep.bin` | `2cba597141655d613a31c4eaaf8a66e9c778ba44e54f95321cfc4386f77d34aa` |
-| `qemu-preempt-overflow.bin` | `5d6799eef2617746d919dfed452fb0141e619e5a30ec23da69d93cbb8271510d` |
-| `qemu-preempt-priority.bin` | `604abc31932db0d121b3757586e376a364a7af25557d67a973086e32e2c323cd` |
-| `qemu-preempt-mutex.bin` | `887db521c0153af8b04572a0b496f3dec3f21d1d6724603e14e1189ce90a0d85` |
-| `qemu-preempt-queue.bin` | `3c4fd4ee951ead6b8393cad0ea3e88c5d78098a94323d7945dec68e183b8c560` |
-| `qemu-preempt-isr-sleep.bin` | `fb6fc06dba87309e788fd6dc51ef51e64ce83a1fdf4d08ace06aa2f282632013` |
-| `nano-rx.bin` | `2847fa0ca48f48f8659bd8f668bf75cb7f05c29e98ae41b08ed4c815412093b5` |
-| `qemu-capi.bin` | `3febf902fb94ad05229761fe5d6c776d7eab0572e491de3b2cbd1aa73b3d2996` |
+| `qemu-m3.bin` | `f29adaa559959877346f417b6b54bdf1d666c1d5ed5735528925e792470043f2` |
+| `qemu-preempt-yield.bin` | `ba9b7aa347f39a77c9160cd16342210c70c17b5de0c6615ec7211ce2bf946b65` |
+| `qemu-preempt-slice.bin` | `45031b1147cd2d98950d9dd152f1b6a2c0dd4c6bef1be4027aea2d58ca6dab0d` |
+| `qemu-preempt-sleep.bin` | `ca4a61b5f440d91c857053609f48db11fda2398538a53dde6950f09c393844fe` |
+| `qemu-preempt-overflow.bin` | `2019b7c26c3955726f2e1491e92841940d1f9e0da64fc01ce04206ddefa0f920` |
+| `qemu-preempt-priority.bin` | `4eb506612d92f6f96874fade4df176c4993bd9c800242e88d83402b3b482f79f` |
+| `qemu-preempt-mutex.bin` | `51a5036fa684dfb12eeaaec78584d8399d00419d0c8e857380d71ed85e6cf0fa` |
+| `qemu-preempt-queue.bin` | `ee0b3c0b46fd9f1fcc1e133697299548a0e3981d13c6fd7d6033f1c8d29376ae` |
+| `qemu-preempt-isr-sleep.bin` | `4be744b148bf83a02aa05cd00fb07b5f7ddc436e11167a3267a4105c425255b4` |
+| `nano-rx.bin` | `4a1aaea9261f6b0ab169afab9e14ec9850a43a547b1622821495d771f8d07c2b` |
+| `qemu-capi.bin` | `79cf56a8298acc4de67f2fa5afa669a8ba21e16ecc9b341055f74d06a0aaae93` |
 
 The hashes identify the binaries built for this report; they will change
 whenever source, linker inputs, or toolchain versions change. QEMU runs the
