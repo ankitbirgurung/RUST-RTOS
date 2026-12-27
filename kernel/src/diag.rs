@@ -83,6 +83,8 @@ pub enum ErrorCode {
     FaultStackOverflow = 0x0905,
     /// Kernel or application panic.
     Panic = 0x0906,
+    /// A registered critical task missed its watchdog check-in deadline.
+    WatchdogTimeout = 0x0A01,
 }
 
 impl ErrorCode {
@@ -118,6 +120,7 @@ impl ErrorCode {
             0x0904 => Self::FaultUsage,
             0x0905 => Self::FaultStackOverflow,
             0x0906 => Self::Panic,
+            0x0A01 => Self::WatchdogTimeout,
             _ => Self::None,
         }
     }
@@ -170,6 +173,8 @@ pub enum FaultCode {
     PoolExhausted = 0x0006,
     /// Platform or architecture initialization/validation failure.
     PlatformInitFailure = 0x0007,
+    /// A registered critical task missed its watchdog check-in deadline.
+    WatchdogTimeout = 0x0008,
 }
 
 impl FaultCode {
@@ -188,6 +193,7 @@ impl FaultCode {
             0x0005 => Some(Self::StackOverflow),
             0x0006 => Some(Self::PoolExhausted),
             0x0007 => Some(Self::PlatformInitFailure),
+            0x0008 => Some(Self::WatchdogTimeout),
             _ => None,
         }
     }
@@ -200,7 +206,8 @@ impl FaultCode {
             | Self::SchedulerFailure
             | Self::TimerFailure
             | Self::StackOverflow
-            | Self::PlatformInitFailure => Severity::Fatal,
+            | Self::PlatformInitFailure
+            | Self::WatchdogTimeout => Severity::Fatal,
         }
     }
 
@@ -246,6 +253,7 @@ impl FaultCode {
             | ErrorCode::FaultUsage
             | ErrorCode::Panic => Some(Self::HardFault),
             ErrorCode::FaultStackOverflow => Some(Self::StackOverflow),
+            ErrorCode::WatchdogTimeout => Some(Self::WatchdogTimeout),
         }
     }
 }
@@ -812,6 +820,7 @@ mod tests {
             ErrorCode::FaultHard,
             ErrorCode::FaultStackOverflow,
             ErrorCode::Panic,
+            ErrorCode::WatchdogTimeout,
         ];
         for code in codes {
             assert_eq!(ErrorCode::from_u16(code.as_u16()), code);
@@ -847,6 +856,7 @@ mod tests {
             (FaultCode::StackOverflow, 0x0005, Severity::Fatal),
             (FaultCode::PoolExhausted, 0x0006, Severity::Recoverable),
             (FaultCode::PlatformInitFailure, 0x0007, Severity::Fatal),
+            (FaultCode::WatchdogTimeout, 0x0008, Severity::Fatal),
         ];
         for (fault, numeric, severity) in cases {
             assert_eq!(fault.as_u16(), numeric);
@@ -889,6 +899,10 @@ mod tests {
         assert_eq!(
             FaultCode::from_error_code(ErrorCode::NotificationNotDelivered),
             None
+        );
+        assert_eq!(
+            FaultCode::from_error_code(ErrorCode::WatchdogTimeout),
+            Some(FaultCode::WatchdogTimeout)
         );
         assert_eq!(FaultCode::from_error_code(ErrorCode::None), None);
     }

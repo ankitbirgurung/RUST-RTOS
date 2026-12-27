@@ -2,26 +2,27 @@
 
 The project has three host-side verification layers, a build-time C ABI layout
 check, one emulator harness that is written but not yet executed for v0.2.0,
-and one firmware package built as sixteen images:
+and one firmware package built as seventeen images:
 
 1. **Host runtime/unit tests** in `tests/runtime/` and `kernel` exercise the
    hardware-independent kernel with a simulated clock and platform. The
    `kernel::preempt` tests cover the main preemptive scheduler API (priorities,
    stack checks, fill-pattern stack peaks, read-only task snapshots, per-task
    CPU tick accounting, sleep, mutex, queue, events/timeouts, software timers,
-   task exit with slot reuse, and urgent-context rejection);
+   task exit with slot reuse, watchdog registry timeouts/wraparound, and
+   urgent-context rejection);
    `kernel::shell` tests line editing and command parsing (including `version`,
    `reboot`, `shutdown`, and `demo` subcommands); the async executor tests
    cover the no-heap fixed-capacity executor and wake-set polling; the executor
    tests cover the cooperative compatibility path.
 2. **Firmware self-tests** in `kernel` and `platforms/mps2-an386` are real
-   startup tests compiled into all sixteen images
+   startup tests compiled into all seventeen images
    (`nano-rx`, `qemu-preempt-priority`, `qemu-preempt-mutex`,
    `qemu-preempt-queue`, `qemu-preempt-isr-sleep`, `qemu-preempt-sleep`,
    `qemu-preempt-slice`, `qemu-preempt-yield`, `qemu-preempt-overflow`,
-   `qemu-capi`, `qemu-irq-priority`, `qemu-async-exec`,
-   `qemu-events-timeouts`, `qemu-timers-exit`, and the cooperative
-   compatibility image `qemu-m3`). The kernel cases also run as a host unit
+   `qemu-mpu-guard`, `qemu-watchdog`, `qemu-capi`, `qemu-irq-priority`,
+   `qemu-async-exec`, `qemu-events-timeouts`, `qemu-timers-exit`, and the
+   cooperative compatibility image `qemu-m3`). The kernel cases also run as a host unit
    test; the MPS2 platform cases require MPS2 core registers, UART0, SysTick,
    and Timer0/NVIC.
 3. **C ABI build-time layout check** in `capi/build.rs` compiles a generated
@@ -32,10 +33,10 @@ and one firmware package built as sixteen images:
    with the same Cortex-M4 hard-float ABI as Rust.
 4. **Host image verification** in `tests/verify_image.ps1` checks the structure
    of each built `target/firmware/*.{elf,bin}`.
-5. **QEMU regression harness** in `tools/test_qemu.ps1` runs the fifteen
+5. **QEMU regression harness** in `tools/test_qemu.ps1` runs the sixteen
    exit-based `target/firmware/*.elf` images (including `qemu-irq-priority`,
-   `qemu-async-exec`, `qemu-events-timeouts`, `qemu-timers-exit`, and
-   `qemu-mpu-guard`), checks
+   `qemu-async-exec`, `qemu-events-timeouts`, `qemu-timers-exit`,
+   `qemu-mpu-guard`, and `qemu-watchdog`), checks
    output and exit code, drives `nano-rx` through serial stdin/stdout with a
    timeout, and writes all build and QEMU
    output to one log (`target/qemu-results.log` by default). It can use a
@@ -52,7 +53,7 @@ Run all workspace tests from the repository root:
 cargo test --workspace --locked
 ```
 
-This runs **129 tests**: 87 unit tests inside `kernel` plus 42 integration tests
+This runs **134 tests**: 92 unit tests inside `kernel` plus 42 integration tests
 in `tests/runtime/`. The integration package has no library or binary; it
 declares seven test targets:
 
@@ -66,7 +67,7 @@ declares seven test targets:
 | `tests/runtime/tests/sleep_wake_tests.rs` | Exact deadline expiry, simultaneous sleeping wake-ups in round-robin order, mixed timer/notification wake-ups, idle with only waiting tasks, zero-tick sleep as yield, and deadline anchored at action application rather than poll start. |
 | `tests/runtime/tests/timer_tests.rs` | Tick/ms conversion and saturation, `MAX_SLEEP_TICKS` clamp, wraparound-safe deadline arithmetic, a full sleep across the `u32` wrap, the exact-deadline boundary, mixed long/short deadlines, `MAX_SLEEP_TICKS`/`2^31`/`u32::MAX` boundary clamping, and a `2^31`-tick sleep request clamped through the executor. |
 
-The 87 `kernel` unit tests are:
+The 92 `kernel` unit tests are:
 
 | Module | Count | Focus |
 | --- | ---: | --- |
@@ -82,6 +83,7 @@ The 87 `kernel` unit tests are:
 | `kernel::stack::tests` | 8 | Stack-bounds validation, usable `[low + 4, high)` PSP range, intact-canary/in-bounds acceptance, corrupted-canary and out-of-bounds failures, fill-pattern peak word counting above the canary, the 80-word minimum usable stack and 88-word total minimum (8 MPU guard words + 1 canary + 52 initial-frame + 26 PendSV-save + 1 alignment-slack word), and MPU guard geometry, 32-byte alignment, and guarded-slice rejection of short or misaligned stacks. |
 | `kernel::scheduler::tests` | 9 | Running state until apply, no double selection, capacity exhaustion, invalid slot/state errors, zero-tick sleep as yield, pending notification preserved across sleep, oversized sleep clamping and deadline ordering. |
 | `kernel::time::tests` | 5 | Tick units, clamping to `MAX_SLEEP_TICKS`, wraparound ordering, exact deadline, maximum sleep not immediately expired. |
+| `kernel::watchdog::tests` | 5 | Register/check-in deadline refresh and expiry, invalid timeout/duplicate/capacity rejection, unregister/check-in/info missing-entry errors, slot-order polling with `u32` tick wraparound, and clear. |
 
 `tests/runtime/tests/common/mod.rs` provides:
 
@@ -116,7 +118,7 @@ failure or overflow prints `FAULT`; no passes or a required skip prints
 
 ### Kernel cases (`KERNEL_CASES`)
 
-Run on the MPS2 target by all sixteen images; also run by
+Run on the MPS2 target by all seventeen images; also run by
 `kernel::selftest::tests::kernel_cases_pass_on_host`.
 
 | Case | Focus |
@@ -130,7 +132,7 @@ Run on the MPS2 target by all sixteen images; also run by
 
 ### MPS2 platform cases (`mps2_an386::selftest::CASES`)
 
-Run by all sixteen images after the kernel cases. They touch real core
+Run by all seventeen images after the kernel cases. They touch real core
 registers, UART0, SysTick, and Timer0/NVIC. The `arch.critical_section` and
 `interrupt.timer0_nvic` cases intentionally test the cooperative-compatibility
 `PRIMASK` primitives, not the preemptive kernel's `BASEPRI` critical sections.
@@ -256,6 +258,18 @@ passed, 0 failed, 0 skipped before running its scenario.
   fields, active guard, diagnostics record, and self-tests, prints
   `QEMU-MPU-GUARD RESULT: PASS`, and exits 0; an unblocked store prints `FAIL`
   and exits 1. The guard protects only the 32-byte region below the stack.
+- `qemu-watchdog`: a higher-priority keeper task registers a 50-tick watchdog
+  timeout and checks in every 3 ticks; a lower-priority critical task registers
+  a 12-tick timeout, checks in once after 2 ticks, then stops checking in. On
+  the next tick after its deadline the tick hook must record
+  `FaultCode::WatchdogTimeout` / `ErrorCode::WatchdogTimeout` with the critical
+  task's ID and report `[WATCHDOG]` with matching timeout, last check-in,
+  deadline, and detection tick. The custom reporter validates those fields,
+  diagnostics, the healthy keeper entry, and the self-tests, writes a marker to
+  a 4-byte `.uninit` word that survives reset, and returns so the default path
+  requests `SYSRESETREQ`. On the second boot the image observes the marker,
+  prints `QEMU-WATCHDOG RESULT: PASS`, and exits 0; invalid fields or a missing
+  reset print `FAIL` and exit 1.
 - `qemu-async-exec`: one preemptive task runs `AsyncExecutor<2>` with two
   pinned `async` futures, each waiting for a Timer0 interrupt event. The task
   blocks in `preempt::wait_async_wake()` while both are pending, so idle runs
@@ -298,7 +312,7 @@ not a substitute for QEMU.
 
 ### Running
 
-Build and verify all sixteen images:
+Build and verify all seventeen images:
 
 ```powershell
 powershell -NoProfile -ExecutionPolicy Bypass -File .\tools\build.ps1
@@ -417,6 +431,7 @@ with failure if any image timed out, exited non-zero, or missed its marker.
 | `qemu-events-timeouts.elf` | Exit 0 | Same boot checks plus `QEMU-EVENTS-TIMEOUTS RESULT: PASS` after verifying event latches, `Any`/`All` waits, Timer0 event set/clear, and event/queue/mutex timeout waiter cleanup. |
 | `qemu-timers-exit.elf` | Exit 0 | Same boot checks plus `QEMU-TIMERS-EXIT RESULT: PASS` after verifying one-shot/periodic software timers, stop/restart handle reuse, mutex-owner exit rejection, and task-slot reuse by replacement tasks. |
 | `qemu-mpu-guard.elf` | Exit 0 | Same boot checks plus `QEMU-MPU-GUARD RESULT: PASS` after verifying per-task MPU guard switching in `PendSV`, a `MemManage` fault (`DACCVIOL`/`MMARVALID`, `MMFAR` at task A's guard base) on a guard write before corruption, the active guard, diagnostics record, and self-tests. |
+| `qemu-watchdog.elf` | Exit 0 | Same boot checks plus `QEMU-WATCHDOG RESULT: PASS` on the second boot after verifying the critical task's missed check-in produced a `WatchdogTimeout` report/diagnostics record with the expected task ID, timeout, check-in, and deadline, the keeper task stayed healthy, the reporter wrote the `.uninit` reset marker, and the core reset via `SYSRESETREQ`. |
 | `nano-rx.elf` | Product run; exits 0 on `shutdown` | Short boot checks (`NANO-RX 0.2.0 (2026)`, `Boot self-tests: 12 passed, 0 failed`, `NANO-RX READY`, prompt, no per-test `[PASS]` lines), then `tasks` immediately after boot and after reboot followed by `uptime`; fail if any of the six percentages exceeds 100% or task plus idle ticks exceed uptime. Serial-driven replies for backspace-edited `help`, `version`, `errors` (0 kernel errors, 0 dropped/overrun), `demo` usage, `bogus` (unknown), and an 80-character line (too long). `demo start` must be acknowledged; polling `demo status` must show running, nonzero produced/consumed, and a checksum; `demo stop` then status must show stopped with nonzero counters. `reboot` must return to a fresh banner and prompt; `shutdown` must exit QEMU with status 0. Echo stops at 64 bytes; excess characters are not echoed. |
 
 The harness starts `nano-rx` with stdin/stdout pipes, sends commands one

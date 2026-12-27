@@ -35,6 +35,7 @@ use kernel::stack::{
 use kernel::task::{TaskAction, TaskId};
 use kernel::time::{deadline_after, Tick};
 use kernel::timer::SoftwareTimer;
+use kernel::watchdog::{Watchdog, MAX_WATCHDOG_TASKS};
 
 use crate::fault;
 use crate::interrupt::{self, KernelCriticalSection};
@@ -44,6 +45,7 @@ pub use kernel::mutex::MutexError;
 pub use kernel::preempt::{Priority, TaskInfo, DEFAULT_PRIORITY, LOWEST_PRIORITY};
 pub use kernel::queue::QueueError;
 pub use kernel::timer::{TimerCallback, TimerError, TimerId, TimerInfo, TimerMode};
+pub use kernel::watchdog::{WatchdogError, WatchdogInfo, WatchdogTimeout};
 
 /// Action applied by the next `PendSV` switch.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -118,6 +120,7 @@ const _: () = assert!(IDLE_STACK_TOTAL_WORDS >= MIN_STACK_WORDS);
 
 struct Runtime {
     scheduler: PreemptScheduler<MAX_TASKS>,
+    watchdog: Watchdog<MAX_WATCHDOG_TASKS>,
     pending_action: PendingAction,
     idle_stack: IdleStack,
     idle_bounds: Option<StackBounds>,
@@ -145,6 +148,7 @@ unsafe impl Sync for RuntimeCell {}
 
 static RUNTIME: RuntimeCell = RuntimeCell(UnsafeCell::new(Runtime {
     scheduler: PreemptScheduler::new(),
+    watchdog: Watchdog::new(),
     pending_action: PendingAction::Task(TaskAction::Yield),
     idle_stack: IdleStack([0; IDLE_STACK_TOTAL_WORDS]),
     idle_bounds: None,
@@ -243,15 +247,33 @@ fn pend_action_locked(runtime: &mut Runtime, action: PendingAction) {
 /// initialized but before the first task starts only record the tick and do
 /// not pend `PendSV`.
 ///
-/// Returns [`TaskContextError::UrgentContext`] without recording the tick or
-/// pending `PendSV` when called from an urgent interrupt handler. SysTick is
-/// configured as a kernel-aware interrupt, so its handler is allowed.
+/// The tick hook also polls the critical-task watchdog table after the
+/// scheduler has started. If a registered task has missed its check-in
+/// deadline, [`fault::report_watchdog_timeout`] records diagnostics and resets
+/// the system (or invokes an installed timeout reporter first).
+///
+/// Returns [`TaskContextError::UrgentContext`] without recording the tick,
+/// polling the watchdog, or pending `PendSV` when called from an urgent
+/// interrupt handler. SysTick is configured as a kernel-aware interrupt, so
+/// its handler is allowed.
 pub fn on_tick(now: Tick) -> Result<(), TaskContextError> {
     if interrupt::in_urgent_interrupt() {
         return Err(TaskContextError::UrgentContext);
     }
     TICK.store(now, Ordering::Relaxed);
     if STARTED.load(Ordering::SeqCst) {
+        let timeout = with_runtime(|runtime| runtime.watchdog.poll(now));
+        if let Some(timeout) = timeout {
+            fault::report_watchdog_timeout(&fault::WatchdogTimeoutInfo {
+                fault_code: kernel::diag::FaultCode::WatchdogTimeout,
+                code: ErrorCode::WatchdogTimeout,
+                task_id: timeout.task_id.index() as u32,
+                timeout_ticks: timeout.timeout_ticks,
+                last_check_in: timeout.last_check_in,
+                deadline: timeout.deadline,
+                now: timeout.now,
+            });
+        }
         SCB::set_pendsv();
         asm::dsb();
         asm::isb();
@@ -280,6 +302,7 @@ pub fn reset_tick() -> Result<(), TaskContextError> {
     with_runtime(|runtime| {
         TICK.store(0, Ordering::Relaxed);
         runtime.last_cpu_tick = 0;
+        runtime.watchdog.clear();
     });
     Ok(())
 }
@@ -334,9 +357,17 @@ pub fn spawn(
     let stack_snapshot: &'static [u32] = usable;
 
     let result = with_runtime(|runtime| {
-        runtime
+        let result = runtime
             .scheduler
-            .register_with_stack(sp, bounds, priority, stack_snapshot)
+            .register_with_stack(sp, bounds, priority, stack_snapshot);
+        if let Ok(id) = result {
+            // A reused slot must not inherit a stale watchdog registration from
+            // a previous task that exited.
+            let _ = runtime.watchdog.unregister(id);
+            Ok(id)
+        } else {
+            result
+        }
     });
     result.map_err(|error| match error {
         RegisterError::Full => SpawnError::Full,
@@ -512,6 +543,9 @@ pub fn try_exit() -> Result<(), ExitError> {
         }
         match runtime.scheduler.can_exit_current() {
             Ok(()) => {
+                if let Some(id) = runtime.scheduler.current() {
+                    let _ = runtime.watchdog.unregister(id);
+                }
                 pend_action_locked(runtime, PendingAction::Exit);
                 Ok(())
             }
@@ -586,6 +620,134 @@ pub fn task_info(id: TaskId) -> Option<TaskInfo> {
         return None;
     }
     with_runtime(|runtime| runtime.scheduler.task_info(id))
+}
+
+/// Returns the currently running preemptive task, if any.
+///
+/// Returns `None` before the scheduler starts, while the built-in idle context
+/// runs, and in urgent interrupt context (without borrowing the runtime).
+pub fn current_task() -> Option<TaskId> {
+    if interrupt::in_urgent_interrupt() {
+        return None;
+    }
+    with_runtime(|runtime| runtime.scheduler.current())
+}
+
+/// Registers a preemptive task as a critical task watched by the watchdog.
+///
+/// The task must check in with [`watchdog_kick`] (or
+/// [`watchdog_kick_current`]) before `timeout_ticks` elapse. A zero timeout or
+/// one above `MAX_SLEEP_TICKS` returns [`WatchdogError::InvalidTimeout`]. Only
+/// thread context may register a task; interrupt context returns
+/// [`WatchdogError::InterruptContext`] and urgent context returns
+/// [`WatchdogError::UrgentContext`].
+pub fn watchdog_register(task_id: TaskId, timeout_ticks: u32) -> Result<(), WatchdogError> {
+    if interrupt::in_urgent_interrupt() {
+        return Err(WatchdogError::UrgentContext);
+    }
+    if interrupt::in_interrupt() {
+        return Err(WatchdogError::InterruptContext);
+    }
+    with_runtime(|runtime| {
+        if runtime.scheduler.state(task_id).is_none() {
+            return Err(WatchdogError::InvalidTask);
+        }
+        runtime
+            .watchdog
+            .register(task_id, timeout_ticks, TICK.load(Ordering::Relaxed))
+    })
+}
+
+/// Registers the calling preemptive task as a critical task watched by the
+/// watchdog.
+///
+/// Equivalent to [`watchdog_register`] for the currently running task, but
+/// performs the current-task lookup and registration in one kernel critical
+/// section. Returns [`WatchdogError::InvalidTask`] when no task is running
+/// (before start or in idle).
+pub fn watchdog_register_current(timeout_ticks: u32) -> Result<(), WatchdogError> {
+    if interrupt::in_urgent_interrupt() {
+        return Err(WatchdogError::UrgentContext);
+    }
+    if interrupt::in_interrupt() {
+        return Err(WatchdogError::InterruptContext);
+    }
+    with_runtime(|runtime| {
+        let id = runtime
+            .scheduler
+            .current()
+            .ok_or(WatchdogError::InvalidTask)?;
+        runtime
+            .watchdog
+            .register(id, timeout_ticks, TICK.load(Ordering::Relaxed))
+    })
+}
+
+/// Records a watchdog check-in for `task_id`, restarting its deadline from the
+/// current kernel tick.
+///
+/// Allowed from thread context and kernel-aware interrupt handlers; urgent
+/// interrupt context returns [`WatchdogError::UrgentContext`] without touching
+/// the runtime. Returns [`WatchdogError::NotFound`] if the task has no
+/// registered watchdog entry.
+pub fn watchdog_kick(task_id: TaskId) -> Result<(), WatchdogError> {
+    if interrupt::in_urgent_interrupt() {
+        return Err(WatchdogError::UrgentContext);
+    }
+    with_runtime(|runtime| {
+        runtime
+            .watchdog
+            .check_in(task_id, TICK.load(Ordering::Relaxed))
+    })
+}
+
+/// Records a watchdog check-in for the currently running task.
+pub fn watchdog_kick_current() -> Result<(), WatchdogError> {
+    if interrupt::in_urgent_interrupt() {
+        return Err(WatchdogError::UrgentContext);
+    }
+    with_runtime(|runtime| {
+        let id = runtime
+            .scheduler
+            .current()
+            .ok_or(WatchdogError::InvalidTask)?;
+        runtime.watchdog.check_in(id, TICK.load(Ordering::Relaxed))
+    })
+}
+
+/// Removes `task_id` from the watchdog table.
+///
+/// Only thread context may unregister a task. Task exit removes the exiting
+/// task's entry automatically.
+pub fn watchdog_unregister(task_id: TaskId) -> Result<(), WatchdogError> {
+    if interrupt::in_urgent_interrupt() {
+        return Err(WatchdogError::UrgentContext);
+    }
+    if interrupt::in_interrupt() {
+        return Err(WatchdogError::InterruptContext);
+    }
+    with_runtime(|runtime| runtime.watchdog.unregister(task_id))
+}
+
+/// Returns a read-only snapshot of `task_id`'s watchdog entry, if registered.
+///
+/// In urgent interrupt context this returns `None` without borrowing the
+/// runtime.
+pub fn watchdog_info(task_id: TaskId) -> Option<WatchdogInfo> {
+    if interrupt::in_urgent_interrupt() {
+        return None;
+    }
+    with_runtime(|runtime| runtime.watchdog.info(task_id))
+}
+
+/// Returns the number of registered critical-task watchdog entries.
+///
+/// In urgent interrupt context this returns `0` without borrowing the runtime.
+pub fn watchdog_count() -> usize {
+    if interrupt::in_urgent_interrupt() {
+        return 0;
+    }
+    with_runtime(|runtime| runtime.watchdog.count())
 }
 
 /// Returns whether the CPU is currently executing in an exception handler.

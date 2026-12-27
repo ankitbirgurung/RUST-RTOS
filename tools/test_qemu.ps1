@@ -117,7 +117,8 @@ $images = @(
     @{ Name = 'qemu-async-exec'; Marker = 'QEMU-ASYNC-EXEC RESULT: PASS' },
     @{ Name = 'qemu-events-timeouts'; Marker = 'QEMU-EVENTS-TIMEOUTS RESULT: PASS' },
     @{ Name = 'qemu-timers-exit'; Marker = 'QEMU-TIMERS-EXIT RESULT: PASS' },
-    @{ Name = 'qemu-mpu-guard'; Marker = 'QEMU-MPU-GUARD RESULT: PASS' }
+    @{ Name = 'qemu-mpu-guard'; Marker = 'QEMU-MPU-GUARD RESULT: PASS' },
+    @{ Name = 'qemu-watchdog'; Marker = 'QEMU-WATCHDOG RESULT: PASS' }
 )
 
 # Runs the MPS2 firmware under QEMU and captures combined stdout/stderr plus

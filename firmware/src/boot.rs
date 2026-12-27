@@ -8,7 +8,7 @@ use core::fmt::Write;
 use core::panic::PanicInfo;
 
 use cortex_m::peripheral::NVIC;
-use cortex_m_arch::fault::{self, FaultInfo, StackOverflowInfo};
+use cortex_m_arch::fault::{self, FaultInfo, StackOverflowInfo, WatchdogTimeoutInfo};
 use kernel::diag::{write_boot_banner, BootIdentity, AUTHOR, KERNEL_VERSION, RELEASE_YEAR};
 use kernel::selftest::{self, SelfTestCase, SelfTestReport};
 use mps2_an386::semihosting;
@@ -21,6 +21,11 @@ fn report_fault(info: &FaultInfo) {
 }
 
 fn report_stack_overflow(info: &StackOverflowInfo) {
+    let mut console = Uart0::new();
+    let _ = info.write_to(&mut console);
+}
+
+fn report_watchdog_timeout(info: &WatchdogTimeoutInfo) {
     let mut console = Uart0::new();
     let _ = info.write_to(&mut console);
 }
@@ -39,6 +44,7 @@ fn init_console(nvic: &mut NVIC) -> Uart0 {
 
     fault::set_fault_reporter(report_fault);
     fault::set_stack_overflow_reporter(report_stack_overflow);
+    fault::set_watchdog_timeout_reporter(report_watchdog_timeout);
     fault::set_panic_reporter(report_panic);
     fault::set_fatal_exit(semihosting::exit);
     console

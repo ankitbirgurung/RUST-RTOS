@@ -7,9 +7,9 @@ hardware-independent kernel free of `unsafe` code.
 
 The v0.2.0 product image is **`nano-rx.elf`**. It boots to a short banner and
 the `nano-rx> ` prompt, then stays running until you type `shutdown` or stop
-QEMU. The same firmware package also builds fifteen regression images that test
+QEMU. The same firmware package also builds sixteen regression images that test
 the scheduler, mutex, queue, interrupt priorities and paths, async executor,
-stack protection, and C ABI.
+stack protection, watchdog reset, and C ABI.
 
 ## Features
 
@@ -27,6 +27,11 @@ stack protection, and C ABI.
   interrupt-safe `send_from_isr`, latched event flag groups (`Event`), and
   bounded `lock_timeout` / `send_timeout` / `receive_timeout` / `wait_timeout`
   waits with waiter cleanup on timeout.
+- **Watchdog reset:** a critical task can register with a tick timeout and must
+  check in before the deadline. The tick hook polls registered entries and, on
+  a missed check-in, records `FaultCode::WatchdogTimeout`, reports `[WATCHDOG]`,
+  and resets the system through `SYSRESETREQ` by default. Task exit removes its
+  own watchdog entry.
 - **Software timers and task lifecycle:** static-safe one-shot and periodic
   software timers fire from the scheduler switch path, and a preemptive task
   can exit cleanly to release its task slot for safe reuse (exit is rejected
@@ -122,6 +127,7 @@ and writes `target\dist\nano-rx-v0.2.0.zip` containing:
 | `qemu-preempt-sleep.elf` | Sleep deadlines, wake order, and idle `WFI` |
 | `qemu-preempt-overflow.elf` | Stack-canary overflow detection (after-the-fact) |
 | `qemu-mpu-guard.elf` | MPU stack-guard switching and `MemManage` fault before corruption |
+| `qemu-watchdog.elf` | Critical-task watchdog timeout, report, and system reset |
 | `qemu-preempt-priority.elf` | Fixed-priority selection and preemption |
 | `qemu-preempt-mutex.elf` | Blocking mutex, nested locks, and transitive priority inheritance |
 | `qemu-preempt-queue.elf` | Blocking queue and interrupt-safe send |
@@ -195,6 +201,9 @@ tools/                  Build, run, QEMU harness, and release packaging scripts
   below each task stack (and the idle stack). It does not isolate tasks from
   each other or protect other memory; urgent handlers still must not touch
   kernel state.
+- **Watchdog scope.** The critical-task watchdog is a software watchdog polled
+  from the 1 ms SysTick tick hook; it is not an independent hardware watchdog.
+  It resets the core through `SYSRESETREQ` after reporting the missed check-in.
 - **Small fixed-footprint system.** There is no heap, filesystem, networking,
   or dynamic module loading. The shell has a fixed 64-byte line buffer and a
   64-byte UART receive queue.

@@ -32,6 +32,7 @@ pub mod stack;
 pub mod task;
 pub mod time;
 pub mod timer;
+pub mod watchdog;
 
 pub use async_exec::{AsyncExecutor, AsyncTaskId, PollOutcome, WakeSet, MAX_WAKE_TASKS};
 pub use diag::{
@@ -60,3 +61,4 @@ pub use timer::{
     SoftwareTimer, TimerCallback, TimerError, TimerId, TimerInfo, TimerMode, MAX_SOFTWARE_TIMERS,
     NO_TIMER_SLOT,
 };
+pub use watchdog::{Watchdog, WatchdogError, WatchdogInfo, WatchdogTimeout, MAX_WATCHDOG_TASKS};

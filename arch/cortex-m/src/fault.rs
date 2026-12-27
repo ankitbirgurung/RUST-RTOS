@@ -155,6 +155,49 @@ impl StackOverflowInfo {
     }
 }
 
+/// Captured watchdog-timeout state passed to the firmware's timeout reporter.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct WatchdogTimeoutInfo {
+    /// High-level fault category; always [`FaultCode::WatchdogTimeout`].
+    pub fault_code: FaultCode,
+    /// Structured detailed error code; always [`ErrorCode::WatchdogTimeout`].
+    pub code: ErrorCode,
+    /// Task that failed to check in before its deadline.
+    pub task_id: u32,
+    /// Configured check-in timeout in kernel ticks.
+    pub timeout_ticks: u32,
+    /// Tick of the task's last check-in or registration.
+    pub last_check_in: u32,
+    /// Deadline that was missed.
+    pub deadline: u32,
+    /// Tick at which the timeout was detected.
+    pub now: u32,
+}
+
+impl WatchdogTimeoutInfo {
+    /// Writes the structured `[WATCHDOG]` report to `console`.
+    pub fn write_to<W: Write + ?Sized>(&self, console: &mut W) -> fmt::Result {
+        writeln!(console, "[WATCHDOG]")?;
+        writeln!(
+            console,
+            "Fault code     : {:?} (0x{:04X})",
+            self.fault_code,
+            self.fault_code.as_u16()
+        )?;
+        writeln!(
+            console,
+            "Code           : {:?} (0x{:04X})",
+            self.code,
+            self.code.as_u16()
+        )?;
+        writeln!(console, "Task ID        : {}", self.task_id)?;
+        writeln!(console, "Timeout        : {} ticks", self.timeout_ticks)?;
+        writeln!(console, "Last check-in  : {} ticks", self.last_check_in)?;
+        writeln!(console, "Deadline       : {} ticks", self.deadline)?;
+        writeln!(console, "Detected at    : {} ticks", self.now)
+    }
+}
+
 /// Writes the structured `[PANIC]` report to `console`.
 pub fn write_panic_report<W: Write + ?Sized>(info: &PanicInfo<'_>, console: &mut W) -> fmt::Result {
     writeln!(console, "[PANIC]")?;
@@ -174,6 +217,7 @@ pub fn write_panic_report<W: Write + ?Sized>(info: &PanicInfo<'_>, console: &mut
 
 static FAULT_REPORTER: AtomicPtr<()> = AtomicPtr::new(core::ptr::null_mut());
 static STACK_OVERFLOW_REPORTER: AtomicPtr<()> = AtomicPtr::new(core::ptr::null_mut());
+static WATCHDOG_REPORTER: AtomicPtr<()> = AtomicPtr::new(core::ptr::null_mut());
 static PANIC_REPORTER: AtomicPtr<()> = AtomicPtr::new(core::ptr::null_mut());
 static FATAL_EXIT: AtomicPtr<()> = AtomicPtr::new(core::ptr::null_mut());
 
@@ -193,6 +237,17 @@ pub fn set_fault_reporter(hook: fn(&FaultInfo)) {
 /// afterwards unless the reporter itself exits.
 pub fn set_stack_overflow_reporter(hook: fn(&StackOverflowInfo)) {
     STACK_OVERFLOW_REPORTER.store(hook as *mut (), Ordering::Release);
+}
+
+/// Installs the firmware's `[WATCHDOG]` reporter.
+///
+/// The reporter runs from the SysTick tick hook after the timeout has been
+/// recorded in [`DIAGNOSTICS`]. It should only perform bounded, polled output
+/// and validation. If it returns, [`report_watchdog_timeout`] requests a full
+/// system reset; the reporter may instead exit the emulator directly (for
+/// example after validating the timeout in a regression image).
+pub fn set_watchdog_timeout_reporter(hook: fn(&WatchdogTimeoutInfo)) {
+    WATCHDOG_REPORTER.store(hook as *mut (), Ordering::Release);
 }
 
 /// Installs the firmware's `[PANIC]` reporter.
@@ -283,6 +338,31 @@ pub fn report_stack_overflow(info: &StackOverflowInfo) -> ! {
     }
 
     fatal_exit(1)
+}
+
+/// Reports a missed critical-task watchdog check-in and resets the system.
+///
+/// Records [`ErrorCode::WatchdogTimeout`] with `info.task_id` as the
+/// diagnostic detail, so [`DIAGNOSTICS`] reports
+/// [`FaultCode::WatchdogTimeout`] with the offending task ID. Then invokes the
+/// installed watchdog reporter (if any). If the reporter returns, the core
+/// requests a full system reset through `SYSRESETREQ`, so the firmware boots
+/// again from its reset vector. A reporter that exits the emulator directly
+/// does not return to this reset path.
+pub fn report_watchdog_timeout(info: &WatchdogTimeoutInfo) -> ! {
+    DIAGNOSTICS.record_fault(KernelError::new(info.code, info.task_id));
+
+    let pointer = WATCHDOG_REPORTER.load(Ordering::Acquire);
+    if !pointer.is_null() {
+        // SAFETY: `set_watchdog_timeout_reporter` is the only writer and stores
+        // a valid `fn(&WatchdogTimeoutInfo)` pointer; see `set_fatal_exit` for
+        // the pointer representation argument.
+        let hook: fn(&WatchdogTimeoutInfo) =
+            unsafe { core::mem::transmute::<*mut (), fn(&WatchdogTimeoutInfo)>(pointer) };
+        hook(info);
+    }
+
+    crate::boot::system_reset()
 }
 
 fn capture_and_report(code: ErrorCode, exception: &'static str, frame: &ExceptionFrame) -> ! {

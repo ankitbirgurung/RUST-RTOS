@@ -166,7 +166,7 @@ fn main() -> ! {
     // SAFETY: `main` runs once and only creates a raw pointer here; the stack
     // is not borrowed or dereferenced through it until task A runs after
     // `spawn` has moved the stack for `'static`.
-    let stack_a_canary = unsafe { core::ptr::addr_of_mut!(STACK_A.0[MPU_GUARD_WORDS]) as *mut u32 };
+    let stack_a_canary = unsafe { core::ptr::addr_of_mut!(STACK_A.0[MPU_GUARD_WORDS]) };
     STACK_A_CANARY.store(stack_a_canary as u32, Ordering::SeqCst);
 
     // SAFETY: `main` runs once; `STACK_A` is a static stack borrowed exactly

@@ -2,13 +2,14 @@
 
 ## QEMU MPS2 AN386 memory
 
-The single firmware target is the QEMU **MPS2 AN386** machine, built as sixteen
+The single firmware target is the QEMU **MPS2 AN386** machine, built as seventeen
 images (`qemu-m3`, `qemu-preempt-yield`, `qemu-preempt-slice`,
 `qemu-preempt-sleep`, `qemu-preempt-overflow`, `qemu-preempt-priority`,
 `qemu-preempt-mutex`, `qemu-preempt-queue`, `qemu-preempt-isr-sleep`,
 `nano-rx`, `qemu-capi`, `qemu-irq-priority`, `qemu-async-exec`,
-`qemu-events-timeouts`, `qemu-timers-exit`, and `qemu-mpu-guard`). It is an
-Arm Cortex-M4 board model, not an STM32 and not an x86 386.
+`qemu-events-timeouts`, `qemu-timers-exit`, `qemu-mpu-guard`, and
+`qemu-watchdog`). It is an Arm Cortex-M4 board model, not an STM32 and not an
+x86 386.
 
 | Region | Address range | Size | Use |
 | --- | --- | --- | --- |
@@ -46,6 +47,10 @@ the kernel runtime cell also carries the fixed 8-slot software timer table
 inside the existing scheduler storage. `qemu-mpu-guard` has two static 4 KiB
 task stacks and scenario/fault flags in `.bss`; its fault reporter state and
 the active guard state live in the existing runtime cell and diagnostics block.
+`qemu-watchdog` has two static 4 KiB task stacks, the fixed 8-slot watchdog
+table inside the existing runtime cell, and scenario flags in `.bss`; its
+4-byte reset-observation marker is placed in `.uninit` so it survives
+`SYSRESETREQ`.
 
 - Initial MSP: `0x2040_0000` (`ORIGIN(RAM) + LENGTH(RAM)`).
 - Vector table: 16 core exceptions + 32 external interrupts = 48 entries
@@ -180,7 +185,8 @@ The runtime adds no heap:
   for two tasks in `qemu-preempt-queue`, `qemu-preempt-isr-sleep`,
   `qemu-irq-priority`, and `qemu-events-timeouts`; 4096 bytes for the single
   executor task in `qemu-async-exec`; 16384 bytes for the four stacks in
-  `qemu-timers-exit`; 8192 bytes for two stacks in `qemu-mpu-guard`), the
+  `qemu-timers-exit`; 8192 bytes for two stacks in `qemu-mpu-guard` and
+  `qemu-watchdog`), the
   runtime's 1 KiB idle stack plus its 32-byte guard, platform statics, and
   small atomic scenario state (progress counters, wake/delta tables, error
   masks, canary address, queue state, and completion flags). `nano-rx`
@@ -202,7 +208,8 @@ The runtime adds no heap:
   mutexes); `nano-rx` and `qemu-irq-priority` are 116 bytes (108-byte
   `DIAGNOSTICS` plus an 8-byte static mutex); `qemu-capi`, queue, and
   ISR-sleep images keep the 108-byte default. `qemu-mpu-guard` keeps the
-  108-byte `.data` default (`DIAGNOSTICS` only).
+  108-byte `.data` default (`DIAGNOSTICS` only); `qemu-watchdog` adds a
+  nonzero-initialized 4-byte task-ID atomic for 112 bytes total.
 - Cooperative task objects are borrowed for the executor's lifetime and
   completed cooperative slots remain occupied. Preemptive task exit releases
   its scheduler slot for reuse as described in item 3.
@@ -373,6 +380,7 @@ flash 25788 bytes and static RAM 10980 bytes. Full numbers and hashes are in
 `target/build-item4.log`; item 9 refreshes all tables. QEMU execution remains
 **NOT RUN** because `qemu-system-arm` is not installed.
 
+
 ### v1.0 item 5 measurements (host static image check, QEMU NOT RUN)
 
 MPU stack guards add 32 bytes of guard per task/idle stack inside the existing
@@ -386,13 +394,26 @@ flash 21376 bytes and static RAM 10100 bytes (`.data=108`, `.bss=9992`);
 Full numbers and hashes are in `target/build-item5.log`; item 9 refreshes all
 tables. QEMU execution remains **NOT RUN** because `qemu-system-arm` is not
 installed.
+### v1.0 item 6 measurements (host static image check, QEMU NOT RUN)
 
+The critical-task watchdog adds a fixed 8-slot table inside the existing
+preemptive runtime cell (no new heap or external allocations), tick-hook
+polling, `FaultCode::WatchdogTimeout`/`ErrorCode::WatchdogTimeout`, and a
+`[WATCHDOG]` reporter with `SYSRESETREQ` reset. After the item 6 change
+`tools/build.ps1` built and structurally verified all 17 images: `nano-rx` is
+flash 29736 bytes and static RAM 22944 bytes (`.data=116`, `.bss=22828`);
+`qemu-watchdog` is flash 22328 bytes and static RAM 10296 bytes (`.data=112`
+`.bss=10180`, `.uninit=4`); `qemu-mpu-guard` is flash 22064 bytes and static
+RAM 10264 bytes (`.data=108`, `.bss=10156`); and `qemu-capi` is flash 26972
+bytes and static RAM 11244 bytes (`.data=108`, `.bss=11136`). Full numbers and
+hashes are in `target/build-item6.log`; item 9 refreshes all tables. QEMU
+execution remains **NOT RUN** because `qemu-system-arm` is not installed.
 ## Vector table
 
 The MPS2 AN386 vector table has 16 system exception entries followed by 32
 external interrupt entries, for 48 entries total (192 bytes). `device.x`
 provides weak aliases for all 32 IRQs; `src/vectors.rs` defines
-`__INTERRUPTS`; `src/interrupt.rs` declares the handler names. All sixteen
+`__INTERRUPTS`; `src/interrupt.rs` declares the handler names. All seventeen
 images override `SVCall`, `PendSV`, `SysTick` (core exceptions 11, 14, 15) and
 `TIMER0` (external IRQ 8). `nano-rx` also provides a strong `UART0RX` handler
 (external IRQ 0, vector index 16), and `qemu-capi` and `qemu-irq-priority`

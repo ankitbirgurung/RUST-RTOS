@@ -445,3 +445,51 @@ Change one task's static stack declaration to `#[repr(align(8))]` and confirm
 restore 32-byte alignment, make task A write to `guard_base + 4` instead of
 the base, and explain why the MPU still faults with `MMFAR` at the guard base
 (the region covers all 32 bytes, not just the first word).
+## v1.0 item 6: Critical-task watchdog reset
+
+1. **A software watchdog needs a time base and a policy, not a peripheral.**
+   `kernel::watchdog::Watchdog<const N: usize>` is hardware-independent and
+   stores fixed entries (`TaskId`, timeout, last check-in, deadline). It uses
+   the same `deadline_after`/`has_reached` helpers as sleep, so a timeout that
+   straddles the `u32` tick wrap still expires at the right tick. Timeout zero
+   and values above `MAX_SLEEP_TICKS` are rejected to keep every comparison in
+   the wraparound-safe half-range. The runtime uses eight slots; no heap is
+   involved.
+
+2. **Where to evaluate and what to do on expiry.** The kernel does not own
+   SysTick or a reset pin, so the Cortex-M runtime stores the table in its
+   runtime cell, exposes register/kick/unregister/info under the `BASEPRI`
+   critical section, and polls it from `preempt::on_tick`. Registration and
+   unregistration are thread-only; a check-in may also come from a
+   kernel-aware ISR, while urgent context returns `UrgentContext` without
+   touching the runtime. On expiry the tick hook records
+   `ErrorCode::WatchdogTimeout` with the task ID, reports `[WATCHDOG]`, and
+   calls `boot::system_reset()` (`SCB::sys_reset()` / `SYSRESETREQ`). The
+   reporter hook exists so a regression image can validate the report; if it
+   returns, the reset still happens.
+
+3. **Slot reuse must not inherit a watchdog.** Task exit removes the exiting
+   task's entry before releasing its scheduler slot, and `spawn` also clears
+   any stale entry for a reused slot. Otherwise a new task could be killed by
+   the old task's deadline, or an old task's check-in could hide a new task's
+   hang.
+
+4. **Try it:** in `qemu-watchdog`, a healthy higher-priority keeper task
+   checks in every 3 ticks with a 50-tick timeout, while a lower-priority
+   critical task checks in once after 2 ticks with a 12-tick timeout and then
+   stops. The custom reporter validates the timeout fields, diagnostics, keeper
+   entry, and self-tests, writes a `.uninit` marker, and returns so the core
+   resets. The second boot sees the marker, prints
+   `QEMU-WATCHDOG RESULT: PASS`, and exits 0. Host coverage lives in
+   `kernel::watchdog::tests` (register/check-in refresh, invalid timeout/
+   duplicate/capacity errors, missing-entry errors, wraparound polling order,
+   and clear). QEMU execution of the image is **NOT RUN** here because
+   `qemu-system-arm` is not installed.
+
+### Exercise
+
+Register two tasks with different timeouts, let the longer-timeout task keep
+checking in, and stop the shorter-timeout task. Explain why `poll` returning
+the first expired entry is sufficient when `report_watchdog_timeout` resets the
+core if the reporter returns, and why a reporter that exits the emulator
+directly must validate the entry itself.

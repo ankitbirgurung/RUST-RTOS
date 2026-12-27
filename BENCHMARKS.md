@@ -29,7 +29,7 @@ here, and no interrupt-latency or real-time figure is claimed from QEMU.
 
 ## Method
 
-`tools/build.ps1` builds the sixteen QEMU firmware images and writes an ELF
+`tools/build.ps1` builds the seventeen QEMU firmware images and writes an ELF
 and a flat `.bin` for each to `target/firmware/`:
 
 1. Builds all binaries in the firmware package:
@@ -45,8 +45,8 @@ and a flat `.bin` for each to `target/firmware/`:
    `qemu-preempt-priority.elf`, `qemu-preempt-mutex.elf`,
    `qemu-preempt-queue.elf`, `qemu-preempt-isr-sleep.elf`, `nano-rx.elf`,
    `qemu-capi.elf`, `qemu-irq-priority.elf`, `qemu-async-exec.elf`,
-   `qemu-events-timeouts.elf`, `qemu-timers-exit.elf`, and
-   `qemu-mpu-guard.elf`.
+   `qemu-events-timeouts.elf`, `qemu-timers-exit.elf`,
+   `qemu-mpu-guard.elf`, and `qemu-watchdog.elf`.
 3. Converts each ELF with `llvm-objcopy -O binary` to a matching `.bin` for
    size and structural verification (QEMU loads the ELF directly).
 4. Prints `llvm-size -A -x` section sizes for each image.
@@ -113,6 +113,24 @@ and 11084 bytes static RAM; `qemu-preempt-overflow` is 20920 bytes flat and
 10100 bytes static RAM. Full per-image section sizes and hashes are in
 `target/build-item5.log`; item 9 refreshes every table below. QEMU execution
 remains **NOT RUN** because `qemu-system-arm` is not installed.
+
+### v1.0 item 6 size check (QEMU NOT RUN)
+
+The critical-task watchdog adds a fixed 8-slot table inside the existing
+preemptive runtime cell, tick-hook polling, and the `[WATCHDOG]` reporter/reset
+path. After item 6, `tools/build.ps1` built and structurally verified all 17
+images:
+
+| Image | Flash (`.bin`) | Static RAM (`.data` + `.bss` + `.uninit`) | Notes |
+| --- | ---: | ---: | --- |
+| `nano-rx` | 29736 (`0x7428`) | 22944 (`.data=116`, `.bss=22828`) | Product image |
+| `qemu-watchdog` | 22328 (`0x5738`) | 10296 (`.data=112`, `.bss=10180`, `.uninit=4`) | Two static 4 KiB task stacks; 4-byte `.uninit` reset marker |
+| `qemu-mpu-guard` | 22064 (`0x5630`) | 10264 (`.data=108`, `.bss=10156`) | Two static 4 KiB task stacks |
+| `qemu-capi` | 26972 (`0x695C`) | 11244 (`.data=108`, `.bss=11136`) | C ABI and C demo |
+
+Full per-image section sizes and hashes are in `target/build-item6.log`; item 9
+refreshes every table below. QEMU execution remains **NOT RUN** because
+`qemu-system-arm` is not installed.
 
 ## QEMU MPS2 AN386 firmware size
 
@@ -402,6 +420,18 @@ and boot self-tests before printing `QEMU-MPU-GUARD RESULT: PASS` and exiting
 0. This is a functional fault-path check, not a real-time measurement, and the
 image has not been executed here.
 
+`qemu-watchdog` uses the 1 ms SysTick tick to evaluate its critical-task
+watchdog table. A higher-priority keeper task checks in every 3 ticks with a
+50-tick timeout; a lower-priority critical task checks in once after 2 ticks
+with a 12-tick timeout and then stops. On the next tick past its deadline the
+kernel records `FaultCode::WatchdogTimeout` / `ErrorCode::WatchdogTimeout`,
+the custom reporter validates the fields, diagnostics, keeper entry, and boot
+self-tests, and returns so the default path requests `SYSRESETREQ`. A 4-byte
+`.uninit` marker survives the reset so the second boot can print
+`QEMU-WATCHDOG RESULT: PASS` and exit 0. This is a functional timeout/reset
+path check in QEMU virtual time, not a real-time measurement; the image has
+not been executed here.
+
 `qemu-async-exec` uses the same 1 ms tick for the watchdog and for timer
 bookkeeping. Its single executor task runs `AsyncExecutor<2>` with two pinned
 futures waiting for Timer0 interrupt events. Timer0 is armed for a 10 ms
@@ -442,7 +472,7 @@ After QEMU verification, the intended measurements are:
 - Executor pass overhead, idle wake-up latency, and notification latency.
 - Per-image feature-level code-size breakdown (total flash and static RAM are
   already recorded above).
-- Main-stack, idle-stack, and per-task stack high-water marks for all sixteen
+- Main-stack, idle-stack, and per-task stack high-water marks for all seventeen
   images, including the `nano-rx` `tasks` output.
 
 None of these runtime results exist yet.
