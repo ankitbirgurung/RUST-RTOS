@@ -1,7 +1,8 @@
 # Tests and Verification
 
-The project has three host-side verification layers, one emulator harness that
-is written but not yet executed, and one firmware package built as ten images:
+The project has three host-side verification layers, a build-time C ABI layout
+check, one emulator harness that is written but not yet executed, and one
+firmware package built as eleven images:
 
 1. **Host runtime/unit tests** in `tests/runtime/` and `kernel` exercise the
    hardware-independent kernel with a simulated clock and platform. The
@@ -10,16 +11,22 @@ is written but not yet executed, and one firmware package built as ten images:
    mutex, queue); `kernel::shell` tests line editing and command parsing; the
    executor tests cover the cooperative compatibility path.
 2. **Firmware self-tests** in `kernel` and `platforms/mps2-an386` are real
-   startup tests compiled into all ten images
+   startup tests compiled into all eleven images
    (`qemu-shell`, `qemu-preempt-priority`, `qemu-preempt-mutex`,
    `qemu-preempt-queue`, `qemu-preempt-isr-sleep`, `qemu-preempt-sleep`,
-   `qemu-preempt-slice`, `qemu-preempt-yield`, `qemu-preempt-overflow`, and the
-   cooperative compatibility image `qemu-m3`). The kernel cases also run as a
-   host unit test; the MPS2 platform cases require MPS2 core registers, UART0,
-   SysTick, and Timer0/NVIC.
-3. **Host image verification** in `tests/verify_image.ps1` checks the structure
+   `qemu-preempt-slice`, `qemu-preempt-yield`, `qemu-preempt-overflow`,
+   `qemu-capi`, and the cooperative compatibility image `qemu-m3`). The kernel
+   cases also run as a host unit test; the MPS2 platform cases require MPS2
+   core registers, UART0, SysTick, and Timer0/NVIC.
+3. **C ABI build-time layout check** in `capi/build.rs` compiles a generated
+   C11 `_Static_assert` probe against `include/nano_rx.h` with
+   `arm-none-eabi-gcc` and compares it to `capi/src/layout.rs`; Rust const
+   asserts in `capi/src/lib.rs` compare the C storage types to `Mutex` and
+   `Queue<8>`. `firmware/build.rs` compiles `firmware/csrc/qemu_capi_demo.c`
+   with the same Cortex-M4 hard-float ABI as Rust.
+4. **Host image verification** in `tests/verify_image.ps1` checks the structure
    of each built `target/firmware/*.{elf,bin}`.
-4. **QEMU regression harness** in `tools/test_qemu.ps1` runs the nine
+5. **QEMU regression harness** in `tools/test_qemu.ps1` runs the ten
    exit-based `target/firmware/*.elf` images, checks output and exit code,
    drives `qemu-shell` through serial stdin/stdout with a timeout, and writes
    `target/qemu-results.log`. **It has not been executed against QEMU in this
@@ -56,7 +63,7 @@ The 68 `kernel` unit tests are:
 | `kernel::preempt::tests` | 16 | `PreemptScheduler` start/switch rotation and saved stack pointers, capacity/empty-start errors, per-task stack-bounds and priority registration, stack-check detection of corrupted canaries and out-of-bounds saved SPs, sleep/deadline handling through `Schedule`, selection of idle when all tasks sleep followed by wake-up at the real tick passed to `switch_from_idle`, highest-priority selection and preemption of a lower-priority task when a higher-priority sleeper wakes, round-robin rotation among equal priorities, priority 0 running ahead of idle while idle wakes the highest-priority ready task, blocking mutex acquisition with owner priority inheritance and highest-priority handoff, equal-priority tie-breaking by task ID, rejection of recursive, nested, non-owner, and interrupt-context operations, queue blocking on empty receive/full send, highest-priority waiter wakeup, non-blocking send, rejection of blocking queue operations from interrupt context, and read-only `task_info` snapshots with fill-pattern stack peaks. |
 | `kernel::mutex::tests` | 2 | Owner/waiter bitmask round trips and rejection of out-of-range task IDs. |
 | `kernel::queue::tests` | 2 | FIFO ring-buffer behavior with wrap-around and full/empty handling, and separate send/receive waiter masks with out-of-range ID rejection. |
-| `kernel::shell::tests` | 5 | Printable ASCII storage/echo, backspace/delete editing without underflow, CR/LF/CRLF single termination, overlong-line flagging and backspace recovery, and exact command parsing with whitespace trimming and unknown commands. |
+| `kernel::shell::tests` | 5 | Printable ASCII storage/echo up to 64 bytes, echo suppression for excess bytes, backspace/delete editing without underflow (discarding excess bytes before erasing visible text), CR/LF/CRLF single termination, overlong-line flagging and backspace recovery, and exact command parsing with whitespace trimming and unknown commands. |
 | `kernel::stack::tests` | 6 | Stack-bounds validation, usable `[low + 4, high)` PSP range, intact-canary/in-bounds acceptance, corrupted-canary and out-of-bounds failures, fill-pattern peak word counting above the canary, and the 79-word minimum stack (1 canary + 52 initial-frame + 26 PendSV-save words). |
 | `kernel::scheduler::tests` | 9 | Running state until apply, no double selection, capacity exhaustion, invalid slot/state errors, zero-tick sleep as yield, pending notification preserved across sleep, oversized sleep clamping and deadline ordering. |
 | `kernel::time::tests` | 5 | Tick units, clamping to `MAX_SLEEP_TICKS`, wraparound ordering, exact deadline, maximum sleep not immediately expired. |
@@ -93,7 +100,7 @@ failure or overflow prints `FAULT`; no passes or a required skip prints
 
 ### Kernel cases (`KERNEL_CASES`)
 
-Run on the MPS2 target by all ten images; also run by
+Run on the MPS2 target by all eleven images; also run by
 `kernel::selftest::tests::kernel_cases_pass_on_host`.
 
 | Case | Focus |
@@ -107,7 +114,7 @@ Run on the MPS2 target by all ten images; also run by
 
 ### MPS2 platform cases (`mps2_an386::selftest::CASES`)
 
-Run by all ten images after the kernel cases. They touch real core registers,
+Run by all eleven images after the kernel cases. They touch real core registers,
 UART0, SysTick, and Timer0/NVIC.
 
 | Case | Focus |
@@ -172,16 +179,29 @@ passed, 0 failed, 0 skipped before running its scenario.
   recorded sleep, so LOW must resume at least 50 ticks later; final marker
   `QEMU-PREEMPT-ISR-SLEEP RESULT: PASS`. Fails before the `try_send` fix and
   passes after it.
+- `qemu-capi`: Rust runs boot self-tests, SysTick/Timer0/NVIC setup, and the
+  final report; two C tasks and a C Timer0 hook in `firmware/csrc/
+  qemu_capi_demo.c` use every function in `include/nano_rx.h`: task create and
+  start, sleep, yield, mutex init/lock/unlock (including recursive, nested, and
+  non-owner errors), queue init/send/receive, and `send_from_isr` from Timer0
+  (full-queue error, interrupt-context rejection of all task-only functions,
+  and waking a blocked receiver). It also checks NULL/misaligned pointer
+  rejection, invalid stack sizes, a non-Thumb entry address, and
+  `NO_READY_TASK` from `nano_rx_start` on an empty task table. Final marker
+  `QEMU-CAPI RESULT: PASS`; any failed check prints `FAIL (stage 0x...)` and
+  exits 1; a 300-tick watchdog fails a hang. The Rust finish path also requires
+  zero kernel errors.
 - `qemu-shell`: enables the UART0 RX interrupt and spawns a priority-3 shell
   task plus priority-2 heartbeat and priority-1 worker demo tasks. `UART0RX`
   queues each byte with `send_from_isr` into a 64-entry queue, counts full-queue
   drops and UART overruns, and clears the latched RX status. The shell blocks on
   the queue and uses the 64-byte `kernel::shell::LineEditor` for echo,
-  backspace, CR/LF/CRLF, overlong-line, and unknown-command handling. `help`,
-  `uptime`, `tasks` (ID, state, priority, peak stack use via
-  `preempt::task_info`), and `errors` (kernel diagnostics plus UART loss
-  counters) are checked through serial stdin/stdout by the harness; the image
-  runs until QEMU is stopped.
+  backspace, CR/LF/CRLF, overlong-line, and unknown-command handling; echo stops
+  at 64 bytes (excess bytes are counted, not echoed), and backspace discards
+  excess bytes before erasing visible text. `help`, `uptime`, `tasks` (ID,
+  state, priority, peak stack use via `preempt::task_info`), and `errors`
+  (kernel diagnostics plus UART loss counters) are checked through serial
+  stdin/stdout by the harness; the image runs until QEMU is stopped.
 
 ## Host-side image verification
 
@@ -191,7 +211,7 @@ not a substitute for QEMU.
 
 ### Running
 
-Build and verify all ten images:
+Build and verify all eleven images:
 
 ```powershell
 powershell -NoProfile -ExecutionPolicy Bypass -File .\tools\build.ps1
@@ -300,7 +320,8 @@ out, exited non-zero, or missed its marker.
 | `qemu-preempt-mutex.elf` | Exit 0 | Same boot checks plus `QEMU-PREEMPT-MUTEX RESULT: PASS` after the priority-inheritance, handoff, error, and event-order checks. |
 | `qemu-preempt-queue.elf` | Exit 0 | Same boot checks plus `QEMU-PREEMPT-QUEUE RESULT: PASS` after the blocking send/receive and Timer0 interrupt-send checks. |
 | `qemu-preempt-isr-sleep.elf` | Exit 0 | Same boot checks plus `QEMU-PREEMPT-ISR-SLEEP RESULT: PASS` after verifying the ISR send preserved LOW's recorded sleep for at least 50 ticks. |
-| `qemu-shell.elf` | Interactive, stopped by test timeout | Boot checks plus `QEMU-SHELL READY`/`nano-rx> `, then serial-driven replies for backspace-edited `help`, `uptime`, `tasks` (3 tasks with states, priorities, nonzero peak stack), `errors` (0 kernel errors, 0 dropped/overrun), `bogus` (unknown), and an 80-character line (too long). |
+| `qemu-capi.elf` | Exit 0 | Same boot checks plus `QEMU-CAPI RESULT: PASS` after the C tasks pass pointer/argument validation, task create/start, sleep, yield, mutex, queue, Timer0 interrupt-context, full-queue, and wakeup checks with zero kernel errors. |
+| `qemu-shell.elf` | Interactive, stopped by test timeout | Boot checks plus `QEMU-SHELL READY`/`nano-rx> `, then serial-driven replies for backspace-edited `help`, `uptime`, `tasks` (3 tasks with states, priorities, nonzero peak stack), `errors` (0 kernel errors, 0 dropped/overrun), `bogus` (unknown), and an 80-character line (too long). Echo stops at 64 bytes; excess characters are not echoed. |
 
 The harness starts `qemu-shell` with stdin/stdout pipes, sends commands one
 byte at a time with a short delay (QEMU's Windows stdio backend can drop input
@@ -310,11 +331,13 @@ timeout, and kills QEMU when the test completes. The shell has no exit command.
 **Current status:** QEMU is not installed in this environment, so the harness
 has been syntax-checked and run only far enough to confirm it reports the
 missing executable cleanly. It has not run any image and has not produced
-`target/qemu-results.log`. The user reported that `qemu-m3`,
-`qemu-preempt-yield`, `qemu-preempt-slice`, and `qemu-preempt-sleep` pass in an
-external QEMU 8.2.2 run; they have not been run in this environment.
+`target/qemu-results.log`. The user reported that an external QEMU 8.2.2 run on
+commit `e380cb0` passed all nine exit-based images then present (`qemu-m3`,
+`qemu-preempt-yield`, `qemu-preempt-slice`, `qemu-preempt-sleep`,
 `qemu-preempt-overflow`, `qemu-preempt-priority`, `qemu-preempt-mutex`,
-`qemu-preempt-queue`, `qemu-preempt-isr-sleep`, `qemu-shell`, and images
-added/changed later are not covered by that external run. See
+`qemu-preempt-queue`, `qemu-preempt-isr-sleep`) and the interactive
+`qemu-shell`; they have not been run in this environment. The new `qemu-capi`
+image, the rebuilt images after `e380cb0` (including the `try_start` refactor),
+and the updated shell echo behavior are not covered by that external run. See
 [DEVELOPMENT.md](../DEVELOPMENT.md#qemu-regression) for the exact command, flags,
 and expected output.

@@ -6,33 +6,44 @@ As of 2026-12-27:
 
 - Host workspace build, host tests (104), formatting, host clippy, and target
   clippy pass.
-- All ten firmware images (`qemu-m3`, `qemu-preempt-yield`,
+- All eleven firmware images (`qemu-m3`, `qemu-preempt-yield`,
   `qemu-preempt-slice`, `qemu-preempt-sleep`, `qemu-preempt-overflow`,
   `qemu-preempt-priority`, `qemu-preempt-mutex`, `qemu-preempt-queue`,
-  `qemu-preempt-isr-sleep`, `qemu-shell`) compile for
+  `qemu-preempt-isr-sleep`, `qemu-shell`, `qemu-capi`) compile for
   `thumbv7em-none-eabihf` and pass host-side structural image verification.
+- The C ABI build-time layout check passes: `capi/build.rs` compiles a C11
+  `_Static_assert` probe against `include/nano_rx.h` with Arm GNU GCC
+  16.2.1, and Rust const asserts compare the opaque C storage to `Mutex` and
+  `Queue<8>`. `firmware/build.rs` compiles `firmware/csrc/qemu_capi_demo.c`
+  with the same Cortex-M4 hard-float ABI and archives it.
 - The `PendSV`, `SVCall`, and start-first-task machine code in
   `qemu-preempt-sleep.elf`, `qemu-preempt-overflow.elf`,
   `qemu-preempt-priority.elf`, and `qemu-preempt-mutex.elf` was inspected with
   `llvm-objdump`: the expected save/restore sequence, BASEPRI-guarded start
   sequence, vector table entries, outgoing-stack canary/PSP checks, and
-  priority selection path are present.
+  priority selection path are present. `llvm-nm` confirms all twelve
+  `nano_rx_*` symbols and the C demo symbols are in `qemu-capi.elf`, C
+  function-pointer constants carry the Thumb bit, and the C object is not
+  linked into the other ten images; ELF attributes show Cortex-M4 hard-float
+  (`VFPv4-D16`, VFP args) for the C object.
 - **The current firmware images have not been executed in QEMU in this
   environment.** QEMU is not installed here. `tools/test_qemu.ps1` runs the
-  nine exit-based images with a per-image timeout and drives `qemu-shell`
+  ten exit-based images with a per-image timeout and drives `qemu-shell`
   through serial stdin/stdout with an overall timeout, continues after
   failure, and writes `target/qemu-results.log`; it has been syntax-checked
   and fails cleanly when `qemu-system-arm` is missing, but its
   image-execution path has not run.
-- **User-reported external QEMU 8.2.2 results (separate from the above):**
-  `qemu-m3`, `qemu-preempt-yield`, `qemu-preempt-slice`, and
-  `qemu-preempt-sleep` pass. Earlier, `qemu-preempt-yield` and
+- **User-reported external QEMU 8.2.2 results (separate from the above):** an
+  external run on commit `e380cb0` passed all nine exit-based images then
+  present (`qemu-m3`, `qemu-preempt-yield`, `qemu-preempt-slice`,
+  `qemu-preempt-sleep`, `qemu-preempt-overflow`, `qemu-preempt-priority`,
+  `qemu-preempt-mutex`, `qemu-preempt-queue`, `qemu-preempt-isr-sleep`) and the
+  interactive `qemu-shell`. Earlier, `qemu-preempt-yield` and
   `qemu-preempt-slice` hit a first-task-start UsageFault (`CFSR 0x00020000`)
-  that the frame-layout/BASEPRI commit fixed. Images added in later commits,
-  including `qemu-preempt-overflow`, `qemu-preempt-priority`,
-  `qemu-preempt-mutex`, `qemu-preempt-queue`, `qemu-preempt-isr-sleep`, and
-  `qemu-shell`, are not covered by this external run and are marked NOT RUN
-  here.
+  that the frame-layout/BASEPRI commit fixed. The new `qemu-capi` image, the
+  current rebuilt images (the `try_start` refactor changed hashes for most
+  preemptive images), and the updated `qemu-shell` echo behavior are not
+  covered by that external run and are marked NOT RUN here.
 - The STM32 hardware target and auxiliary firmware images were removed at the
   user's request so there is one firmware package to track and run.
 
@@ -41,9 +52,9 @@ Verification levels are kept separate:
 | Level | What it means here | Status |
 | --- | --- | --- |
 | Host-tested | Hardware-independent kernel logic exercised on the host with `SimClock` and `TestPlatform`, plus unit tests for diagnostics, `FaultCode`, `RuntimeDiagnostics`, the self-test framework, initial task frames, stack bounds/canary checks and fill-pattern peak scan, read-only task snapshots, preemptive scheduling state including fixed priorities, idle selection, real-tick wake-ups, blocking mutex state with priority inheritance, fixed-size message queues with blocking and non-blocking operations, and shell line editing/command parsing. | Passes (104 tests) |
-| Target-compiled | `qemu-m3`, `qemu-preempt-yield`, `qemu-preempt-slice`, `qemu-preempt-sleep`, `qemu-preempt-overflow`, `qemu-preempt-priority`, `qemu-preempt-mutex`, `qemu-preempt-queue`, `qemu-preempt-isr-sleep`, and `qemu-shell` compiled and linked for `thumbv7em-none-eabihf`; ELF/BIN structurally verified on host against the MPS2 map. | Passes |
-| Disassembly-inspected | `PendSV`/`SVCall`/start-first-task code in `qemu-preempt-sleep.elf`, `qemu-preempt-overflow.elf`, `qemu-preempt-priority.elf`, and `qemu-preempt-mutex.elf` inspected with `llvm-objdump`. | Passes (static inspection only) |
-| QEMU-verified | Current `.elf` images executed under `qemu-system-arm` and checked by `tools/test_qemu.ps1`. | **NOT RUN** here (QEMU not installed). User-reported external QEMU 8.2.2 run: `qemu-m3`, `qemu-preempt-yield`, `qemu-preempt-slice`, `qemu-preempt-sleep` PASS. `qemu-preempt-overflow`, `qemu-preempt-priority`, `qemu-preempt-mutex`, `qemu-preempt-queue`, `qemu-preempt-isr-sleep`, `qemu-shell`, and images added/changed after that run are NOT RUN. |
+| Target-compiled | `qemu-m3`, `qemu-preempt-yield`, `qemu-preempt-slice`, `qemu-preempt-sleep`, `qemu-preempt-overflow`, `qemu-preempt-priority`, `qemu-preempt-mutex`, `qemu-preempt-queue`, `qemu-preempt-isr-sleep`, `qemu-shell`, and `qemu-capi` compiled and linked for `thumbv7em-none-eabihf`; ELF/BIN structurally verified on host against the MPS2 map; C ABI layout probe and C demo compiled with Arm GNU GCC 16.2.1. | Passes |
+| Disassembly-inspected | `PendSV`/`SVCall`/start-first-task code in `qemu-preempt-sleep.elf`, `qemu-preempt-overflow.elf`, `qemu-preempt-priority.elf`, and `qemu-preempt-mutex.elf` inspected with `llvm-objdump`; `qemu-capi` ABI symbols, Thumb function-pointer constants, and C object isolation checked with `llvm-nm`/`llvm-objdump`/`arm-none-eabi-readelf`. | Passes (static inspection only) |
+| QEMU-verified | Current `.elf` images executed under `qemu-system-arm` and checked by `tools/test_qemu.ps1`. | **NOT RUN** here (QEMU not installed). User-reported external QEMU 8.2.2 run on commit `e380cb0`: all nine exit-based images then present (`qemu-m3`, `qemu-preempt-yield`, `qemu-preempt-slice`, `qemu-preempt-sleep`, `qemu-preempt-overflow`, `qemu-preempt-priority`, `qemu-preempt-mutex`, `qemu-preempt-queue`, `qemu-preempt-isr-sleep`) and `qemu-shell` PASS. `qemu-capi`, the rebuilt images after `e380cb0`, and the updated shell echo behavior are NOT RUN here or externally. |
 
 ## Prerequisites
 
@@ -52,6 +63,14 @@ Verification levels are kept separate:
 - The `thumbv7em-none-eabihf` target.
 - The `clippy`, `rustfmt`, and `llvm-tools-preview` components.
 - PowerShell for the helper scripts in `tools/` and `tests/`.
+- The Arm GNU Toolchain (`arm-none-eabi-gcc` and `arm-none-eabi-ar`, verified
+  with 16.2.Rel1, `arm-none-eabi-gcc 16.2.1 20261201`) for target builds: it
+  compiles the C ABI layout probe in `capi/build.rs` and
+  `firmware/csrc/qemu_capi_demo.c` in `firmware/build.rs`. `tools/build.ps1`
+  finds it via `ARM_NONE_EABI_GCC`, `PATH`, or `Program Files\Arm`; manual
+  target cargo commands need its `bin` directory on `PATH` or
+  `ARM_NONE_EABI_GCC`/`ARM_NONE_EABI_AR` set. Host workspace builds do not
+  need it.
 - For QEMU execution only: `qemu-system-arm` with the `mps2-an386` machine
   model. QEMU is **not** required for host tests, target compilation, or image
   verification.
@@ -92,11 +111,13 @@ cargo test --workspace --locked
 cargo clippy --workspace --release --locked -- -D warnings
 cargo fmt --all -- --check
 
-# Target clippy: kernel, Cortex-M architecture, MPS2 platform, and firmware.
+# Target clippy: kernel, Cortex-M architecture, MPS2 platform, C ABI, and firmware.
+# Manual target builds need arm-none-eabi-gcc/ar on PATH or ARM_NONE_EABI_GCC/AR set.
 cargo clippy --target thumbv7em-none-eabihf --release --locked `
-  -p kernel -p cortex-m-arch -p mps2-an386 -p qemu-m3 --features firmware -- -D warnings
+  -p kernel -p cortex-m-arch -p mps2-an386 -p capi -p qemu-m3 `
+  --features firmware -- -D warnings
 
-# Build and verify all ten QEMU firmware images.
+# Build and verify all eleven QEMU firmware images.
 powershell -NoProfile -ExecutionPolicy Bypass -File .\tools\build.ps1
 ```
 
@@ -126,10 +147,14 @@ Workspace members:
 - `kernel` — hardware-independent, zero-unsafe kernel.
 - `arch/cortex-m` (`cortex-m-arch`) — Cortex-M architecture support.
 - `platforms/mps2-an386` (`mps2-an386`) — MPS2 AN386 platform crate.
-- `firmware` (`qemu-m3`) — the single QEMU firmware package with ten binaries:
-  `qemu-m3`, `qemu-preempt-yield`, `qemu-preempt-slice`, `qemu-preempt-sleep`,
-  `qemu-preempt-overflow`, `qemu-preempt-priority`, `qemu-preempt-mutex`,
-  `qemu-preempt-queue`, `qemu-preempt-isr-sleep`, and `qemu-shell`.
+- `capi` (`nano_rx_capi`) — C ABI crate for bare-metal ARM, with public header
+  `include/nano_rx.h` and a build-time Arm GCC C11 layout probe. Host builds
+  see an empty crate.
+- `firmware` (`qemu-m3`) — the single QEMU firmware package with eleven
+  binaries: `qemu-m3`, `qemu-preempt-yield`, `qemu-preempt-slice`,
+  `qemu-preempt-sleep`, `qemu-preempt-overflow`, `qemu-preempt-priority`,
+  `qemu-preempt-mutex`, `qemu-preempt-queue`, `qemu-preempt-isr-sleep`,
+  `qemu-shell`, and `qemu-capi`.
 - `tests/runtime` (`runtime-tests`) — host integration tests.
 
 Target gating:
@@ -141,8 +166,15 @@ Target gating:
   `#![forbid(unsafe_code)]`.
 - `platforms/mps2-an386` is `#![cfg(target_arch = "arm")]` and has bare-metal
   target dependencies only; on the host it is an empty crate.
+- `capi` is `#![cfg(all(target_arch = "arm", target_os = "none"))]` and has
+  bare-metal target dependencies only; on the host it is an empty crate.
 - `firmware`'s library is `#![cfg(target_os = "none")]`; its binary requires
-  `--features firmware` and the thumb target.
+  `--features firmware` and the thumb target. `firmware/build.rs` compiles
+  `firmware/csrc/qemu_capi_demo.c` with Arm GNU GCC only for
+  `target_arch = "arm"` + `target_os = "none"`, using the same Cortex-M4
+  hard-float ABI as Rust (`-mcpu=cortex-m4 -mthumb -mfloat-abi=hard
+  -mfpu=fpv4-sp-d16`), and links the archive without `--whole-archive` so only
+  `qemu-capi` pulls in the C object.
 
 The release profile in the workspace `Cargo.toml` is:
 
@@ -161,7 +193,7 @@ the ELF directly.
 
 ### Build artifacts
 
-`tools/build.ps1` writes twenty files to `target/firmware/`:
+`tools/build.ps1` writes twenty-two files to `target/firmware/`:
 
 | File | Description |
 | --- | --- |
@@ -183,6 +215,8 @@ the ELF directly.
 | `target/firmware/qemu-preempt-yield.bin` | Flat binary for size and structural verification only. |
 | `target/firmware/qemu-preempt-overflow.elf` | **Main-API stack-overflow canary-detection test firmware to run.** Pass this to QEMU `-kernel`. |
 | `target/firmware/qemu-preempt-overflow.bin` | Flat binary for size and structural verification only. |
+| `target/firmware/qemu-capi.elf` | **C ABI demo firmware (C tasks using every `nano_rx_*` function) to run.** Pass this to QEMU `-kernel`. |
+| `target/firmware/qemu-capi.bin` | Flat binary for size and structural verification only. |
 | `target/firmware/qemu-m3.elf` | **Cooperative executor compatibility scenario firmware to run.** Pass this to QEMU `-kernel`. |
 | `target/firmware/qemu-m3.bin` | Flat binary for size and structural verification only; QEMU does not load it. |
 
@@ -246,10 +280,11 @@ The 68 kernel unit tests cover:
 - `queue` (2): FIFO ring-buffer behavior with wrap-around and full/empty
   handling, and separate send/receive waiter masks with out-of-range ID
   rejection.
-- `shell` (5): printable ASCII echo/storage, backspace/delete editing without
-  underflow, CR/LF/CRLF termination, overlong-line flagging and backspace
-  recovery, and exact command parsing with whitespace trimming and unknown
-  commands.
+- `shell` (5): printable ASCII echo/storage up to 64 bytes, echo suppression
+  for excess bytes, backspace/delete editing without underflow (discarding
+  excess bytes before erasing visible text), CR/LF/CRLF termination,
+  overlong-line flagging and backspace recovery, and exact command parsing with
+  whitespace trimming and unknown commands.
 - `stack` (6): stack-bounds validation, usable `[low + 4, high)` PSP range,
   intact-canary/in-bounds acceptance, corrupted-canary and out-of-bounds
   failures, fill-pattern peak word counting above the canary, and the 79-word
@@ -283,7 +318,7 @@ ELF directly; no flashing or unpacking is required.
 
 ### Manual command
 
-From the repository root, after `tools/build.ps1` (substitute any of the nine
+From the repository root, after `tools/build.ps1` (substitute any of the ten
 exit-based `.elf` files for the main-API `qemu-preempt-mutex.elf` example):
 
 ```powershell
@@ -330,13 +365,13 @@ Parameters:
 What the harness does:
 
 1. Fails immediately with a clear message if the QEMU executable is not found.
-2. Builds all ten firmware images with `tools/build.ps1` unless `-SkipBuild`.
+2. Builds all eleven firmware images with `tools/build.ps1` unless `-SkipBuild`.
 3. Runs each exit-based image under QEMU with a per-image timeout (default
    30 s): `qemu-m3`, `qemu-preempt-yield`, `qemu-preempt-slice`,
    `qemu-preempt-sleep`, `qemu-preempt-overflow`,
-   `qemu-preempt-priority`, `qemu-preempt-mutex`, `qemu-preempt-queue`, then
-   `qemu-preempt-isr-sleep`. A timeout or failure does not stop the remaining
-   images.
+   `qemu-preempt-priority`, `qemu-preempt-mutex`, `qemu-preempt-queue`,
+   `qemu-preempt-isr-sleep`, then `qemu-capi`. A timeout or failure does not
+   stop the remaining images.
 4. Requires exit code 0, `NANO-RX OPERATING SYSTEM`, `Tests Failed : 0`,
    `System Status: READY`, and that image's marker:
    - `QEMU-M3 RESULT: PASS` for `qemu-m3`;
@@ -347,7 +382,8 @@ What the harness does:
    - `QEMU-PREEMPT-PRIORITY RESULT: PASS` for `qemu-preempt-priority`;
    - `QEMU-PREEMPT-MUTEX RESULT: PASS` for `qemu-preempt-mutex`;
    - `QEMU-PREEMPT-QUEUE RESULT: PASS` for `qemu-preempt-queue`;
-   - `QEMU-PREEMPT-ISR-SLEEP RESULT: PASS` for `qemu-preempt-isr-sleep`.
+   - `QEMU-PREEMPT-ISR-SLEEP RESULT: PASS` for `qemu-preempt-isr-sleep`;
+   - `QEMU-CAPI RESULT: PASS` for `qemu-capi`.
 5. Drives `qemu-shell` interactively through serial stdin/stdout pipes with an
    overall timeout (default 30 s). It waits for `QEMU-SHELL READY` and checks
    the boot banner, `Tests Failed : 0`, `System Status: READY`, and the prompt;
@@ -368,7 +404,7 @@ and date.
 
 ### Expected image behavior (not yet observed here)
 
-Common to all ten images:
+Common to all eleven images:
 
 - Banner with architecture `ARM Cortex-M4F` and platform
   `QEMU ARM MPS2 AN386 (Cortex-M4)`.
@@ -430,6 +466,17 @@ compatibility path):
   prints `Overflow checks: report=true diagnostics=true selftests=true` and
   `QEMU-PREEMPT-OVERFLOW RESULT: PASS`, and exits 0. If task B is scheduled,
   the image prints `FAIL` and exits 1.
+- `qemu-capi`: Rust boots with the shared self-tests, prints the boot stage
+  and starts the C ABI scenario, then calls `qemu_capi_demo_run()`. The C tasks
+  exercise all twelve `nano_rx_*` functions (task create/start, sleep, yield,
+  mutex init/lock/unlock, queue init/send/receive/send_from_isr), including
+  pointer/stack/entry validation, mutex recursive/nested/non-owner errors,
+  blocking queue send/receive, and Timer0 interrupt-context rejection,
+  full-queue `send_from_isr`, and blocked-receiver wakeup. The image prints
+  `C ABI checks   : caller_pass=true selftests=true kernel_errors=0` and
+  `QEMU-CAPI RESULT: PASS`, and exits 0; a failed check prints
+  `QEMU-CAPI RESULT: FAIL (stage 0x...)` and exits 1; a hang hits the 300-tick
+  watchdog and exits 1.
 - `qemu-m3` (cooperative compatibility): runtime diagnostics from the
   diagnostic task and final snapshot; scenario checks pass and
   `QEMU-M3 RESULT: PASS`, exit 0.
@@ -439,8 +486,10 @@ compatibility path):
   `Tasks: 3` with `id=0`/`id=1`/`id=2` lines showing states, priorities 3/2/1,
   and nonzero `stack=<used>/1024 words`, `Kernel errors: count=0` with
   `last error: none`/`last fault: none` and `UART RX: dropped=0 overrun=0`,
-  `unknown command: bogus`, and `error: line too long (max 64 bytes)`. The
-  image does not exit; QEMU is stopped by the test.
+  `unknown command: bogus`, and `error: line too long (max 64 bytes)`. Echo
+  stops once 64 bytes are stored; excess characters are not echoed, and
+  backspace discards excess characters before erasing visible text. The image
+  does not exit; QEMU is stopped by the test.
 
 ## Host-side image verification
 
@@ -448,7 +497,7 @@ compatibility path):
 runs it for every built image (`qemu-m3`, `qemu-preempt-yield`,
 `qemu-preempt-slice`, `qemu-preempt-sleep`, `qemu-preempt-overflow`,
 `qemu-preempt-priority`, `qemu-preempt-mutex`, `qemu-preempt-queue`,
-`qemu-preempt-isr-sleep`, `qemu-shell`).
+`qemu-preempt-isr-sleep`, `qemu-shell`, `qemu-capi`).
 
 ### Running directly
 
@@ -493,8 +542,9 @@ simulated time; neither replaces QEMU execution.
 
 ## Repository conventions
 
-- `#![no_std]` everywhere in kernel/architecture/platform/firmware; no heap,
-  allocator, OS, HAL, or Embassy.
+- `#![no_std]` everywhere in kernel/architecture/platform/firmware/capi; no
+  heap, allocator, OS, HAL, or Embassy. The C demo is freestanding C11 with no
+  libc dependency.
 - Hardware-independent kernel modules must not import MCU/PAC types, MPS2
   register addresses, or Cortex-M registers; use `Platform`/`Clock` abstractions
   and `core::fmt::Write`. The `kernel` crate is `#![forbid(unsafe_code)]`.
@@ -516,6 +566,16 @@ simulated time; neither replaces QEMU execution.
   No application task code runs in interrupt handlers; ISRs do timer
   bookkeeping and call `preempt::on_tick(now)`, which records the tick and
   pends `PendSV`.
+- The C ABI boundary lives in `capi` and is documented in `include/nano_rx.h`:
+  exported functions must validate pointer/alignment/stack/entry arguments and
+  return a status instead of panicking; `kernel` stays `#![forbid(unsafe_code)]`;
+  every `unsafe` block (Rust or FFI) needs an adjacent `SAFETY:` comment. C
+  objects and task stacks passed through the ABI must remain valid for the
+  program lifetime; changes to C-visible types or constants must update
+  `include/nano_rx.h`, `capi/src/layout.rs`, and the build-time probe together.
+- Target builds require the Arm GNU Toolchain (`arm-none-eabi-gcc` and
+  `arm-none-eabi-ar`) for the C layout probe and `qemu_capi_demo.c`; do not
+  bypass the build-time layout check.
 - Run `cargo fmt --all -- --check`, `cargo test --workspace --locked`, host and
   target clippy, and `tools/build.ps1` before considering a change complete.
   Run `tools/test_qemu.ps1` when QEMU is available.
@@ -530,17 +590,20 @@ Host-side implementation work is complete:
    target clippy pass.
 2. `qemu-m3`, `qemu-preempt-yield`, `qemu-preempt-slice`, `qemu-preempt-sleep`,
    `qemu-preempt-overflow`, `qemu-preempt-priority`, `qemu-preempt-mutex`,
-   `qemu-preempt-queue`, `qemu-preempt-isr-sleep`, and `qemu-shell` compile and
-   pass structural image verification against the MPS2 map.
-3. `PendSV`/`SVCall` disassembly was inspected with `llvm-objdump`.
-4. `tools/test_qemu.ps1` runs the nine exit-based images with a timeout and
+   `qemu-preempt-queue`, `qemu-preempt-isr-sleep`, `qemu-shell`, and `qemu-capi`
+   compile and pass structural image verification against the MPS2 map, and the
+   C ABI build-time layout probe passes.
+3. `PendSV`/`SVCall` disassembly was inspected with `llvm-objdump`, and
+   `qemu-capi` ABI symbols/Thumb function-pointer constants/C object isolation
+   were inspected with `llvm-nm`/`llvm-objdump`/`arm-none-eabi-readelf`.
+4. `tools/test_qemu.ps1` runs the ten exit-based images with a timeout and
    drives `qemu-shell` through serial stdin/stdout with a timeout, continues
    after failure, and writes `target/qemu-results.log`.
 
 Outstanding acceptance verification (not performed in this environment):
 
 1. Run `tools/test_qemu.ps1` with QEMU installed and record the results of all
-   ten images in `target/qemu-results.log`.
+   eleven images in `target/qemu-results.log`.
 2. Confirm `qemu-m3` self-tests and cooperative scenario pass, `qemu-preempt-yield`
    alternates tasks with integer/FPU registers preserved across PendSV,
    `qemu-preempt-slice` makes progress in both non-yielding tasks with integer/
@@ -553,9 +616,11 @@ Outstanding acceptance verification (not performed in this environment):
    mutex to HIGH before MID can run, `qemu-preempt-queue` blocks on empty
    receive/full send and handles non-blocking Timer0 sends correctly,
    `qemu-preempt-isr-sleep` shows an interrupt queue send preserving a recorded
-   50-tick sleep, and `qemu-shell` answers `help` (including backspace editing),
-   `uptime`, `tasks`, `errors`, unknown, and overlong-line inputs with the
-   expected replies and no RX loss.
+   50-tick sleep, `qemu-capi` passes every C ABI task/ISR check and prints
+   `QEMU-CAPI RESULT: PASS`, and `qemu-shell` answers `help` (including
+   backspace editing), `uptime`, `tasks`, `errors`, unknown, and overlong-line
+   inputs with the expected replies, stops echoing past 64 bytes, and reports
+   no RX loss.
 3. Record tool versions, commands, results, and any deviations.
 
 QEMU execution must be reported separately from host tests and target
@@ -568,6 +633,8 @@ compilation. It has not been claimed as done.
 | `can't find crate for core` or target not installed | Run `rustup target add thumbv7em-none-eabihf`; verify `rustup show` reports the active target. |
 | `cargo build -p qemu-m3` says the binary is skipped | The firmware binary needs `--features firmware` and the thumb target; use `tools/build.ps1` or the explicit command in this document. |
 | `could not find link.x`, `memory.x`, or `device.x` errors | Ensure commands run from the repository root and `.cargo/config.toml` is present. `firmware/build.rs` copies `platforms/mps2-an386/{memory.x,device.x}`. |
+| `failed to run Arm GNU compiler 'arm-none-eabi-gcc'` or `Arm GNU Toolchain is required` | Install the Arm GNU Toolchain (16.2.Rel1) and put its `bin` directory on `PATH`, or set `ARM_NONE_EABI_GCC` and `ARM_NONE_EABI_AR` to the full paths of `arm-none-eabi-gcc.exe` and `arm-none-eabi-ar.exe`. `tools/build.ps1` searches `PATH` and `Program Files\Arm` automatically. |
+| `C ABI layout check failed` | `include/nano_rx.h` and `capi/src/layout.rs` (or the Rust `Mutex`/`Queue<8>` layout) disagree. Update the header, `layout.rs`, and the Rust const asserts together; the compiler error lists the failed `_Static_assert`. |
 | QEMU script says `QEMU executable 'qemu-system-arm' was not found on PATH` | QEMU is not installed or not on `PATH`. Install QEMU later and pass `-Qemu <path to qemu-system-arm.exe>`, or add it to `PATH`. This is the expected result in the current environment. |
 | QEMU run does not exit or faults at `bkpt 0xAB` | Start QEMU with `-semihosting-config enable=on,target=native`; the firmware exits via semihosting. |
 | QEMU run shows wrong machine behavior | Use `-machine mps2-an386 -cpu cortex-m4`; the firmware is linked for the AN386 memory map and 32 external IRQs. |
