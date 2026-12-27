@@ -8,7 +8,7 @@ use core::fmt::Write;
 use core::panic::PanicInfo;
 
 use cortex_m_arch::fault::{self, FaultInfo, StackOverflowInfo};
-use kernel::diag::{write_boot_banner, BootIdentity};
+use kernel::diag::{write_boot_banner, BootIdentity, AUTHOR, KERNEL_VERSION, RELEASE_YEAR};
 use kernel::selftest::{self, SelfTestCase, SelfTestReport};
 use mps2_an386::semihosting;
 use mps2_an386::uart::Uart0;
@@ -29,13 +29,8 @@ fn report_panic(info: &PanicInfo<'_>) {
     let _ = fault::write_panic_report(info, &mut console);
 }
 
-/// Initializes UART0, installs fatal-report hooks, prints the NANO-RX boot
-/// identification, and returns the console handle.
-///
-/// Must be called once at the start of `main`, after `cortex_m_arch::boot::init`.
-/// Installing the hooks before anything else ensures that a panic during boot
-/// still prints `[PANIC]` and exits QEMU with a nonzero status.
-pub fn prepare() -> Uart0 {
+/// Initializes UART0 and installs the fatal-report hooks shared by all images.
+fn init_console() -> Uart0 {
     let console = Uart0::new();
     console.init();
 
@@ -43,10 +38,39 @@ pub fn prepare() -> Uart0 {
     fault::set_stack_overflow_reporter(report_stack_overflow);
     fault::set_panic_reporter(report_panic);
     fault::set_fatal_exit(semihosting::exit);
+    console
+}
+
+/// Initializes UART0, installs fatal-report hooks, prints the full NANO-RX boot
+/// identification, and returns the console handle.
+///
+/// Must be called once at the start of `main`, after `cortex_m_arch::boot::init`.
+/// Installing the hooks before anything else ensures that a panic during boot
+/// still prints `[PANIC]` and exits QEMU with a nonzero status. This is used by
+/// the regression images; the product image uses [`prepare_product`] for a
+/// compact banner.
+pub fn prepare() -> Uart0 {
+    let console = init_console();
 
     let identity = BootIdentity::new(ARCHITECTURE_NAME, PLATFORM_NAME);
     let mut output = Uart0::new();
     let _ = write_boot_banner(&identity, &mut output);
+    console
+}
+
+/// Initializes UART0 and fatal-report hooks for the product image and prints a
+/// compact two-line boot identification.
+///
+/// Must be called once at the start of `main`, after `cortex_m_arch::boot::init`.
+pub fn prepare_product() -> Uart0 {
+    let console = init_console();
+    let mut output = Uart0::new();
+    let _ = writeln!(
+        output,
+        "NANO-RX {} ({}) - {}",
+        KERNEL_VERSION, RELEASE_YEAR, AUTHOR
+    );
+    let _ = writeln!(output, "Platform: {}", PLATFORM_NAME);
     console
 }
 
@@ -61,6 +85,25 @@ pub fn selftest_cases() -> impl Iterator<Item = SelfTestCase> {
 /// Runs every kernel and platform self-test and prints the report.
 pub fn run_selftests<W: Write + ?Sized>(console: &mut W) -> SelfTestReport {
     selftest::run(selftest_cases(), console)
+}
+
+/// Discards self-test progress output while still storing the summary in
+/// `DIAGNOSTICS`.
+struct SilentConsole;
+
+impl Write for SilentConsole {
+    fn write_str(&mut self, _s: &str) -> core::fmt::Result {
+        Ok(())
+    }
+}
+
+/// Runs every kernel and platform self-test without printing each case.
+///
+/// The report is still recorded in `DIAGNOSTICS`; the caller prints a single
+/// summary line. The product image uses this to keep boot output short.
+pub fn run_selftests_quiet() -> SelfTestReport {
+    let mut sink = SilentConsole;
+    selftest::run(selftest_cases(), &mut sink)
 }
 
 /// Reports that required boot self-tests did not pass and exits QEMU with a

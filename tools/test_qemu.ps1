@@ -150,21 +150,33 @@ function Update-QemuShellOutput {
     }
 }
 
+function Get-QemuShellOutputSlice {
+    param(
+        [hashtable]$State,
+        [int]$From = 0
+    )
+    $text = $State.Output.ToString()
+    if ($From -le 0) { return $text }
+    if ($From -ge $text.Length) { return '' }
+    return $text.Substring($From)
+}
+
 function Wait-QemuShellText {
     param(
         [hashtable]$State,
         [string]$Pattern,
-        [int]$TimeoutMs
+        [int]$TimeoutMs,
+        [int]$From = 0
     )
     $deadline = [DateTime]::UtcNow.AddMilliseconds([Math]::Max(0, $TimeoutMs))
     while ($true) {
         Update-QemuShellOutput -State $State
-        if ($State.Output.ToString() -match $Pattern) {
+        if ((Get-QemuShellOutputSlice -State $State -From $From) -match $Pattern) {
             return $true
         }
         if ($State.Process.HasExited) {
             Update-QemuShellOutput -State $State
-            return ($State.Output.ToString() -match $Pattern)
+            return ((Get-QemuShellOutputSlice -State $State -From $From) -match $Pattern)
         }
         if ([DateTime]::UtcNow -ge $deadline) {
             return $false
@@ -243,18 +255,18 @@ function Invoke-QemuShellTest {
     }
 
     try {
-        if (-not (Wait-QemuShellText -State $state -Pattern 'QEMU-SHELL READY' -TimeoutMs (& $remaining 15000))) {
-            $failure = 'shell did not print QEMU-SHELL READY before timeout'
+        if (-not (Wait-QemuShellText -State $state -Pattern 'NANO-RX READY' -TimeoutMs (& $remaining 15000))) {
+            $failure = 'product image did not print NANO-RX READY before timeout'
         } else {
             $bootText = $state.Output.ToString()
-            if ($bootText -notmatch 'NANO-RX OPERATING SYSTEM') {
-                $failure = 'boot banner missing'
-            } elseif ($bootText -notmatch 'Tests Failed\s*:\s*0') {
-                $failure = 'boot self-tests did not report zero failures'
-            } elseif ($bootText -notmatch 'System Status: READY') {
-                $failure = 'boot self-tests did not report READY'
+            if ($bootText -notmatch 'NANO-RX 0\.1\.0 \(2026\)') {
+                $failure = 'product boot identification missing'
+            } elseif ($bootText -notmatch 'Boot self-tests:\s+12 passed, 0 failed') {
+                $failure = 'boot self-test summary did not report 12 passed, 0 failed'
             } elseif ($bootText -notmatch 'nano-rx> ') {
                 $failure = 'shell prompt missing'
+            } elseif ($bootText -match '\[PASS\]') {
+                $failure = 'product boot output is not short (contains per-test lines)'
             }
         }
 
@@ -262,7 +274,12 @@ function Invoke-QemuShellTest {
             @{
                 Name = 'help via backspace edit'
                 Input = ('helx' + [char]8 + 'p' + "`n")
-                Pattern = 'help\s+- show this command list'
+                Pattern = '(?s)Commands:.*help\s+- show this command list.*version\s+- show product.*demo\s+- demo start\|stop\|status.*reboot\s+- reset.*shutdown\s+- exit QEMU'
+            },
+            @{
+                Name = 'version'
+                Input = "version`n"
+                Pattern = '(?s)NANO-RX 0\.1\.0.*Kernel\s*:\s*0\.1\.0.*Release\s*:\s*2026.*Build\s*:\s*0\.1\.0\+thumbv7em-none-eabihf\.release'
             },
             @{
                 Name = 'uptime'
@@ -270,14 +287,19 @@ function Invoke-QemuShellTest {
                 Pattern = 'Uptime:\s+\d+\s+ticks\s+\(\d+\s+ms\)'
             },
             @{
-                Name = 'tasks'
+                Name = 'tasks with CPU usage and idle'
                 Input = "tasks`n"
-                Pattern = '(?s)Tasks:\s+3.*id=0\s+state=Running\s+priority=3\s+stack=[1-9]\d*/1024\s+words.*id=1\s+state=\w+\s+priority=2\s+stack=[1-9]\d*/1024\s+words.*id=2\s+state=\w+\s+priority=1\s+stack=[1-9]\d*/1024\s+words'
+                Pattern = '(?s)Tasks:\s+5.*id=0\s+state=Running\s+priority=3\s+cpu=\d+\s+ticks\s+\(\d+\.\d+%\).*id=1\s+state=\w+\s+priority=2\s+cpu=\d+\s+ticks\s+\(\d+\.\d+%\).*id=2\s+state=\w+\s+priority=1\s+cpu=\d+\s+ticks\s+\(\d+\.\d+%\).*id=3\s+state=\w+\s+priority=2\s+cpu=\d+\s+ticks\s+\(\d+\.\d+%\).*id=4\s+state=\w+\s+priority=2\s+cpu=\d+\s+ticks\s+\(\d+\.\d+%\).*idle\s+state=Idle\s+cpu=\d+\s+ticks\s+\(\d+\.\d+%\)'
             },
             @{
                 Name = 'errors'
                 Input = "errors`n"
                 Pattern = '(?s)Kernel errors:\s+count=0.*last error:\s+none.*last fault:\s+none.*UART RX:\s+dropped=0\s+overrun=0'
+            },
+            @{
+                Name = 'demo usage'
+                Input = "demo`n"
+                Pattern = 'usage:\s+demo start\|stop\|status'
             },
             @{
                 Name = 'unknown command'
@@ -293,10 +315,91 @@ function Invoke-QemuShellTest {
 
         if ([string]::IsNullOrEmpty($failure)) {
             foreach ($check in $commandChecks) {
+                $from = $state.Output.Length
                 Send-QemuShellText -State $state -Text $check.Input
-                if (-not (Wait-QemuShellText -State $state -Pattern $check.Pattern -TimeoutMs (& $remaining 5000))) {
+                if (-not (Wait-QemuShellText -State $state -Pattern $check.Pattern -TimeoutMs (& $remaining 5000) -From $from)) {
                     $failure = "missing reply for $($check.Name) (pattern: $($check.Pattern))"
                     break
+                }
+            }
+        }
+
+        # Start the producer/consumer demo and poll until both sides have made
+        # progress. The demo never writes to UART, so the shell stays quiet.
+        if ([string]::IsNullOrEmpty($failure)) {
+            $from = $state.Output.Length
+            Send-QemuShellText -State $state -Text "demo start`n"
+            if (-not (Wait-QemuShellText -State $state -Pattern 'Demo started' -TimeoutMs (& $remaining 5000) -From $from)) {
+                $failure = 'demo start was not acknowledged'
+            }
+        }
+
+        if ([string]::IsNullOrEmpty($failure)) {
+            $progressed = $false
+            $progressDeadline = [DateTime]::UtcNow.AddSeconds(5)
+            while (-not $progressed -and [DateTime]::UtcNow -lt $progressDeadline) {
+                Start-Sleep -Milliseconds 200
+                $from = $state.Output.Length
+                Send-QemuShellText -State $state -Text "demo status`n"
+                $pattern = '(?s)Demo:\s+running.*produced:\s+[1-9]\d*.*consumed:\s+[1-9]\d*.*checksum:\s+0x[0-9A-Fa-f]+'
+                if (Wait-QemuShellText -State $state -Pattern $pattern -TimeoutMs (& $remaining 1000) -From $from) {
+                    $progressed = $true
+                }
+            }
+            if (-not $progressed) {
+                $failure = 'demo did not make producer/consumer progress before timeout'
+            }
+        }
+
+        if ([string]::IsNullOrEmpty($failure)) {
+            $from = $state.Output.Length
+            Send-QemuShellText -State $state -Text "demo stop`n"
+            if (-not (Wait-QemuShellText -State $state -Pattern 'Demo stopped' -TimeoutMs (& $remaining 5000) -From $from)) {
+                $failure = 'demo stop was not acknowledged'
+            }
+        }
+
+        if ([string]::IsNullOrEmpty($failure)) {
+            $from = $state.Output.Length
+            Send-QemuShellText -State $state -Text "demo status`n"
+            $pattern = '(?s)Demo:\s+stopped.*produced:\s+[1-9]\d*.*consumed:\s+[1-9]\d*'
+            if (-not (Wait-QemuShellText -State $state -Pattern $pattern -TimeoutMs (& $remaining 5000) -From $from)) {
+                $failure = 'demo status did not report stopped progress'
+            }
+        }
+
+        # Reboot must return to a fresh boot banner and a working prompt.
+        if ([string]::IsNullOrEmpty($failure)) {
+            $from = $state.Output.Length
+            Send-QemuShellText -State $state -Text "reboot`n"
+            $pattern = '(?s)Rebooting\.\.\..*NANO-RX 0\.1\.0 \(2026\).*Boot self-tests:\s+12 passed, 0 failed.*NANO-RX READY.*nano-rx> '
+            if (-not (Wait-QemuShellText -State $state -Pattern $pattern -TimeoutMs (& $remaining 15000) -From $from)) {
+                $failure = 'reboot did not return to a fresh banner and prompt'
+            }
+        }
+
+        if ([string]::IsNullOrEmpty($failure)) {
+            $from = $state.Output.Length
+            Send-QemuShellText -State $state -Text "version`n"
+            if (-not (Wait-QemuShellText -State $state -Pattern '(?s)NANO-RX 0\.1\.0.*Release\s*:\s*2026' -TimeoutMs (& $remaining 5000) -From $from)) {
+                $failure = 'prompt after reboot did not answer version'
+            }
+        }
+
+        # Shutdown must terminate QEMU with exit code 0.
+        if ([string]::IsNullOrEmpty($failure)) {
+            $from = $state.Output.Length
+            Send-QemuShellText -State $state -Text "shutdown`n"
+            $shutdownExited = $process.WaitForExit(5000)
+            Update-QemuShellOutput -State $state
+            if (-not $shutdownExited) {
+                $failure = 'shutdown did not exit QEMU within 5 s'
+            } else {
+                $shutdownText = Get-QemuShellOutputSlice -State $state -From $from
+                if ($shutdownText -notmatch 'Shutting down\.\.\.') {
+                    $failure = 'shutdown reply missing'
+                } elseif ([int]$process.ExitCode -ne 0) {
+                    $failure = "shutdown exited with code $($process.ExitCode)"
                 }
             }
         }
@@ -371,10 +474,9 @@ foreach ($image in $images) {
     $logLines.Add("")
 }
 
-# Interactive shell image: feed commands through serial stdin, check each reply,
-# then terminate QEMU when the command timeout expires (the shell has no exit
-# command).
-$shellName = 'qemu-shell'
+# Product image: feed commands through serial stdin, check each reply, exercise
+# demo progress, reboot back to a working prompt, then shut down with status 0.
+$shellName = 'nano-rx'
 $shellStatus = 'FAIL'
 $shellOutput = ''
 try {
@@ -398,12 +500,12 @@ catch {
     $failed = $true
 }
 
-Write-Host "----- $shellName output (interactive serial test, timeout $TimeoutSeconds s, $shellStatus) -----"
+Write-Host "----- $shellName output (product serial test, timeout $TimeoutSeconds s, $shellStatus) -----"
 Write-Host $shellOutput.TrimEnd()
 Write-Host "----- end $shellName output -----"
 
 $logLines.Add("===== $shellName =====")
-$logLines.Add("interactive serial test, timeout: $TimeoutSeconds s")
+$logLines.Add("product serial test (commands, demo, reboot, shutdown), timeout: $TimeoutSeconds s")
 $logLines.Add("status: $shellStatus")
 $logLines.Add($shellOutput.TrimEnd())
 $logLines.Add("")
@@ -420,4 +522,4 @@ Write-Host "Saved QEMU results to $logPath"
 if ($failed) {
     throw "one or more QEMU images failed; see $logPath"
 }
-Write-Host "PASS all QEMU images: booted, self-tests READY, scenario PASS (or shell commands answered)"
+Write-Host "PASS all QEMU images: booted, self-tests READY, scenario PASS, and nano-rx commands/demo/reboot/shutdown passed"

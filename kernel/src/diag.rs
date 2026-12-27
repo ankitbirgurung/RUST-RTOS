@@ -15,7 +15,7 @@ use crate::time::{ticks_to_ms, Tick};
 pub const AUTHOR: &str = "Ankit Bir Gurung";
 
 /// Project release year displayed in the boot identification.
-pub const RELEASE_YEAR: &str = "2027";
+pub const RELEASE_YEAR: &str = "2026";
 
 /// Kernel package version.
 pub const KERNEL_VERSION: &str = env!("CARGO_PKG_VERSION");
@@ -1067,7 +1067,7 @@ mod tests {
         write_boot_banner(&identity, &mut output).unwrap();
         assert!(output.contains("NANO-RX OPERATING SYSTEM"));
         assert!(output.contains("Built by       : Ankit Bir Gurung"));
-        assert!(output.contains("Release Year   : 2027"));
+        assert!(output.contains("Release Year   : 2026"));
         assert!(output.contains("Architecture   : ARM Cortex-M4"));
         assert!(output.contains("Platform       : Test Platform"));
         assert!(output.contains("Build          : test-build"));

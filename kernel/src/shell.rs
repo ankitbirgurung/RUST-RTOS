@@ -145,6 +145,17 @@ impl Default for LineEditor {
     }
 }
 
+/// Action accepted by the `demo` shell command.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DemoAction {
+    /// Start the producer/consumer demo.
+    Start,
+    /// Stop the producer/consumer demo.
+    Stop,
+    /// Show whether the demo is running and its progress counters.
+    Status,
+}
+
 /// Built-in shell command parsed from a completed line.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Command<'a> {
@@ -158,6 +169,16 @@ pub enum Command<'a> {
     Tasks,
     /// Show kernel errors and UART receive loss counters.
     Errors,
+    /// Show product and kernel version information.
+    Version,
+    /// Reset the system.
+    Reboot,
+    /// Exit QEMU through semihosting.
+    Shutdown,
+    /// Start, stop, or query the producer/consumer demo.
+    Demo(DemoAction),
+    /// Show the accepted `demo` subcommands.
+    DemoUsage,
     /// Unrecognized command text, trimmed of surrounding spaces and tabs.
     Unknown(&'a [u8]),
 }
@@ -165,7 +186,8 @@ pub enum Command<'a> {
 /// Parses a completed line into a built-in command.
 ///
 /// Leading and trailing ASCII spaces and tabs are ignored. Command names are
-/// case-sensitive and exact; extra words make the line an unknown command.
+/// case-sensitive and exact; extra words make the line an unknown command
+/// (except `demo` alone, which reports its usage).
 pub fn parse_command(line: &[u8]) -> Command<'_> {
     let trimmed = trim_ascii_whitespace(line);
     match trimmed {
@@ -174,6 +196,13 @@ pub fn parse_command(line: &[u8]) -> Command<'_> {
         b"uptime" => Command::Uptime,
         b"tasks" => Command::Tasks,
         b"errors" => Command::Errors,
+        b"version" => Command::Version,
+        b"reboot" => Command::Reboot,
+        b"shutdown" => Command::Shutdown,
+        b"demo" => Command::DemoUsage,
+        b"demo start" => Command::Demo(DemoAction::Start),
+        b"demo stop" => Command::Demo(DemoAction::Stop),
+        b"demo status" => Command::Demo(DemoAction::Status),
         other => Command::Unknown(other),
     }
 }
@@ -320,6 +349,23 @@ mod tests {
         assert_eq!(parse_command(b"uptime"), Command::Uptime);
         assert_eq!(parse_command(b"\ttasks "), Command::Tasks);
         assert_eq!(parse_command(b"errors"), Command::Errors);
+        assert_eq!(parse_command(b"version"), Command::Version);
+        assert_eq!(parse_command(b"reboot"), Command::Reboot);
+        assert_eq!(parse_command(b"shutdown"), Command::Shutdown);
+        assert_eq!(parse_command(b"demo"), Command::DemoUsage);
+        assert_eq!(
+            parse_command(b"  demo start\t"),
+            Command::Demo(DemoAction::Start)
+        );
+        assert_eq!(parse_command(b"demo stop"), Command::Demo(DemoAction::Stop));
+        assert_eq!(
+            parse_command(b"demo status"),
+            Command::Demo(DemoAction::Status)
+        );
+        assert_eq!(
+            parse_command(b"demo bogus"),
+            Command::Unknown(b"demo bogus")
+        );
         assert_eq!(parse_command(b"HELP"), Command::Unknown(b"HELP"));
         assert_eq!(parse_command(b"help me"), Command::Unknown(b"help me"));
         assert_eq!(parse_command(b"  bogus  "), Command::Unknown(b"bogus"));

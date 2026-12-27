@@ -33,15 +33,15 @@ if (-not $SkipBuild) {
     }
 }
 
-$elf = Join-Path $FirmwareDir 'qemu-shell.elf'
+$elf = Join-Path $FirmwareDir 'nano-rx.elf'
 if (-not (Test-Path -LiteralPath $elf)) {
     throw "Missing firmware image: $elf. Run tools\build.ps1 first (or omit -SkipBuild)."
 }
 
-Write-Host "Starting NANO-RX interactive shell on QEMU MPS2 AN386"
+Write-Host "Starting NANO-RX v0.1.0 on QEMU MPS2 AN386"
 Write-Host "Image   : $elf"
-Write-Host "Commands: help, uptime, tasks, errors"
-Write-Host "Quit    : press Ctrl-A, then X"
+Write-Host "Commands: help, version, uptime, tasks, errors, demo start|stop|status, reboot, shutdown"
+Write-Host "Quit    : type shutdown (or press Ctrl-A, then X)"
 Write-Host ""
 
 # `mon:stdio` multiplexes the monitor with the serial console so Ctrl-A X

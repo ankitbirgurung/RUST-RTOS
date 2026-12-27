@@ -64,6 +64,19 @@ fn configure_fpu_stacking(fpu: &mut FPU) {
     cortex_m::asm::isb();
 }
 
+/// Requests a full system reset through the Cortex-M `SYSRESETREQ` bit.
+///
+/// The `cortex-m` peripheral API writes the keyed AIRCR reset request, keeps
+/// the configured priority grouping, and waits for the reset to take effect.
+/// This function never returns on hardware or QEMU; after reset the firmware
+/// starts again from its reset vector. Interrupts are masked first so no
+/// handler can race the reset sequence.
+pub fn system_reset() -> ! {
+    cortex_m::interrupt::disable();
+    cortex_m::asm::dsb();
+    SCB::sys_reset()
+}
+
 /// Gives PendSV the lowest configurable exception priority.
 fn configure_pendsv_priority(scb: &mut SCB) {
     // SAFETY: SHPR3 is the writable system-handler priority register. This

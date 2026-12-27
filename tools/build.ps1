@@ -28,7 +28,7 @@ $images = @(
     'qemu-preempt-mutex',
     'qemu-preempt-queue',
     'qemu-preempt-isr-sleep',
-    'qemu-shell',
+    'nano-rx',
     'qemu-capi'
 )
 
