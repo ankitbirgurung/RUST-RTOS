@@ -33,6 +33,8 @@ pub enum QueueError {
     UrgentContext,
     /// The scheduler has no running task, or the task ID is out of range.
     InvalidTask,
+    /// The queue operation did not complete within the requested timeout.
+    Timeout,
 }
 
 /// Result of a blocking or non-blocking send attempt.
@@ -119,6 +121,18 @@ impl<const CAP: usize> MessageQueue<CAP> {
     /// Returns the bitmask of tasks blocked receiving from this queue.
     pub fn receive_waiters(&self) -> u32 {
         self.recv_waiters.load(Ordering::SeqCst)
+    }
+
+    /// Returns whether `id` is recorded as a blocked sender.
+    pub fn is_send_waiter(&self, id: TaskId) -> bool {
+        id.index() < MAX_QUEUE_WAITERS
+            && self.send_waiters.load(Ordering::SeqCst) & (1u32 << id.index()) != 0
+    }
+
+    /// Returns whether `id` is recorded as a blocked receiver.
+    pub fn is_receive_waiter(&self, id: TaskId) -> bool {
+        id.index() < MAX_QUEUE_WAITERS
+            && self.recv_waiters.load(Ordering::SeqCst) & (1u32 << id.index()) != 0
     }
 
     pub(crate) fn try_push(&self, value: u32) -> bool {

@@ -2,11 +2,12 @@
 
 ## QEMU MPS2 AN386 memory
 
-The single firmware target is the QEMU **MPS2 AN386** machine, built as thirteen
+The single firmware target is the QEMU **MPS2 AN386** machine, built as fourteen
 images (`qemu-m3`, `qemu-preempt-yield`, `qemu-preempt-slice`,
 `qemu-preempt-sleep`, `qemu-preempt-overflow`, `qemu-preempt-priority`,
 `qemu-preempt-mutex`, `qemu-preempt-queue`, `qemu-preempt-isr-sleep`,
-`nano-rx`, `qemu-capi`, `qemu-irq-priority`, and `qemu-async-exec`). It is an
+`nano-rx`, `qemu-capi`, `qemu-irq-priority`, `qemu-async-exec`, and
+`qemu-events-timeouts`). It is an
 Arm Cortex-M4 board model, not an STM32 and not an x86 386.
 
 | Region | Address range | Size | Use |
@@ -332,7 +333,7 @@ Notes on the table:
 The MPS2 AN386 vector table has 16 system exception entries followed by 32
 external interrupt entries, for 48 entries total (192 bytes). `device.x`
 provides weak aliases for all 32 IRQs; `src/vectors.rs` defines
-`__INTERRUPTS`; `src/interrupt.rs` declares the handler names. All thirteen
+`__INTERRUPTS`; `src/interrupt.rs` declares the handler names. All fourteen
 images override `SVCall`, `PendSV`, `SysTick` (core exceptions 11, 14, 15) and
 `TIMER0` (external IRQ 8). `nano-rx` also provides a strong `UART0RX` handler
 (external IRQ 0, vector index 16), and `qemu-capi` and `qemu-irq-priority`

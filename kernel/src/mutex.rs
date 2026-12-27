@@ -50,6 +50,8 @@ pub enum MutexError {
     UrgentContext,
     /// The scheduler has no running task, or the task ID is out of range.
     InvalidTask,
+    /// The mutex was not acquired within the requested timeout.
+    Timeout,
 }
 
 /// Result of a lock attempt.
@@ -60,6 +62,16 @@ pub enum LockOutcome {
     /// The mutex was held; the calling task is now `Waiting` and must be
     /// switched out until unlock hands ownership to it.
     Blocked,
+}
+
+/// Result of finishing a blocked mutex lock after the task resumes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MutexWaitOutcome {
+    /// Ownership was handed to the waiting task before any timeout.
+    Acquired,
+    /// The timeout expired first; the task was removed from the wait list and
+    /// does not own the mutex.
+    TimedOut,
 }
 
 /// Result of an unlock.

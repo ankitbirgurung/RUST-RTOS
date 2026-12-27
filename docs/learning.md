@@ -1,8 +1,8 @@
-# Learning Notes: Urgent Interrupts and the Async Executor
+# Learning Notes: Urgent Interrupts, Async Executor, and v1.0 Features
 
-These notes explain the two v0.2.0 stages in plain language and point to the
-few code lines that matter most. Each stage ends with one small exercise you can
-try on the host or in a QEMU image.
+These notes explain the v0.2.0 stages and the v1.0 additions in plain language
+and point to the few code lines that matter most. Each section ends with one
+small exercise you can try on the host or in a QEMU image.
 
 ## Stage 1: Urgent Interrupts
 
@@ -269,3 +269,37 @@ that returns `Pending` once, wakes itself during that poll, and then returns
 the future was polled twice in that single call and the result is
 `PollOutcome::Complete`. Then add a second task that stays pending and assert
 that a wake for the first task does not increment the second task's poll count.
+
+## v1.0 item 2: Event signals and bounded waits
+
+1. **Latched bits, not pulses.** `kernel::EventState` keeps a 32-bit `bits`
+   value and a waiter mask. `set` ORs bits in and never clears them; `clear`
+   removes bits explicitly. A waiter chooses `Any` (at least one requested bit)
+   or `All` (every requested bit), and `set` wakes every waiter whose condition
+   becomes true. A per-task `event_wait_satisfied` flag remembers a wake even
+   if another task clears the bits before the waiter resumes.
+
+2. **Timeouts without a heap or resource pointers.** `Schedule` already stored
+   a deadline for sleepers. A timed mutex/queue/event wait marks the task
+   `Waiting` with `timed_wait = true` and a deadline. On expiry, the task becomes
+   `Ready`, but waiter selection only accepts tasks still in `Waiting`, so an
+   expired task cannot be handed a mutex or consume a queue message. When the
+   wrapper resumes it removes its waiter bit and returns `Timeout`. A mutex
+   handoff that happened before the deadline wins, and mutex timeout recomputes
+   the owner's inherited priority.
+
+3. **Try it:** in `qemu-events-timeouts`, `task_high` calls
+   `EVENT.wait_timeout(0b0100, All, 3)`, checks `EVENT.waiter_count() == 0`, and
+   then lets Timer0 set and clear bits to wake its `Any` wait. It also calls
+   `QUEUE.receive_timeout(3)` and `MUTEX.lock_timeout(4)` while LOW owns the
+   mutex, checking that both waiter counts return to zero. Host coverage lives in
+   `kernel::preempt` tests `event_waits_for_any_or_all_and_signal_wakes_matching_waiters`,
+   `event_wait_timeout_removes_waiter_and_zero_timeout_polls`,
+   `queue_timeouts_clean_up_waiter_bits_and_preserve_resource_wakes`, and
+   `mutex_timeout_cleans_up_waiter_and_restores_priority_inheritance`.
+
+### Exercise
+
+Add a task that waits with `EventWaitMode::All` for two bits while another task
+sets only one bit and lets the timeout expire; assert the waiter is removed and
+the second bit set later wakes nobody until a new wait is started.

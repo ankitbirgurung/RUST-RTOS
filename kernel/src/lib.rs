@@ -18,6 +18,7 @@
 pub mod async_exec;
 pub mod context;
 pub mod diag;
+pub mod event;
 pub mod executor;
 pub mod mutex;
 pub mod notification;
@@ -36,9 +37,11 @@ pub use diag::{
     BootIdentity, Diagnostics, DiagnosticsSnapshot, ErrorCode, FaultCode, KernelError,
     RuntimeDiagnostics, SelfTestSummary, Severity, DIAGNOSTICS,
 };
+pub use event::{EventError, EventState, EventWaitMode, EventWaitOutcome, MAX_EVENT_WAITERS};
 pub use executor::{Executor, RegisterError, StepOutcome};
 pub use mutex::{
-    ExecutionContext, LockOutcome, MutexError, MutexState, UnlockOutcome, MAX_MUTEX_WAITERS,
+    ExecutionContext, LockOutcome, MutexError, MutexState, MutexWaitOutcome, UnlockOutcome,
+    MAX_MUTEX_WAITERS,
 };
 pub use notification::IrqSignal;
 pub use platform::Platform;

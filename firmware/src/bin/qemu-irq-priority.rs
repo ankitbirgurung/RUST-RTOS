@@ -31,6 +31,7 @@ use cortex_m_arch::waker::AsyncWakerData;
 use cortex_m_rt::{entry, exception};
 use kernel::async_exec::WakeSet;
 use kernel::diag::DIAGNOSTICS;
+use kernel::event::{EventError, EventWaitMode};
 use kernel::selftest::KERNEL_CASES;
 use kernel::task::TaskId;
 use mps2_an386::interrupt;
@@ -55,6 +56,7 @@ static QUEUE: preempt::Queue<1> = preempt::Queue::new();
 static MUTEX: preempt::Mutex = preempt::Mutex::new();
 static URGENT_WAKE_SET: WakeSet = WakeSet::new();
 static URGENT_WAKER: AsyncWakerData = AsyncWakerData::new(&URGENT_WAKE_SET, 0);
+static EVENT: preempt::Event = preempt::Event::new();
 
 static SCENARIO_ACTIVE: AtomicBool = AtomicBool::new(false);
 static FINISHED: AtomicBool = AtomicBool::new(false);
@@ -158,6 +160,12 @@ fn TIMER1() {
     URGENT_WAKER.waker().wake();
     let async_ok = !URGENT_WAKE_SET.has_pending()
         && preempt::signal_async_wake() == Err(preempt::QueueError::UrgentContext);
+    let event_ok = EVENT.set(1) == Err(EventError::UrgentContext)
+        && EVENT.clear(1) == Err(EventError::UrgentContext)
+        && EVENT.wait(1, EventWaitMode::Any) == Err(EventError::UrgentContext)
+        && EVENT.wait_timeout(1, EventWaitMode::Any, 1) == Err(EventError::UrgentContext)
+        && EVENT.bits() == 0
+        && EVENT.waiter_count() == 0;
     let task_ok = preempt::sleep(1) == Err(preempt::TaskContextError::UrgentContext)
         && preempt::yield_now() == Err(preempt::TaskContextError::UrgentContext)
         && preempt::on_tick(1) == Err(preempt::TaskContextError::UrgentContext)
@@ -185,6 +193,7 @@ fn TIMER1() {
             && queue_ok
             && mutex_ok
             && async_ok
+            && event_ok
             && task_ok
             && spawn_ok
             && read_only_ok,

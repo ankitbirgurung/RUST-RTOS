@@ -126,6 +126,7 @@ fn mutex_error_status(error: MutexError) -> NanoRxStatus {
         MutexError::InterruptContext => ERR_INTERRUPT_CONTEXT,
         MutexError::UrgentContext => ERR_URGENT_CONTEXT,
         MutexError::InvalidTask => ERR_INVALID_TASK,
+        MutexError::Timeout => ERR_TIMEOUT,
     }
 }
 
@@ -136,6 +137,7 @@ fn queue_error_status(error: QueueError) -> NanoRxStatus {
         QueueError::InterruptContext => ERR_INTERRUPT_CONTEXT,
         QueueError::UrgentContext => ERR_URGENT_CONTEXT,
         QueueError::InvalidTask => ERR_INVALID_TASK,
+        QueueError::Timeout => ERR_TIMEOUT,
     }
 }
 

@@ -23,17 +23,19 @@ use cortex_m::asm;
 use cortex_m::peripheral::SCB;
 use kernel::context::write_initial_frame;
 use kernel::diag::{ErrorCode, KernelError, DIAGNOSTICS};
-use kernel::mutex::{ExecutionContext, LockOutcome, MutexState, UnlockOutcome};
+use kernel::event::{EventState, EventWaitOutcome};
+use kernel::mutex::{ExecutionContext, LockOutcome, MutexState, MutexWaitOutcome, UnlockOutcome};
 use kernel::preempt::{elapsed_ticks, PreemptScheduler};
 use kernel::queue::{MessageQueue, ReceiveOutcome, SendOutcome};
 use kernel::scheduler::RegisterError;
 use kernel::stack::{StackBounds, IDLE_TASK_ID, MIN_STACK_WORDS, STACK_CANARY, STACK_FILL_PATTERN};
 use kernel::task::{TaskAction, TaskId};
-use kernel::time::Tick;
+use kernel::time::{deadline_after, Tick};
 
 use crate::fault;
 use crate::interrupt::{self, KernelCriticalSection};
 
+pub use kernel::event::{EventError, EventWaitMode};
 pub use kernel::mutex::MutexError;
 pub use kernel::preempt::{Priority, TaskInfo, DEFAULT_PRIORITY, LOWEST_PRIORITY};
 pub use kernel::queue::QueueError;
@@ -564,6 +566,22 @@ impl Mutex {
     /// interrupt handler, and [`MutexError::UrgentContext`] from an urgent
     /// interrupt handler.
     pub fn lock(&self) -> Result<(), MutexError> {
+        self.lock_until(None)
+    }
+
+    /// Locks the mutex, waiting at most `ticks` kernel ticks for ownership.
+    ///
+    /// Returns [`MutexError::Timeout`] if the mutex is still held when the
+    /// timeout expires; the timed-out waiter is removed from the mutex wait
+    /// list and any priority inheritance it caused is undone. A zero timeout
+    /// acquires a free mutex immediately and otherwise returns `Timeout`
+    /// without blocking.
+    pub fn lock_timeout(&self, ticks: u32) -> Result<(), MutexError> {
+        let deadline = Some(deadline_after(now(), ticks));
+        self.lock_until(deadline)
+    }
+
+    fn lock_until(&self, deadline: Option<Tick>) -> Result<(), MutexError> {
         let context = if interrupt::in_urgent_interrupt() {
             ExecutionContext::Urgent
         } else if interrupt::in_interrupt() {
@@ -577,14 +595,30 @@ impl Mutex {
             ExecutionContext::Thread => {}
         }
         let outcome = with_runtime(|runtime| {
-            let outcome = runtime.scheduler.lock_mutex_in(&self.state, context);
+            let now = TICK.load(Ordering::Relaxed);
+            let outcome = runtime
+                .scheduler
+                .lock_mutex_until(&self.state, context, deadline, now);
             if matches!(outcome, Ok(LockOutcome::Blocked)) {
                 pend_action_locked(runtime, PendingAction::Block);
             }
             outcome
         });
         match outcome {
-            Ok(LockOutcome::Acquired | LockOutcome::Blocked) => Ok(()),
+            Ok(LockOutcome::Acquired) => Ok(()),
+            Ok(LockOutcome::Blocked) => {
+                let wait = with_runtime(|runtime| {
+                    let now = TICK.load(Ordering::Relaxed);
+                    runtime
+                        .scheduler
+                        .finish_mutex_wait(&self.state, context, deadline, now)
+                });
+                match wait {
+                    Ok(MutexWaitOutcome::Acquired) => Ok(()),
+                    Ok(MutexWaitOutcome::TimedOut) => Err(MutexError::Timeout),
+                    Err(error) => Err(error),
+                }
+            }
             Err(error) => Err(error),
         }
     }
@@ -691,6 +725,21 @@ impl<const CAP: usize> Queue<CAP> {
     /// returns [`QueueError::InterruptContext`] and urgent interrupt context
     /// returns [`QueueError::UrgentContext`].
     pub fn send(&self, value: u32) -> Result<(), QueueError> {
+        self.send_until(value, None)
+    }
+
+    /// Sends a message, waiting at most `ticks` kernel ticks for space.
+    ///
+    /// Returns [`QueueError::Timeout`] if the queue remains full when the
+    /// timeout expires; the timed-out send waiter is removed from the queue
+    /// wait list. A zero timeout sends immediately when space is available and
+    /// otherwise returns `Timeout` without blocking.
+    pub fn send_timeout(&self, value: u32, ticks: u32) -> Result<(), QueueError> {
+        let deadline = Some(deadline_after(now(), ticks));
+        self.send_until(value, deadline)
+    }
+
+    fn send_until(&self, value: u32, deadline: Option<Tick>) -> Result<(), QueueError> {
         if interrupt::in_urgent_interrupt() {
             return Err(QueueError::UrgentContext);
         }
@@ -699,10 +748,14 @@ impl<const CAP: usize> Queue<CAP> {
         }
         loop {
             let outcome = with_runtime(|runtime| {
-                match runtime
-                    .scheduler
-                    .queue_send(&self.state, value, ExecutionContext::Thread)
-                {
+                let now = TICK.load(Ordering::Relaxed);
+                match runtime.scheduler.queue_send_until(
+                    &self.state,
+                    value,
+                    ExecutionContext::Thread,
+                    deadline,
+                    now,
+                ) {
                     Ok(SendOutcome::Sent { woke_receiver }) => {
                         if woke_receiver {
                             pend_action_locked(runtime, PendingAction::Task(TaskAction::Yield));
@@ -730,6 +783,21 @@ impl<const CAP: usize> Queue<CAP> {
     /// returns [`QueueError::InterruptContext`] and urgent interrupt context
     /// returns [`QueueError::UrgentContext`].
     pub fn receive(&self) -> Result<u32, QueueError> {
+        self.receive_until(None)
+    }
+
+    /// Receives a message, waiting at most `ticks` kernel ticks for one.
+    ///
+    /// Returns [`QueueError::Timeout`] if the queue remains empty when the
+    /// timeout expires; the timed-out receive waiter is removed from the queue
+    /// wait list. A zero timeout receives immediately when a message is
+    /// available and otherwise returns `Timeout` without blocking.
+    pub fn receive_timeout(&self, ticks: u32) -> Result<u32, QueueError> {
+        let deadline = Some(deadline_after(now(), ticks));
+        self.receive_until(deadline)
+    }
+
+    fn receive_until(&self, deadline: Option<Tick>) -> Result<u32, QueueError> {
         if interrupt::in_urgent_interrupt() {
             return Err(QueueError::UrgentContext);
         }
@@ -738,10 +806,13 @@ impl<const CAP: usize> Queue<CAP> {
         }
         loop {
             let outcome = with_runtime(|runtime| {
-                match runtime
-                    .scheduler
-                    .queue_receive(&self.state, ExecutionContext::Thread)
-                {
+                let now = TICK.load(Ordering::Relaxed);
+                match runtime.scheduler.queue_receive_until(
+                    &self.state,
+                    ExecutionContext::Thread,
+                    deadline,
+                    now,
+                ) {
                     Ok(ReceiveOutcome::Received { value, woke_sender }) => {
                         if woke_sender {
                             pend_action_locked(runtime, PendingAction::Task(TaskAction::Yield));
@@ -798,6 +869,144 @@ impl<const CAP: usize> Queue<CAP> {
 }
 
 impl<const CAP: usize> Default for Queue<CAP> {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+/// Event flag group for preemptive tasks and kernel-aware interrupts.
+///
+/// Bits are latched: [`Self::set`] ORs bits in and wakes every waiter whose
+/// `Any`/`All` condition is met, [`Self::clear`] removes bits explicitly, and
+/// blocking waits never consume bits. `set`/`clear` are non-blocking and safe
+/// from thread context or a kernel-aware interrupt handler; urgent context
+/// returns [`EventError::UrgentContext`] without touching state. Blocking
+/// `wait`/`wait_timeout` must be called from task context.
+pub struct Event {
+    state: EventState,
+}
+
+impl Event {
+    /// Creates an event group with no bits set.
+    pub const fn new() -> Self {
+        Self {
+            state: EventState::new(),
+        }
+    }
+
+    /// Returns the current latched event bits.
+    pub fn bits(&self) -> u32 {
+        self.state.bits()
+    }
+
+    /// Returns the number of tasks currently waiting on this event.
+    pub fn waiter_count(&self) -> u32 {
+        self.state.waiter_count()
+    }
+
+    /// Sets event bits and wakes every satisfied waiter.
+    ///
+    /// Returns whether at least one waiting task was made ready; a ready task
+    /// is scheduled by PendSV after the call. A zero mask returns
+    /// [`EventError::InvalidMask`]. Urgent context returns
+    /// [`EventError::UrgentContext`] without changing state.
+    pub fn set(&self, mask: u32) -> Result<bool, EventError> {
+        if interrupt::in_urgent_interrupt() {
+            return Err(EventError::UrgentContext);
+        }
+        let context = if interrupt::in_interrupt() {
+            ExecutionContext::Interrupt
+        } else {
+            ExecutionContext::Thread
+        };
+        with_runtime(|runtime| {
+            let woke = runtime.scheduler.event_set(&self.state, mask, context)?;
+            if woke {
+                pend_pendsv_locked();
+            }
+            Ok(woke)
+        })
+    }
+
+    /// Clears event bits and returns the remaining bits.
+    ///
+    /// A zero mask returns [`EventError::InvalidMask`]. Urgent context returns
+    /// [`EventError::UrgentContext`] without changing state.
+    pub fn clear(&self, mask: u32) -> Result<u32, EventError> {
+        if interrupt::in_urgent_interrupt() {
+            return Err(EventError::UrgentContext);
+        }
+        let context = if interrupt::in_interrupt() {
+            ExecutionContext::Interrupt
+        } else {
+            ExecutionContext::Thread
+        };
+        with_runtime(|runtime| runtime.scheduler.event_clear(&self.state, mask, context))
+    }
+
+    /// Waits until `mask` is satisfied under `mode` and returns the event bits.
+    ///
+    /// Must be called from task context; kernel-aware interrupt context returns
+    /// [`EventError::InterruptContext`] and urgent context returns
+    /// [`EventError::UrgentContext`] without touching state.
+    pub fn wait(&self, mask: u32, mode: EventWaitMode) -> Result<u32, EventError> {
+        self.wait_until(mask, mode, None)
+    }
+
+    /// Waits up to `ticks` kernel ticks for `mask` under `mode`.
+    ///
+    /// Returns the event bits when satisfied or [`EventError::Timeout`] after
+    /// removing this task from the event wait list. A zero timeout succeeds
+    /// immediately if the condition is already met and otherwise returns
+    /// `Timeout` without blocking.
+    pub fn wait_timeout(
+        &self,
+        mask: u32,
+        mode: EventWaitMode,
+        ticks: u32,
+    ) -> Result<u32, EventError> {
+        let deadline = Some(deadline_after(now(), ticks));
+        self.wait_until(mask, mode, deadline)
+    }
+
+    fn wait_until(
+        &self,
+        mask: u32,
+        mode: EventWaitMode,
+        deadline: Option<Tick>,
+    ) -> Result<u32, EventError> {
+        if interrupt::in_urgent_interrupt() {
+            return Err(EventError::UrgentContext);
+        }
+        if interrupt::in_interrupt() {
+            return Err(EventError::InterruptContext);
+        }
+        loop {
+            let outcome = with_runtime(|runtime| {
+                let now = TICK.load(Ordering::Relaxed);
+                let outcome = runtime.scheduler.event_wait_until(
+                    &self.state,
+                    mode,
+                    mask,
+                    ExecutionContext::Thread,
+                    deadline,
+                    now,
+                );
+                if matches!(outcome, Ok(EventWaitOutcome::Blocked)) {
+                    pend_action_locked(runtime, PendingAction::Block);
+                }
+                outcome
+            });
+            match outcome {
+                Ok(EventWaitOutcome::Satisfied { bits }) => return Ok(bits),
+                Ok(EventWaitOutcome::Blocked) => continue,
+                Err(error) => return Err(error),
+            }
+        }
+    }
+}
+
+impl Default for Event {
     fn default() -> Self {
         Self::new()
     }

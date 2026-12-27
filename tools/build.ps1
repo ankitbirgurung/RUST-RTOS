@@ -31,7 +31,8 @@ $images = @(
     'nano-rx',
     'qemu-capi',
     'qemu-irq-priority',
-    'qemu-async-exec'
+    'qemu-async-exec',
+    'qemu-events-timeouts'
 )
 
 Push-Location $repoRoot

@@ -13,14 +13,16 @@
 //! and no hardware dependency.
 
 use crate::diag::{ErrorCode, KernelError, DIAGNOSTICS};
+use crate::event::{EventError, EventState, EventWaitMode, EventWaitOutcome, MAX_EVENT_WAITERS};
 use crate::mutex::{
-    ExecutionContext, LockOutcome, MutexError, MutexState, UnlockOutcome, MAX_MUTEX_WAITERS,
+    ExecutionContext, LockOutcome, MutexError, MutexState, MutexWaitOutcome, UnlockOutcome,
+    MAX_MUTEX_WAITERS,
 };
 use crate::queue::{MessageQueue, QueueError, ReceiveOutcome, SendOutcome, MAX_QUEUE_WAITERS};
 use crate::scheduler::{RegisterError, Schedule};
 use crate::stack::{stack_peak_words, StackBounds, StackCheckError};
 use crate::task::{TaskAction, TaskId, TaskState};
-use crate::time::Tick;
+use crate::time::{has_reached, Tick};
 
 /// Fixed preemptive task priority. A larger numeric value is a higher
 /// priority.
@@ -96,6 +98,9 @@ pub struct PreemptScheduler<const N: usize> {
     base_priority: [Priority; N],
     effective_priority: [Priority; N],
     holds_mutex: [bool; N],
+    event_wait_mask: [u32; N],
+    event_wait_mode: [EventWaitMode; N],
+    event_wait_satisfied: [bool; N],
     cpu_ticks: [u32; N],
     current: Option<TaskId>,
 }
@@ -111,6 +116,9 @@ impl<const N: usize> PreemptScheduler<N> {
             base_priority: [DEFAULT_PRIORITY; N],
             effective_priority: [DEFAULT_PRIORITY; N],
             holds_mutex: [false; N],
+            event_wait_mask: [0; N],
+            event_wait_mode: [EventWaitMode::Any; N],
+            event_wait_satisfied: [false; N],
             cpu_ticks: [0; N],
             current: None,
         }
@@ -326,7 +334,7 @@ impl<const N: usize> PreemptScheduler<N> {
     /// owned by the caller, or [`LockOutcome::Blocked`] after moving the caller
     /// to `Waiting` and recording it as a waiter (boosting the owner's
     /// effective priority). The caller must switch out the blocked task and
-    /// continue the lock call when it is later handed ownership.
+    /// call [`Self::finish_mutex_wait`] when it resumes.
     pub fn lock_mutex(&mut self, mutex: &MutexState) -> Result<LockOutcome, MutexError> {
         self.lock_mutex_in(mutex, ExecutionContext::Thread)
     }
@@ -342,6 +350,25 @@ impl<const N: usize> PreemptScheduler<N> {
         &mut self,
         mutex: &MutexState,
         context: ExecutionContext,
+    ) -> Result<LockOutcome, MutexError> {
+        self.lock_mutex_until(mutex, context, None, 0)
+    }
+
+    /// Attempts to lock `mutex` for the currently running task, blocking until
+    /// ownership is handed over or `deadline` is reached.
+    ///
+    /// A `None` deadline is an indefinite wait. With `Some(deadline)`, a free
+    /// mutex is still acquired immediately; a held mutex blocks with the
+    /// deadline armed, and a zero/expired timeout returns
+    /// [`MutexError::Timeout`] without adding a waiter. On resume the caller
+    /// must call [`Self::finish_mutex_wait`] with the same deadline to either
+    /// confirm the handoff or remove the timed-out waiter.
+    pub fn lock_mutex_until(
+        &mut self,
+        mutex: &MutexState,
+        context: ExecutionContext,
+        deadline: Option<Tick>,
+        now: Tick,
     ) -> Result<LockOutcome, MutexError> {
         match context {
             ExecutionContext::Urgent => return Err(MutexError::UrgentContext),
@@ -366,16 +393,61 @@ impl<const N: usize> PreemptScheduler<N> {
             self.effective_priority[index] = self.base_priority[index];
             return Ok(LockOutcome::Acquired);
         }
+        if deadline.is_some_and(|deadline| has_reached(now, deadline)) {
+            return Err(MutexError::Timeout);
+        }
 
         if index >= MAX_MUTEX_WAITERS || !mutex.add_waiter(current) {
             return Err(MutexError::InvalidTask);
         }
-        if !self.schedule.block_task(current) {
+        let blocked = match deadline {
+            Some(deadline) => self.schedule.block_task_until(current, deadline),
+            None => self.schedule.block_task(current),
+        };
+        if !blocked {
             mutex.remove_waiter(current);
             return Err(MutexError::InvalidTask);
         }
         self.refresh_owner_priority(mutex);
         Ok(LockOutcome::Blocked)
+    }
+
+    /// Finishes a mutex lock that previously returned [`LockOutcome::Blocked`].
+    ///
+    /// If ownership was handed to the caller, returns
+    /// [`MutexWaitOutcome::Acquired`]. Otherwise, if the optional deadline has
+    /// expired, removes the caller from the mutex wait list, restores the
+    /// owner's inherited priority, and returns [`MutexWaitOutcome::TimedOut`].
+    /// A deadline that has not expired with the caller still on the wait list
+    /// cannot be produced by the scheduler and is reported as
+    /// [`MutexError::InvalidTask`].
+    pub fn finish_mutex_wait(
+        &mut self,
+        mutex: &MutexState,
+        context: ExecutionContext,
+        deadline: Option<Tick>,
+        now: Tick,
+    ) -> Result<MutexWaitOutcome, MutexError> {
+        match context {
+            ExecutionContext::Urgent => return Err(MutexError::UrgentContext),
+            ExecutionContext::Interrupt => return Err(MutexError::InterruptContext),
+            ExecutionContext::Thread => {}
+        }
+        let current = self.current.ok_or(MutexError::InvalidTask)?;
+        let index = current.index();
+        if index >= N || self.schedule.state(current) != Some(TaskState::Running) {
+            return Err(MutexError::InvalidTask);
+        }
+        if mutex.owner() == Some(current) {
+            return Ok(MutexWaitOutcome::Acquired);
+        }
+        if deadline.is_some_and(|deadline| has_reached(now, deadline)) {
+            if mutex.remove_waiter(current) {
+                self.refresh_owner_priority(mutex);
+            }
+            return Ok(MutexWaitOutcome::TimedOut);
+        }
+        Err(MutexError::InvalidTask)
     }
 
     /// Unlocks `mutex` held by the currently running task.
@@ -497,12 +569,36 @@ impl<const N: usize> PreemptScheduler<N> {
         value: u32,
         context: ExecutionContext,
     ) -> Result<SendOutcome, QueueError> {
+        self.queue_send_until(queue, value, context, None, 0)
+    }
+
+    /// Attempts to send `value` to `queue`, blocking until space is available
+    /// or `deadline` is reached.
+    ///
+    /// With `Some(deadline)`, a send that cannot complete before the deadline
+    /// removes the caller's waiter bit and returns [`QueueError::Timeout`].
+    /// A wake from a receiver removes the waiter bit and lets the retry enqueue
+    /// the value; a timeout wake leaves the bit set until this call cleans it
+    /// up, while waiter selection ignores tasks that are no longer `Waiting`.
+    pub fn queue_send_until<const CAP: usize>(
+        &mut self,
+        queue: &MessageQueue<CAP>,
+        value: u32,
+        context: ExecutionContext,
+        deadline: Option<Tick>,
+        now: Tick,
+    ) -> Result<SendOutcome, QueueError> {
         match context {
             ExecutionContext::Urgent => return Err(QueueError::UrgentContext),
             ExecutionContext::Interrupt => return Err(QueueError::InterruptContext),
             ExecutionContext::Thread => {}
         }
         let (current, index) = self.validate_running()?;
+        let expired = deadline.is_some_and(|deadline| has_reached(now, deadline));
+        if expired && queue.is_send_waiter(current) {
+            queue.remove_send_waiter(current);
+            return Err(QueueError::Timeout);
+        }
         if queue.try_push(value) {
             let woke_receiver = self
                 .wake_highest_from_mask(queue.receive_waiters(), |id| {
@@ -511,10 +607,19 @@ impl<const N: usize> PreemptScheduler<N> {
                 .is_some();
             return Ok(SendOutcome::Sent { woke_receiver });
         }
-        if index >= MAX_QUEUE_WAITERS || !queue.add_send_waiter(current) {
-            return Err(QueueError::InvalidTask);
+        if expired {
+            return Err(QueueError::Timeout);
         }
-        if !self.schedule.block_task(current) {
+        if !queue.is_send_waiter(current) {
+            if index >= MAX_QUEUE_WAITERS || !queue.add_send_waiter(current) {
+                return Err(QueueError::InvalidTask);
+            }
+        }
+        let blocked = match deadline {
+            Some(deadline) => self.schedule.block_task_until(current, deadline),
+            None => self.schedule.block_task(current),
+        };
+        if !blocked {
             queue.remove_send_waiter(current);
             return Err(QueueError::InvalidTask);
         }
@@ -535,26 +640,200 @@ impl<const N: usize> PreemptScheduler<N> {
         queue: &MessageQueue<CAP>,
         context: ExecutionContext,
     ) -> Result<ReceiveOutcome, QueueError> {
+        self.queue_receive_until(queue, context, None, 0)
+    }
+
+    /// Attempts to receive a message from `queue`, blocking until one is
+    /// available or `deadline` is reached.
+    ///
+    /// With `Some(deadline)`, an empty queue that remains empty until the
+    /// deadline removes the caller's waiter bit and returns
+    /// [`QueueError::Timeout`]. A wake from a sender removes the waiter bit and
+    /// lets the retry dequeue the message.
+    pub fn queue_receive_until<const CAP: usize>(
+        &mut self,
+        queue: &MessageQueue<CAP>,
+        context: ExecutionContext,
+        deadline: Option<Tick>,
+        now: Tick,
+    ) -> Result<ReceiveOutcome, QueueError> {
         match context {
             ExecutionContext::Urgent => return Err(QueueError::UrgentContext),
             ExecutionContext::Interrupt => return Err(QueueError::InterruptContext),
             ExecutionContext::Thread => {}
         }
         let (current, index) = self.validate_running()?;
+        let expired = deadline.is_some_and(|deadline| has_reached(now, deadline));
+        if expired && queue.is_receive_waiter(current) {
+            queue.remove_receive_waiter(current);
+            return Err(QueueError::Timeout);
+        }
         if let Some(value) = queue.try_pop() {
             let woke_sender = self
                 .wake_highest_from_mask(queue.send_waiters(), |id| queue.remove_send_waiter(id))
                 .is_some();
             return Ok(ReceiveOutcome::Received { value, woke_sender });
         }
-        if index >= MAX_QUEUE_WAITERS || !queue.add_receive_waiter(current) {
-            return Err(QueueError::InvalidTask);
+        if expired {
+            return Err(QueueError::Timeout);
         }
-        if !self.schedule.block_task(current) {
+        if !queue.is_receive_waiter(current) {
+            if index >= MAX_QUEUE_WAITERS || !queue.add_receive_waiter(current) {
+                return Err(QueueError::InvalidTask);
+            }
+        }
+        let blocked = match deadline {
+            Some(deadline) => self.schedule.block_task_until(current, deadline),
+            None => self.schedule.block_task(current),
+        };
+        if !blocked {
             queue.remove_receive_waiter(current);
             return Err(QueueError::InvalidTask);
         }
         Ok(ReceiveOutcome::Blocked)
+    }
+
+    /// Sets event bits in `event` and wakes every waiter whose condition is now
+    /// satisfied.
+    ///
+    /// Non-blocking: safe from thread and kernel-aware interrupt context, but
+    /// urgent context returns [`EventError::UrgentContext`] without changing
+    /// the event or scheduler. Returns `Ok(true)` when at least one waiting
+    /// task was made `Ready`. Event bits stay latched until
+    /// [`Self::event_clear`] is called.
+    pub fn event_set(
+        &mut self,
+        event: &EventState,
+        mask: u32,
+        context: ExecutionContext,
+    ) -> Result<bool, EventError> {
+        match context {
+            ExecutionContext::Urgent => return Err(EventError::UrgentContext),
+            ExecutionContext::Interrupt | ExecutionContext::Thread => {}
+        }
+        if mask == 0 {
+            return Err(EventError::InvalidMask);
+        }
+        let bits = event.set_bits(mask);
+        let mut woke = false;
+        let mut waiters = event.waiters();
+        while waiters != 0 {
+            let index = waiters.trailing_zeros() as usize;
+            waiters &= waiters - 1;
+            if index >= N || index >= MAX_EVENT_WAITERS {
+                continue;
+            }
+            let id = TaskId::from_index(index);
+            if self.schedule.state(id) != Some(TaskState::Waiting) {
+                continue;
+            }
+            let wait_mask = self.event_wait_mask[index];
+            if !self.event_wait_mode[index].satisfied(bits, wait_mask) {
+                continue;
+            }
+            if event.remove_waiter(id) && self.schedule.wake_blocked(id) {
+                self.event_wait_mask[index] = 0;
+                self.event_wait_satisfied[index] = true;
+                woke = true;
+            }
+        }
+        Ok(woke)
+    }
+
+    /// Clears event bits in `event` and returns the remaining bits.
+    ///
+    /// Non-blocking and safe from thread or kernel-aware interrupt context;
+    /// urgent context returns [`EventError::UrgentContext`] without changing
+    /// state. A zero mask returns [`EventError::InvalidMask`].
+    pub fn event_clear(
+        &mut self,
+        event: &EventState,
+        mask: u32,
+        context: ExecutionContext,
+    ) -> Result<u32, EventError> {
+        match context {
+            ExecutionContext::Urgent => return Err(EventError::UrgentContext),
+            ExecutionContext::Interrupt | ExecutionContext::Thread => {}
+        }
+        if mask == 0 {
+            return Err(EventError::InvalidMask);
+        }
+        Ok(event.clear_bits(mask))
+    }
+
+    /// Attempts to wait for `mask` in `event` under `mode`, blocking until the
+    /// condition is met or `deadline` is reached.
+    ///
+    /// Blocking waits are allowed only from thread context. A satisfied
+    /// condition returns [`EventWaitOutcome::Satisfied`] with the current
+    /// event bits even when the timeout is zero or already expired. Otherwise
+    /// the task is moved to `Waiting` and recorded on the event's wait list; it
+    /// must switch out and call this method again on resume. On timeout the
+    /// waiter bit is removed and [`EventError::Timeout`] is returned.
+    pub fn event_wait_until(
+        &mut self,
+        event: &EventState,
+        mode: EventWaitMode,
+        mask: u32,
+        context: ExecutionContext,
+        deadline: Option<Tick>,
+        now: Tick,
+    ) -> Result<EventWaitOutcome, EventError> {
+        match context {
+            ExecutionContext::Urgent => return Err(EventError::UrgentContext),
+            ExecutionContext::Interrupt => return Err(EventError::InterruptContext),
+            ExecutionContext::Thread => {}
+        }
+        if mask == 0 {
+            return Err(EventError::InvalidMask);
+        }
+        let current = self.current.ok_or(EventError::InvalidTask)?;
+        let index = current.index();
+        if index >= N || self.schedule.state(current) != Some(TaskState::Running) {
+            return Err(EventError::InvalidTask);
+        }
+        if self.event_wait_satisfied[index] {
+            self.event_wait_satisfied[index] = false;
+            return Ok(EventWaitOutcome::Satisfied { bits: event.bits() });
+        }
+        let expired = deadline.is_some_and(|deadline| has_reached(now, deadline));
+        if event.is_waiter(current) {
+            if expired {
+                event.remove_waiter(current);
+                self.event_wait_mask[index] = 0;
+                return Err(EventError::Timeout);
+            }
+            let blocked = match deadline {
+                Some(deadline) => self.schedule.block_task_until(current, deadline),
+                None => self.schedule.block_task(current),
+            };
+            if !blocked {
+                return Err(EventError::InvalidTask);
+            }
+            return Ok(EventWaitOutcome::Blocked);
+        }
+        let bits = event.bits();
+        if mode.satisfied(bits, mask) {
+            return Ok(EventWaitOutcome::Satisfied { bits });
+        }
+        if expired {
+            return Err(EventError::Timeout);
+        }
+        if index >= MAX_EVENT_WAITERS || !event.add_waiter(current) {
+            return Err(EventError::InvalidTask);
+        }
+        self.event_wait_mask[index] = mask;
+        self.event_wait_mode[index] = mode;
+        let blocked = match deadline {
+            Some(deadline) => self.schedule.block_task_until(current, deadline),
+            None => self.schedule.block_task(current),
+        };
+        if !blocked {
+            event.remove_waiter(current);
+            self.event_wait_mask[index] = 0;
+            return Err(EventError::InvalidTask);
+        }
+        Ok(EventWaitOutcome::Blocked)
     }
 
     /// Checks a registered task's saved stack pointer and canary value against
@@ -1409,5 +1688,439 @@ mod tests {
         assert_eq!(elapsed_ticks(7, 8), Some(1));
         // A real u32 tick wrap remains a small positive elapsed count.
         assert_eq!(elapsed_ticks(u32::MAX, 0), Some(1));
+    }
+
+    #[test]
+    fn event_waits_for_any_or_all_and_signal_wakes_matching_waiters() {
+        let mut scheduler = PreemptScheduler::<3>::new();
+        let first = scheduler
+            .register(0x1000, bounds(0), LOWEST_PRIORITY)
+            .unwrap();
+        let second = scheduler.register(0x2000, bounds(0), 1).unwrap();
+        let third = scheduler.register(0x3000, bounds(0), 2).unwrap();
+        let event = EventState::new();
+
+        assert_eq!(scheduler.start().unwrap().0, third);
+        assert_eq!(
+            scheduler.event_wait_until(
+                &event,
+                EventWaitMode::Any,
+                0b0011,
+                ExecutionContext::Thread,
+                None,
+                0
+            ),
+            Ok(EventWaitOutcome::Blocked)
+        );
+        assert!(event.is_waiter(third));
+        assert_eq!(scheduler.switch_blocked(0x3F00, 0).unwrap().0, second);
+        assert_eq!(
+            scheduler.event_wait_until(
+                &event,
+                EventWaitMode::All,
+                0b0011,
+                ExecutionContext::Thread,
+                None,
+                0
+            ),
+            Ok(EventWaitOutcome::Blocked)
+        );
+        assert_eq!(scheduler.switch_blocked(0x2F00, 0).unwrap().0, first);
+        assert_eq!(
+            scheduler.event_wait_until(
+                &event,
+                EventWaitMode::All,
+                0b0100,
+                ExecutionContext::Thread,
+                None,
+                0
+            ),
+            Ok(EventWaitOutcome::Blocked)
+        );
+
+        // Setting bit 0 satisfies the Any waiter only.
+        assert_eq!(
+            scheduler.event_set(&event, 0b0001, ExecutionContext::Thread),
+            Ok(true)
+        );
+        assert_eq!(event.bits(), 0b0001);
+        assert_eq!(scheduler.state(third), Some(TaskState::Ready));
+        assert_eq!(scheduler.state(second), Some(TaskState::Waiting));
+        assert_eq!(scheduler.state(first), Some(TaskState::Waiting));
+        assert!(!event.is_waiter(third));
+        assert!(event.is_waiter(second));
+        assert!(event.is_waiter(first));
+
+        // Setting bit 1 completes the All waiter; the Any waiter gets the
+        // latched bits back.
+        assert_eq!(
+            scheduler.event_set(&event, 0b0010, ExecutionContext::Interrupt),
+            Ok(true)
+        );
+        assert_eq!(event.bits(), 0b0011);
+        assert_eq!(scheduler.state(second), Some(TaskState::Ready));
+        assert_eq!(scheduler.state(first), Some(TaskState::Waiting));
+
+        // The event remains latched and clear is explicit.
+        assert_eq!(
+            scheduler.event_clear(&event, 0b0001, ExecutionContext::Thread),
+            Ok(0b0010)
+        );
+        assert_eq!(event.bits(), 0b0010);
+        assert_eq!(
+            scheduler.event_set(&event, 0b0100, ExecutionContext::Thread),
+            Ok(true)
+        );
+        assert_eq!(scheduler.state(first), Some(TaskState::Ready));
+        assert!(!event.is_waiter(first));
+
+        // Resume the highest-priority waiter first and observe satisfaction.
+        assert_eq!(
+            scheduler.switch(0x0F00, TaskAction::Yield, 0).unwrap().0,
+            third
+        );
+        assert_eq!(
+            scheduler.event_wait_until(
+                &event,
+                EventWaitMode::Any,
+                0b0011,
+                ExecutionContext::Thread,
+                None,
+                0
+            ),
+            Ok(EventWaitOutcome::Satisfied { bits: 0b0110 })
+        );
+        assert_eq!(
+            scheduler.event_wait_until(
+                &event,
+                EventWaitMode::Any,
+                0b0011,
+                ExecutionContext::Thread,
+                None,
+                0
+            ),
+            Ok(EventWaitOutcome::Satisfied { bits: 0b0110 })
+        );
+    }
+
+    #[test]
+    fn event_wait_timeout_removes_waiter_and_zero_timeout_polls() {
+        let mut scheduler = PreemptScheduler::<2>::new();
+        let first = scheduler
+            .register(0x1000, bounds(0), LOWEST_PRIORITY)
+            .unwrap();
+        let second = scheduler.register(0x2000, bounds(0), 1).unwrap();
+        let event = EventState::new();
+
+        assert_eq!(scheduler.start().unwrap().0, second);
+        assert_eq!(
+            scheduler.event_wait_until(
+                &event,
+                EventWaitMode::Any,
+                0b1000,
+                ExecutionContext::Thread,
+                Some(5),
+                0
+            ),
+            Ok(EventWaitOutcome::Blocked)
+        );
+        assert!(event.is_waiter(second));
+        assert_eq!(scheduler.switch_blocked(0x2F00, 0).unwrap().0, first);
+        // First also blocks on a longer timeout; second expires at tick 5.
+        assert_eq!(
+            scheduler.event_wait_until(
+                &event,
+                EventWaitMode::Any,
+                0b1000,
+                ExecutionContext::Thread,
+                Some(20),
+                0
+            ),
+            Ok(EventWaitOutcome::Blocked)
+        );
+        assert_eq!(scheduler.switch_blocked(0x1F00, 4), None);
+        assert_eq!(scheduler.state(second), Some(TaskState::Waiting));
+        assert_eq!(scheduler.switch_from_idle(5).unwrap().0, second);
+        assert_eq!(
+            scheduler.event_wait_until(
+                &event,
+                EventWaitMode::Any,
+                0b1000,
+                ExecutionContext::Thread,
+                Some(5),
+                5
+            ),
+            Err(EventError::Timeout)
+        );
+        assert!(!event.is_waiter(second));
+        assert_eq!(scheduler.state(first), Some(TaskState::Waiting));
+
+        // Zero timeout polls the bits and never blocks.
+        assert_eq!(
+            scheduler.event_wait_until(
+                &event,
+                EventWaitMode::Any,
+                0b1000,
+                ExecutionContext::Thread,
+                Some(5),
+                5
+            ),
+            Err(EventError::Timeout)
+        );
+        assert_eq!(
+            scheduler.event_clear(&event, 0, ExecutionContext::Thread),
+            Err(EventError::InvalidMask)
+        );
+        assert_eq!(
+            scheduler.event_set(&event, 0, ExecutionContext::Thread),
+            Err(EventError::InvalidMask)
+        );
+        assert_eq!(
+            scheduler.event_set(&event, 1, ExecutionContext::Urgent),
+            Err(EventError::UrgentContext)
+        );
+        assert_eq!(
+            scheduler.event_clear(&event, 1, ExecutionContext::Urgent),
+            Err(EventError::UrgentContext)
+        );
+        assert_eq!(
+            scheduler.event_wait_until(
+                &event,
+                EventWaitMode::Any,
+                1,
+                ExecutionContext::Interrupt,
+                None,
+                5
+            ),
+            Err(EventError::InterruptContext)
+        );
+        assert_eq!(
+            scheduler.event_wait_until(
+                &event,
+                EventWaitMode::Any,
+                1,
+                ExecutionContext::Urgent,
+                None,
+                5
+            ),
+            Err(EventError::UrgentContext)
+        );
+        assert_eq!(event.bits(), 0);
+        assert_eq!(
+            scheduler.event_set(&event, 0b1000, ExecutionContext::Thread),
+            Ok(true)
+        );
+        assert_eq!(scheduler.state(first), Some(TaskState::Ready));
+        assert_eq!(
+            scheduler
+                .switch(0x0E00, TaskAction::Sleep { ticks: 1 }, 20)
+                .unwrap()
+                .0,
+            first
+        );
+        assert_eq!(
+            scheduler.event_wait_until(
+                &event,
+                EventWaitMode::Any,
+                0b1000,
+                ExecutionContext::Thread,
+                Some(20),
+                20
+            ),
+            Ok(EventWaitOutcome::Satisfied { bits: 0b1000 })
+        );
+    }
+
+    #[test]
+    fn queue_timeouts_clean_up_waiter_bits_and_preserve_resource_wakes() {
+        let mut scheduler = PreemptScheduler::<2>::new();
+        let first = scheduler
+            .register(0x1000, bounds(0), LOWEST_PRIORITY)
+            .unwrap();
+        let second = scheduler.register(0x2000, bounds(0), 1).unwrap();
+        let queue = MessageQueue::<1>::new();
+
+        // Empty receive times out and removes its waiter bit.
+        assert_eq!(scheduler.start().unwrap().0, second);
+        assert_eq!(
+            scheduler.queue_receive_until(&queue, ExecutionContext::Thread, Some(5), 0),
+            Ok(ReceiveOutcome::Blocked)
+        );
+        assert!(queue.is_receive_waiter(second));
+        assert_eq!(scheduler.switch_blocked(0x2F00, 0).unwrap().0, first);
+        // Zero timeout on an empty queue returns Timeout without blocking.
+        assert_eq!(
+            scheduler.queue_receive_until(&queue, ExecutionContext::Thread, Some(0), 0),
+            Err(QueueError::Timeout)
+        );
+        assert!(!queue.is_receive_waiter(first));
+        // First blocks with a longer timeout; second expires at tick 5.
+        assert_eq!(
+            scheduler.queue_receive_until(&queue, ExecutionContext::Thread, Some(20), 0),
+            Ok(ReceiveOutcome::Blocked)
+        );
+        assert_eq!(scheduler.switch_blocked(0x1F00, 5).unwrap().0, second);
+        assert_eq!(
+            scheduler.queue_receive_until(&queue, ExecutionContext::Thread, Some(5), 5),
+            Err(QueueError::Timeout)
+        );
+        assert!(!queue.is_receive_waiter(second));
+
+        // A non-blocking send wakes the still-waiting receiver first.
+        assert_eq!(scheduler.queue_try_send(&queue, 10), Ok(true));
+        assert_eq!(scheduler.state(first), Some(TaskState::Ready));
+        // Full queue send times out and removes its send waiter bit.
+        assert_eq!(
+            scheduler.queue_send_until(&queue, 20, ExecutionContext::Thread, Some(6), 5),
+            Ok(SendOutcome::Blocked)
+        );
+        assert!(queue.is_send_waiter(second));
+        // First is already Ready from the non-blocking send, so it runs while
+        // second waits. Both have deadlines at tick 6; the higher-priority
+        // second wins the wake-up.
+        assert_eq!(scheduler.switch_blocked(0x2E00, 5).unwrap().0, first);
+        assert_eq!(
+            scheduler.switch(0x1F00, TaskAction::Sleep { ticks: 1 }, 5),
+            None
+        );
+        assert_eq!(scheduler.switch_from_idle(6).unwrap().0, second);
+        assert_eq!(
+            scheduler.queue_send_until(&queue, 20, ExecutionContext::Thread, Some(6), 6),
+            Err(QueueError::Timeout)
+        );
+        assert!(!queue.is_send_waiter(second));
+
+        // A resource wake before the deadline still wins and lets the retry
+        // complete.
+        assert_eq!(
+            scheduler.queue_send_until(&queue, 20, ExecutionContext::Thread, Some(10), 6),
+            Ok(SendOutcome::Blocked)
+        );
+        assert_eq!(scheduler.switch_blocked(0x2D00, 6).unwrap().0, first);
+        assert_eq!(
+            scheduler.queue_receive_until(&queue, ExecutionContext::Thread, None, 7),
+            Ok(ReceiveOutcome::Received {
+                value: 10,
+                woke_sender: true
+            })
+        );
+        assert_eq!(scheduler.state(second), Some(TaskState::Ready));
+        assert!(!queue.is_send_waiter(second));
+        assert_eq!(
+            scheduler.switch(0x1E00, TaskAction::Yield, 8).unwrap().0,
+            second
+        );
+        assert_eq!(
+            scheduler.queue_send_until(&queue, 20, ExecutionContext::Thread, Some(10), 8),
+            Ok(SendOutcome::Sent {
+                woke_receiver: false
+            })
+        );
+        assert_eq!(queue.len(), 1);
+    }
+
+    #[test]
+    fn mutex_timeout_cleans_up_waiter_and_restores_priority_inheritance() {
+        let mut scheduler = PreemptScheduler::<3>::new();
+        let low = scheduler
+            .register(0x1000, bounds(0), LOWEST_PRIORITY)
+            .unwrap();
+        let mid = scheduler.register(0x2000, bounds(0), 1).unwrap();
+        let high = scheduler.register(0x3000, bounds(0), 2).unwrap();
+        let mutex = MutexState::new();
+
+        assert_eq!(scheduler.start().unwrap().0, high);
+        assert_eq!(
+            scheduler
+                .switch(0x3F00, TaskAction::Sleep { ticks: 5 }, 0)
+                .unwrap()
+                .0,
+            mid
+        );
+        assert_eq!(
+            scheduler
+                .switch(0x2F00, TaskAction::Sleep { ticks: 5 }, 0)
+                .unwrap()
+                .0,
+            low
+        );
+        assert_eq!(scheduler.lock_mutex(&mutex), Ok(LockOutcome::Acquired));
+
+        assert_eq!(
+            scheduler.switch(0x0F00, TaskAction::Yield, 5).unwrap().0,
+            high
+        );
+        // Zero timeout on a held mutex fails immediately without a waiter.
+        assert_eq!(
+            scheduler.lock_mutex_until(&mutex, ExecutionContext::Thread, Some(5), 5),
+            Err(MutexError::Timeout)
+        );
+        assert!(!mutex.is_waiter(high));
+        // High waits until tick 10; low is boosted meanwhile.
+        assert_eq!(
+            scheduler.lock_mutex_until(&mutex, ExecutionContext::Thread, Some(10), 5),
+            Ok(LockOutcome::Blocked)
+        );
+        assert!(mutex.is_waiter(high));
+        assert_eq!(scheduler.effective_priority(low), Some(2));
+        assert_eq!(scheduler.switch_blocked(0x3E00, 5).unwrap().0, low);
+
+        // At tick 10 high's wait expires; finish_mutex_wait removes it and
+        // drops low's inherited priority back to base.
+        assert_eq!(
+            scheduler.switch(0x0E00, TaskAction::Yield, 10).unwrap().0,
+            high
+        );
+        assert_eq!(
+            scheduler.finish_mutex_wait(&mutex, ExecutionContext::Thread, Some(10), 10),
+            Ok(MutexWaitOutcome::TimedOut)
+        );
+        assert!(!mutex.is_waiter(high));
+        assert_eq!(scheduler.effective_priority(low), Some(0));
+        assert_eq!(mutex.owner(), Some(low));
+        // With high no longer boosting low, the ready medium task runs next.
+        assert_eq!(
+            scheduler
+                .switch(0x3D00, TaskAction::Sleep { ticks: 1 }, 10)
+                .unwrap()
+                .0,
+            mid
+        );
+        assert_eq!(
+            scheduler
+                .switch(0x2D00, TaskAction::Sleep { ticks: 1 }, 10)
+                .unwrap()
+                .0,
+            low
+        );
+        // At tick 11 high wakes and blocks on the mutex with a deadline that
+        // will be passed before it resumes. Low is boosted above mid again.
+        assert_eq!(
+            scheduler.switch(0x0D00, TaskAction::Sleep { ticks: 1 }, 10),
+            None
+        );
+        assert_eq!(scheduler.switch_from_idle(11).unwrap().0, high);
+        assert_eq!(
+            scheduler.lock_mutex_until(&mutex, ExecutionContext::Thread, Some(20), 11),
+            Ok(LockOutcome::Blocked)
+        );
+        assert_eq!(scheduler.effective_priority(low), Some(2));
+        assert_eq!(scheduler.switch_blocked(0x3C00, 11).unwrap().0, low);
+        // A handoff that completes before the deadline wins even if the
+        // waiter resumes after the deadline tick.
+        assert_eq!(
+            scheduler.unlock_mutex(&mutex),
+            Ok(UnlockOutcome::HandedOff(high))
+        );
+        assert_eq!(
+            scheduler.switch(0x0C00, TaskAction::Yield, 21).unwrap().0,
+            high
+        );
+        assert_eq!(
+            scheduler.finish_mutex_wait(&mutex, ExecutionContext::Thread, Some(20), 21),
+            Ok(MutexWaitOutcome::Acquired)
+        );
+        assert_eq!(mutex.owner(), Some(high));
+        assert_eq!(scheduler.unlock_mutex(&mutex), Ok(UnlockOutcome::Unlocked));
     }
 }

@@ -84,3 +84,4 @@ pub const ERR_INVALID_STACK: i32 = -12;
 pub const ERR_INTERNAL: i32 = -13;
 /// The operation is not allowed from urgent interrupt context.
 pub const ERR_URGENT_CONTEXT: i32 = -14;
+pub const ERR_TIMEOUT: i32 = -15;

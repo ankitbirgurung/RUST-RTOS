@@ -24,6 +24,7 @@ pub enum RegisterError {
 struct ScheduleSlot {
     state: TaskState,
     deadline: Tick,
+    timed_wait: bool,
     notified: bool,
     occupied: bool,
 }
@@ -35,6 +36,7 @@ impl ScheduleSlot {
         Self {
             state: TaskState::Ready,
             deadline: 0,
+            timed_wait: false,
             notified: false,
             occupied: false,
         }
@@ -74,6 +76,7 @@ impl<const N: usize> Schedule<N> {
         self.slots[index] = ScheduleSlot {
             state: TaskState::Ready,
             deadline: 0,
+            timed_wait: false,
             notified: false,
             occupied: true,
         };
@@ -130,6 +133,7 @@ impl<const N: usize> Schedule<N> {
             TaskState::Waiting | TaskState::Sleeping => {
                 slot.notified = true;
                 slot.state = TaskState::Ready;
+                slot.timed_wait = false;
             }
             TaskState::Ready | TaskState::Running => slot.notified = true,
             TaskState::Completed => return false,
@@ -137,7 +141,8 @@ impl<const N: usize> Schedule<N> {
         true
     }
 
-    /// Returns the earliest deadline among sleeping tasks, if any.
+    /// Returns the earliest deadline among sleeping and timed-waiting tasks,
+    /// if any.
     ///
     /// Deadlines are compared relative to `now` with wraparound-safe signed
     /// differences. Every armed deadline is at most [`MAX_SLEEP_TICKS`] away,
@@ -148,7 +153,9 @@ impl<const N: usize> Schedule<N> {
     pub fn next_deadline(&self, now: Tick) -> Option<Tick> {
         let mut earliest: Option<Tick> = None;
         for slot in &self.slots {
-            if !slot.occupied || slot.state != TaskState::Sleeping {
+            let armed = slot.state == TaskState::Sleeping
+                || (slot.state == TaskState::Waiting && slot.timed_wait);
+            if !slot.occupied || !armed {
                 continue;
             }
             earliest = Some(match earliest {
@@ -167,12 +174,26 @@ impl<const N: usize> Schedule<N> {
         earliest
     }
 
-    /// Moves every sleeping task whose deadline has been reached to `Ready`.
+    /// Moves every sleeping task and every timed-waiting task whose deadline
+    /// has been reached to `Ready`.
+    ///
+    /// A timed wait that expires still has its resource waiter bit set until
+    /// the blocking primitive resumes and cleans it up; waiter selection only
+    /// considers tasks that are still `Waiting`, so an expired task cannot be
+    /// handed a resource after its timeout.
     pub fn wake_expired(&mut self, now: Tick) {
         for slot in &mut self.slots {
-            if slot.occupied && slot.state == TaskState::Sleeping && has_reached(now, slot.deadline)
+            if !slot.occupied {
+                continue;
+            }
+            if slot.state == TaskState::Sleeping && has_reached(now, slot.deadline) {
+                slot.state = TaskState::Ready;
+            } else if slot.state == TaskState::Waiting
+                && slot.timed_wait
+                && has_reached(now, slot.deadline)
             {
                 slot.state = TaskState::Ready;
+                slot.timed_wait = false;
             }
         }
     }
@@ -265,6 +286,7 @@ impl<const N: usize> Schedule<N> {
                     // the task next runs (or wakes it early if it arrives
                     // after this point).
                     slot.deadline = deadline_after(now, ticks);
+                    slot.timed_wait = false;
                     slot.state = TaskState::Sleeping;
                 }
             }
@@ -282,6 +304,7 @@ impl<const N: usize> Schedule<N> {
                 slot.state = TaskState::Completed;
                 slot.notified = false;
                 slot.deadline = 0;
+                slot.timed_wait = false;
             }
         }
         Ok(())
@@ -298,6 +321,28 @@ impl<const N: usize> Schedule<N> {
         };
         if slot.occupied && slot.state == TaskState::Running {
             slot.state = TaskState::Waiting;
+            slot.deadline = 0;
+            slot.timed_wait = false;
+            true
+        } else {
+            false
+        }
+    }
+
+    /// Blocks a currently `Running` task until `deadline`.
+    ///
+    /// The task is still `Waiting` on its resource wait list, but
+    /// [`Self::wake_expired`] will make it `Ready` once `deadline` is reached
+    /// so the blocking primitive can remove the waiter and return a timeout.
+    /// Returns `false` if the slot is invalid, unoccupied, or not `Running`.
+    pub(crate) fn block_task_until(&mut self, id: TaskId, deadline: Tick) -> bool {
+        let Some(slot) = self.slots.get_mut(id.index()) else {
+            return false;
+        };
+        if slot.occupied && slot.state == TaskState::Running {
+            slot.state = TaskState::Waiting;
+            slot.deadline = deadline;
+            slot.timed_wait = true;
             true
         } else {
             false
@@ -306,14 +351,18 @@ impl<const N: usize> Schedule<N> {
 
     /// Makes a `Waiting` task `Ready` without setting its notification flag.
     ///
-    /// Used when a mutex handoff or queue operation wakes a blocked task.
-    /// Returns `false` if the slot is invalid, unoccupied, or not `Waiting`.
+    /// Used when a mutex handoff, queue operation, or event signal wakes a
+    /// blocked task. Any armed wait deadline is cleared because the resource
+    /// wake won. Returns `false` if the slot is invalid, unoccupied, or not
+    /// `Waiting`.
     pub(crate) fn wake_blocked(&mut self, id: TaskId) -> bool {
         let Some(slot) = self.slots.get_mut(id.index()) else {
             return false;
         };
         if slot.occupied && slot.state == TaskState::Waiting {
             slot.state = TaskState::Ready;
+            slot.deadline = 0;
+            slot.timed_wait = false;
             true
         } else {
             false

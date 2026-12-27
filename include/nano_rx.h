@@ -148,6 +148,9 @@ typedef int32_t nano_rx_status_t;
 /* The operation is not allowed from urgent interrupt context. */
 #define NANO_RX_ERR_URGENT_CONTEXT ((nano_rx_status_t)-14)
 
+/* A bounded mutex/queue/event wait reached its timeout without completing. */
+#define NANO_RX_ERR_TIMEOUT ((nano_rx_status_t)-15)
+
 /* Stable task identifier (registration slot, 0 .. NANO_RX_MAX_TASKS-1). */
 typedef uint32_t nano_rx_task_id_t;
 

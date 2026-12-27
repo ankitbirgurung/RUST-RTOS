@@ -29,7 +29,7 @@ here, and no interrupt-latency or real-time figure is claimed from QEMU.
 
 ## Method
 
-`tools/build.ps1` builds the thirteen QEMU firmware images and writes an ELF
+`tools/build.ps1` builds the fourteen QEMU firmware images and writes an ELF
 and a flat `.bin` for each to `target/firmware/`:
 
 1. Builds all binaries in the firmware package:
@@ -380,7 +380,7 @@ After QEMU verification, the intended measurements are:
 - Executor pass overhead, idle wake-up latency, and notification latency.
 - Per-image feature-level code-size breakdown (total flash and static RAM are
   already recorded above).
-- Main-stack, idle-stack, and per-task stack high-water marks for all thirteen
+- Main-stack, idle-stack, and per-task stack high-water marks for all fourteen
   images, including the `nano-rx` `tasks` output.
 
 None of these runtime results exist yet.
