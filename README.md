@@ -2,7 +2,7 @@
 
 NANO-RX is a minimal `#![no_std]` Rust RTOS. This repository contains **one
 firmware target** (the QEMU MPS2 AN386 in [`firmware/`](firmware/)) built as
-five images:
+six images:
 
 > **The firmware images to run are:**
 >
@@ -12,6 +12,7 @@ five images:
 > target\firmware\qemu-preempt-slice.elf      SysTick time slicing (5 ms slices)
 > target\firmware\qemu-preempt-sleep.elf      preemptive sleep, wake times, idle WFI
 > target\firmware\qemu-preempt-overflow.elf   stack-overflow canary detection
+> target\firmware\qemu-preempt-priority.elf   fixed-priority preemption test
 > ```
 >
 > Build them with `tools/build.ps1` and run them with `qemu-system-arm`. The
@@ -32,13 +33,13 @@ the Arm `thumbv7em-none-eabihf` target.
 | Check | Status |
 | --- | --- |
 | `cargo fmt --all -- --check` | Passes |
-| `cargo test --workspace --locked` | Passes: 84 host tests (48 kernel unit + 36 integration) |
+| `cargo test --workspace --locked` | Passes: 87 host tests (51 kernel unit + 36 integration) |
 | `cargo clippy --workspace --release --locked -- -D warnings` | Passes |
-| Target clippy for the firmware | Passes (all five binaries) |
-| `tools/build.ps1` | Passes: builds and verifies `qemu-m3`, `qemu-preempt-yield`, `qemu-preempt-slice`, `qemu-preempt-sleep`, and `qemu-preempt-overflow` |
+| Target clippy for the firmware | Passes (all six binaries) |
+| `tools/build.ps1` | Passes: builds and verifies `qemu-m3`, `qemu-preempt-yield`, `qemu-preempt-slice`, `qemu-preempt-sleep`, `qemu-preempt-overflow`, and `qemu-preempt-priority` |
 | `tests/verify_image.ps1` | Passes for all built `target\firmware\*.{elf,bin}` |
-| `PendSV`/`SVCall` disassembly | Inspected with `llvm-objdump` in `qemu-preempt-sleep.elf` and `qemu-preempt-overflow.elf`; frame save/restore, BASEPRI start sequence, and outgoing-stack canary/PSP checks confirmed |
-| Execution in QEMU | **NOT RUN** here (`qemu-system-arm` is not installed). User-reported external QEMU 8.2.2 run: `qemu-m3`, `qemu-preempt-yield`, `qemu-preempt-slice`, `qemu-preempt-sleep` pass. `qemu-preempt-overflow` was added later and is **NOT RUN** externally. |
+| `PendSV`/`SVCall` disassembly | Inspected with `llvm-objdump` in `qemu-preempt-sleep.elf`, `qemu-preempt-overflow.elf`, and `qemu-preempt-priority.elf`; frame save/restore, BASEPRI start sequence, outgoing-stack canary/PSP checks, and priority selection path confirmed |
+| Execution in QEMU | **NOT RUN** here (`qemu-system-arm` is not installed). User-reported external QEMU 8.2.2 run: `qemu-m3`, `qemu-preempt-yield`, `qemu-preempt-slice`, `qemu-preempt-sleep` pass. `qemu-preempt-overflow` and `qemu-preempt-priority` were added later and are **NOT RUN** externally. |
 | Physical hardware | **Not applicable** — no hardware target is kept in this repository |
 
 The host tests execute on the x86_64 host. Target compilation only builds and
@@ -58,21 +59,21 @@ cargo fmt --all -- --check
 cargo test --workspace --locked
 cargo clippy --workspace --release --locked -- -D warnings
 
-# Build and verify all five QEMU firmware images.
-# Output: target\firmware\{qemu-m3,qemu-preempt-yield,qemu-preempt-slice,qemu-preempt-sleep,qemu-preempt-overflow}.elf
+# Build and verify all six QEMU firmware images.
+# Output: target\firmware\{qemu-m3,qemu-preempt-yield,qemu-preempt-slice,qemu-preempt-sleep,qemu-preempt-overflow,qemu-preempt-priority}.elf
 # (run the .elf files) and matching .bin files (inspection only).
 powershell -NoProfile -ExecutionPolicy Bypass -File .\tools\build.ps1
 ```
 
 ### Run in QEMU manually
 
-Use the same QEMU flags for any of the five ELF files, for example:
+Use the same QEMU flags for any of the six ELF files, for example:
 
 ```powershell
 qemu-system-arm -machine mps2-an386 -cpu cortex-m4 -display none -serial stdio -monitor none -semihosting-config enable=on,target=native -icount shift=0,sleep=off -kernel target\firmware\qemu-m3.elf
 ```
 
-Or use the harness, which runs all five images, applies a per-image timeout,
+Or use the harness, which runs all six images, applies a per-image timeout,
 continues after a failure, checks each output and exit code, and writes
 `target\qemu-results.log`:
 
@@ -121,12 +122,18 @@ scenario summary and final marker:
   end of its stack and yields; `PendSV` must report `FaultCode::StackOverflow`
   with task A's ID and halt before task B runs; final marker
   `QEMU-PREEMPT-OVERFLOW RESULT: PASS`.
+- `qemu-preempt-priority`: four tasks at fixed priorities HIGH (2), MID_A (1),
+  MID_B (1), and LOW (0) run highest-ready-first, with equal-priority mids
+  rotating round-robin; a waking HIGH preempts busy-looping LOW at the next
+  tick, and idle runs only when every task sleeps; final marker
+  `QEMU-PREEMPT-PRIORITY RESULT: PASS`.
 
 Every image exits 0 only if its self-tests and scenario checks pass. These
 outputs have **not** been observed in this environment because QEMU is not
 installed. The user reported that `qemu-m3`, `qemu-preempt-yield`,
 `qemu-preempt-slice`, and `qemu-preempt-sleep` pass in an external QEMU 8.2.2
-run; `qemu-preempt-overflow` has not been run externally.
+run; `qemu-preempt-overflow` and `qemu-preempt-priority` have not been run
+externally.
 
 ## Repository layout
 
@@ -141,7 +148,7 @@ run; `qemu-preempt-overflow` has not been run externally.
 |       |-- lib.rs             Kernel root (#![forbid(unsafe_code)])
 |       |-- task.rs            Task trait, actions, context, TaskId, TaskState
 |       |-- scheduler.rs       Pure Schedule state + cooperative task storage
-|       |-- preempt.rs         Safe preemptive scheduler state (Schedule + SPs/bounds)
+|       |-- preempt.rs         Safe preemptive scheduler state (Schedule + SPs/bounds/priorities)
 |       |-- stack.rs           Stack bounds, canary, and overflow-check helpers
 |       |-- context.rs         Safe Cortex-M initial stack frame builder
 |       |-- executor.rs        Cooperative executor, idle loop, step/run
@@ -176,14 +183,15 @@ run; `qemu-preempt-overflow` has not been run externally.
 |       |-- bin/qemu-preempt-yield.rs  Preemptive yield/register test image
 |       |-- bin/qemu-preempt-slice.rs  SysTick time-slicing test image
 |       |-- bin/qemu-preempt-sleep.rs  Preemptive sleep/wake and idle-WFI test image
-|       `-- bin/qemu-preempt-overflow.rs  Stack-overflow canary-detection test image
+|       |-- bin/qemu-preempt-overflow.rs  Stack-overflow canary-detection test image
+|       `-- bin/qemu-preempt-priority.rs  Fixed-priority preemption test image
 |-- tests/
 |   |-- README.md
 |   |-- verify_image.ps1       Host-only ELF/BIN structural checks
 |   `-- runtime/               Host integration tests for the kernel
 |-- tools/
-|   |-- build.ps1              Builds and verifies all five QEMU images
-|   |-- test_qemu.ps1          Runs all five images under QEMU, saves qemu-results.log
+|   |-- build.ps1              Builds and verifies all six QEMU images
+|   |-- test_qemu.ps1          Runs all six images under QEMU, saves qemu-results.log
 |   `-- common.ps1             Tool lookup helpers
 |-- README.md
 |-- ARCHITECTURE.md
@@ -194,7 +202,7 @@ run; `qemu-preempt-overflow` has not been run externally.
 
 ## Firmware behavior
 
-All five images run on the QEMU `mps2-an386` machine and share the boot path:
+All six images run on the QEMU `mps2-an386` machine and share the boot path:
 
 1. `cortex-m-rt` initializes `.data`/`.bss`, enables the FPU, and calls `main`.
 2. `cortex_m_arch::boot::init()` sets VTOR, enables configurable fault
@@ -232,6 +240,13 @@ Then each image runs its own scenario:
   corrupted, it does not prevent overflow. The image overrides the overflow
   reporter to print `QEMU-PREEMPT-OVERFLOW RESULT: PASS` and exit 0 only when
   the report and diagnostics are correct; if task B runs, the image fails.
+- `qemu-preempt-priority`: spawns four tasks at fixed priorities HIGH (2),
+  MID_A (1), MID_B (1), and LOW (0); HIGH is spawned last but must run first.
+  While HIGH sleeps, the equal-priority mids alternate round-robin before LOW
+  runs; LOW busy-loops without yielding until HIGH's deadline, and HIGH must
+  preempt LOW at the next tick. Idle must not run while LOW (priority 0) is
+  ready and must run once all four tasks sleep. It prints
+  `QEMU-PREEMPT-PRIORITY RESULT: PASS`/`FAIL` and exits 0/1.
 
 All images exit through semihosting with status 0 on pass and 1 on failure.
 
@@ -266,16 +281,20 @@ impl Task for BlinkTask {
   ready; otherwise block until notified.
 - `Complete`: finish permanently.
 
-`qemu-m3` tasks are cooperative and share one main stack. The preemptive
-images use `kernel::PreemptScheduler` (built on the same `Schedule` logic) with
-static per-task stacks and `PendSV` context switching; tasks run on PSP and
-interrupts on MSP. Preemptive tasks can yield, sleep for a number of ticks, and
-fall back to a built-in idle task that executes `WFI` when nothing is ready.
-Every `PendSV` switch checks the outgoing stack's low-end canary and saved PSP
-against recorded stack bounds (including the idle stack); a failure reports
+`qemu-m3` tasks are cooperative and share one main stack; the cooperative
+executor remains round-robin. The preemptive images use
+`kernel::PreemptScheduler` (built on the same `Schedule` logic) with static
+per-task stacks, fixed per-task priorities, and `PendSV` context switching;
+tasks run on PSP and interrupts on MSP. The highest-priority ready task runs
+first, equal priorities rotate round-robin, and a task that wakes preempts a
+lower-priority running task at the next tick. Preemptive tasks can yield, sleep
+for a number of ticks, and fall back to a built-in idle task that executes
+`WFI` only when no task is ready, so idle is below every task including priority
+0. Every `PendSV` switch checks the outgoing stack's low-end canary and saved
+PSP against recorded stack bounds (including the idle stack); a failure reports
 `FaultCode::StackOverflow` with the task ID and halts. This detects overflow
 after the fact and does not prevent it. There is still no heap, filesystem,
-networking, bootloader, task priorities, mutexes, or general blocking syscalls.
+networking, bootloader, mutexes, or general blocking syscalls.
 
 ## Documentation map
 

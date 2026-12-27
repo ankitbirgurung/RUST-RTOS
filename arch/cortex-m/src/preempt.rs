@@ -20,6 +20,8 @@ use kernel::time::Tick;
 
 use crate::fault;
 
+pub use kernel::preempt::{Priority, DEFAULT_PRIORITY, LOWEST_PRIORITY};
+
 /// Maximum number of preemptive tasks supported by this architecture runtime.
 pub const MAX_TASKS: usize = 8;
 
@@ -110,10 +112,15 @@ extern "C" fn idle_entry(_arg: u32) -> ! {
 /// aligned. A canary word is written at the low end and the stack bounds are
 /// recorded for overflow checks on later switches. `arg` is passed to `entry`
 /// in `r0`.
+///
+/// `priority` is a fixed priority: a larger value runs first, equal priorities
+/// rotate round-robin, and the built-in idle context runs only when no task is
+/// ready, so idle is below every task including [`LOWEST_PRIORITY`].
 pub fn spawn(
     stack: &'static mut [u32],
     entry: extern "C" fn(u32) -> !,
     arg: u32,
+    priority: Priority,
 ) -> Result<TaskId, SpawnError> {
     if stack.len() < MIN_STACK_WORDS {
         return Err(SpawnError::InvalidStack);
@@ -126,7 +133,7 @@ pub fn spawn(
     let sp = sp as u32;
 
     let result = cortex_m::interrupt::free(|_| {
-        with_runtime(|runtime| runtime.scheduler.register(sp, bounds))
+        with_runtime(|runtime| runtime.scheduler.register(sp, bounds, priority))
     });
     result.map_err(|error| match error {
         RegisterError::Full => SpawnError::Full,

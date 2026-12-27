@@ -171,10 +171,10 @@ fn main() -> ! {
     // SAFETY: as above, `STACK_B` is borrowed once for task B.
     let stack_b: &'static mut [u32] = unsafe { &mut (*core::ptr::addr_of_mut!(STACK_B)).0 };
 
-    let Ok(task_a_id) = preempt::spawn(stack_a, task_a, 0) else {
+    let Ok(task_a_id) = preempt::spawn(stack_a, task_a, 0, preempt::DEFAULT_PRIORITY) else {
         fail(2);
     };
-    if preempt::spawn(stack_b, task_b, 1).is_err() {
+    if preempt::spawn(stack_b, task_b, 1, preempt::DEFAULT_PRIORITY).is_err() {
         fail(3);
     }
     EXPECTED_TASK_ID.store(task_a_id.index() as u32, Ordering::SeqCst);

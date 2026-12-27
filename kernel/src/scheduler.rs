@@ -196,6 +196,43 @@ impl<const N: usize> Schedule<N> {
         None
     }
 
+    /// Selects the highest-priority `Ready` task and marks it `Running`.
+    ///
+    /// `priority_of` returns the priority of a slot index; a larger value is a
+    /// higher priority. Ties are broken in round-robin order starting from the
+    /// current cursor. This is used only by the preemptive scheduler; the
+    /// cooperative [`Schedule::pick_next`] selection is unchanged.
+    pub(crate) fn pick_next_with_priority(
+        &mut self,
+        priority_of: impl Fn(usize) -> u8,
+    ) -> Option<TaskId> {
+        if N == 0 {
+            return None;
+        }
+
+        let mut highest: Option<u8> = None;
+        for (index, slot) in self.slots.iter().enumerate() {
+            if slot.occupied && slot.state == TaskState::Ready {
+                let priority = priority_of(index);
+                if highest.is_none_or(|current| priority > current) {
+                    highest = Some(priority);
+                }
+            }
+        }
+        let highest = highest?;
+
+        for offset in 0..N {
+            let index = (self.cursor + offset) % N;
+            let slot = &mut self.slots[index];
+            if slot.occupied && slot.state == TaskState::Ready && priority_of(index) == highest {
+                slot.state = TaskState::Running;
+                self.cursor = (index + 1) % N;
+                return Some(TaskId::from_index(index));
+            }
+        }
+        None
+    }
+
     /// Applies the action returned by a task that was `Running`.
     ///
     /// Returns a structured error instead of silently ignoring an unknown task
