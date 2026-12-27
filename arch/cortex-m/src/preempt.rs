@@ -12,6 +12,7 @@ use cortex_m::asm;
 use cortex_m::peripheral::SCB;
 use kernel::context::write_initial_frame;
 use kernel::diag::{ErrorCode, KernelError, DIAGNOSTICS};
+use kernel::mutex::{ExecutionContext, LockOutcome, MutexState, UnlockOutcome};
 use kernel::preempt::PreemptScheduler;
 use kernel::scheduler::RegisterError;
 use kernel::stack::{StackBounds, IDLE_TASK_ID, MIN_STACK_WORDS, STACK_CANARY};
@@ -20,7 +21,17 @@ use kernel::time::Tick;
 
 use crate::fault;
 
+pub use kernel::mutex::MutexError;
 pub use kernel::preempt::{Priority, DEFAULT_PRIORITY, LOWEST_PRIORITY};
+
+/// Action applied by the next `PendSV` switch.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum PendingAction {
+    /// Apply a normal task action (yield, sleep, notification wait, complete).
+    Task(TaskAction),
+    /// The task already marked itself `Waiting` on a mutex or queue wait list.
+    Block,
+}
 
 /// Maximum number of preemptive tasks supported by this architecture runtime.
 pub const MAX_TASKS: usize = 8;
@@ -45,7 +56,7 @@ const _: () = assert!(IDLE_STACK_WORDS >= MIN_STACK_WORDS);
 
 struct Runtime {
     scheduler: PreemptScheduler<MAX_TASKS>,
-    pending_action: TaskAction,
+    pending_action: PendingAction,
     idle_stack: IdleStack,
     idle_bounds: Option<StackBounds>,
     idle_sp: u32,
@@ -55,16 +66,17 @@ struct Runtime {
 
 struct RuntimeCell(UnsafeCell<Runtime>);
 
-// SAFETY: the Cortex-M target is single-core. Thread-context entry points
-// mask interrupts with PRIMASK while touching the runtime, and the only
-// handler access is from PendSV, which has the lowest priority and cannot be
-// re-entered. SysTick only updates the separate atomic tick value and pends
-// PendSV; it never touches this cell.
+// SAFETY: the Cortex-M target is single-core. Every access to the runtime cell
+// goes through `with_runtime`, which masks interrupts with PRIMASK while the
+// cell is borrowed. That includes thread-context entry points, PendSV, and
+// interrupt-context queue sends, so a higher-priority interrupt cannot observe
+// or modify scheduler state in the middle of another access. PendSV has the
+// lowest priority and cannot be re-entered.
 unsafe impl Sync for RuntimeCell {}
 
 static RUNTIME: RuntimeCell = RuntimeCell(UnsafeCell::new(Runtime {
     scheduler: PreemptScheduler::new(),
-    pending_action: TaskAction::Yield,
+    pending_action: PendingAction::Task(TaskAction::Yield),
     idle_stack: IdleStack([0; IDLE_STACK_WORDS]),
     idle_bounds: None,
     idle_sp: 0,
@@ -76,10 +88,28 @@ static RUNTIME: RuntimeCell = RuntimeCell(UnsafeCell::new(Runtime {
 static TICK: AtomicU32 = AtomicU32::new(0);
 
 fn with_runtime<R>(f: impl FnOnce(&mut Runtime) -> R) -> R {
-    // SAFETY: callers are either PRIMASK-masked thread-context functions or
-    // the non-reentrant PendSV handler; see the `RuntimeCell` Sync comment.
-    let runtime = unsafe { &mut *RUNTIME.0.get() };
-    f(runtime)
+    // PRIMASK serializes every runtime access, including PendSV and interrupt
+    // handlers that wake tasks through a queue.
+    cortex_m::interrupt::free(|_| {
+        // SAFETY: interrupts are masked, the target is single-core, and the
+        // only handler that runs while unmasked is the non-reentrant PendSV
+        // which also enters through this critical section. No two borrows of
+        // the runtime cell can overlap.
+        let runtime = unsafe { &mut *RUNTIME.0.get() };
+        f(runtime)
+    })
+}
+
+/// Records `action` as the next PendSV action and pends PendSV.
+///
+/// Must be called with interrupts masked (for example inside
+/// `interrupt::free` or `with_runtime`), so the action and the pending
+/// exception become visible atomically with respect to interrupt handlers.
+fn pend_action_locked(runtime: &mut Runtime, action: PendingAction) {
+    runtime.pending_action = action;
+    SCB::set_pendsv();
+    asm::dsb();
+    asm::isb();
 }
 
 /// Records the current kernel tick for sleep deadlines and wake-ups.
@@ -178,10 +208,7 @@ extern "C" {
 /// Stores `action` and pends PendSV from thread context.
 fn pend_switch(action: TaskAction) {
     cortex_m::interrupt::free(|_| {
-        with_runtime(|runtime| runtime.pending_action = action);
-        SCB::set_pendsv();
-        asm::dsb();
-        asm::isb();
+        with_runtime(|runtime| pend_action_locked(runtime, PendingAction::Task(action)));
     });
 }
 
@@ -209,7 +236,119 @@ pub fn request_switch() {
 
 /// Returns how many times the runtime has switched from a task to idle.
 pub fn idle_switches() -> u32 {
-    cortex_m::interrupt::free(|_| with_runtime(|runtime| runtime.idle_switches))
+    with_runtime(|runtime| runtime.idle_switches)
+}
+
+/// Returns whether the CPU is currently executing in an exception handler.
+fn in_interrupt() -> bool {
+    let xpsr: u32;
+    // SAFETY: MRS reads the current program status register into a register;
+    // it performs no memory access and changes no state. IPSR is the low 9
+    // bits and is zero only in Thread mode.
+    unsafe {
+        core::arch::asm!(
+            "mrs {}, xpsr",
+            out(reg) xpsr,
+            options(nomem, nostack, preserves_flags)
+        );
+    }
+    xpsr & 0x1FF != 0
+}
+
+/// Blocking mutex for preemptive tasks with priority inheritance.
+///
+/// The mutex is a static-safe handle around [`MutexState`]; all operations run
+/// with interrupts masked through the runtime scheduler. Only the owning task
+/// may unlock. Locking a mutex already owned by the caller is an error, as is
+/// locking any mutex while already holding one (nested locking). Lock and
+/// unlock from an interrupt handler return [`MutexError::InterruptContext`].
+///
+/// When a task blocks on a held mutex, the owner's effective priority is
+/// raised to the highest waiter's priority so medium-priority tasks cannot
+/// delay the waiter. Unlock hands ownership to the highest-priority waiter and
+/// pends a switch so that waiter runs next.
+pub struct Mutex {
+    state: MutexState,
+}
+
+impl Mutex {
+    /// Creates an unlocked mutex.
+    pub const fn new() -> Self {
+        Self {
+            state: MutexState::new(),
+        }
+    }
+
+    /// Returns the current owner, or `None` when unlocked.
+    pub fn owner(&self) -> Option<TaskId> {
+        self.state.owner()
+    }
+
+    /// Returns whether the mutex is currently locked.
+    pub fn is_locked(&self) -> bool {
+        self.state.is_locked()
+    }
+
+    /// Returns the number of tasks waiting for the mutex.
+    pub fn waiter_count(&self) -> u32 {
+        self.state.waiter_count()
+    }
+
+    /// Locks the mutex, blocking the calling task until it owns the mutex.
+    ///
+    /// Must be called from task context. Returns an error for recursive or
+    /// nested locking and from interrupt context.
+    pub fn lock(&self) -> Result<(), MutexError> {
+        let context = if in_interrupt() {
+            ExecutionContext::Interrupt
+        } else {
+            ExecutionContext::Thread
+        };
+        let outcome = cortex_m::interrupt::free(|_| {
+            with_runtime(|runtime| {
+                let outcome = runtime.scheduler.lock_mutex_in(&self.state, context);
+                if matches!(outcome, Ok(LockOutcome::Blocked)) {
+                    pend_action_locked(runtime, PendingAction::Block);
+                }
+                outcome
+            })
+        });
+        match outcome {
+            Ok(LockOutcome::Acquired | LockOutcome::Blocked) => Ok(()),
+            Err(error) => Err(error),
+        }
+    }
+
+    /// Unlocks the mutex and hands ownership to the highest-priority waiter.
+    ///
+    /// Returns [`MutexError::NotOwner`] if the calling task does not own the
+    /// mutex and [`MutexError::InterruptContext`] from an interrupt handler.
+    pub fn unlock(&self) -> Result<(), MutexError> {
+        let context = if in_interrupt() {
+            ExecutionContext::Interrupt
+        } else {
+            ExecutionContext::Thread
+        };
+        let outcome = cortex_m::interrupt::free(|_| {
+            with_runtime(|runtime| {
+                let outcome = runtime.scheduler.unlock_mutex_in(&self.state, context);
+                if matches!(outcome, Ok(UnlockOutcome::HandedOff(_))) {
+                    pend_action_locked(runtime, PendingAction::Task(TaskAction::Yield));
+                }
+                outcome
+            })
+        });
+        match outcome {
+            Ok(UnlockOutcome::Unlocked | UnlockOutcome::HandedOff(_)) => Ok(()),
+            Err(error) => Err(error),
+        }
+    }
+}
+
+impl Default for Mutex {
+    fn default() -> Self {
+        Self::new()
+    }
 }
 
 /// C-callable yield entry used by assembly register-preservation probes.
@@ -272,7 +411,10 @@ fn check_outgoing_stack(bounds: Option<StackBounds>, task_id: u32, sp: u32) {
 pub extern "C" fn nano_rx_pendsv_switch(current_sp: u32) -> u32 {
     let now = TICK.load(Ordering::Relaxed);
     let next = with_runtime(|runtime| {
-        let action = core::mem::replace(&mut runtime.pending_action, TaskAction::Yield);
+        let action = core::mem::replace(
+            &mut runtime.pending_action,
+            PendingAction::Task(TaskAction::Yield),
+        );
 
         if runtime.in_idle {
             check_outgoing_stack(runtime.idle_bounds, IDLE_TASK_ID, current_sp);
@@ -289,7 +431,11 @@ pub extern "C" fn nano_rx_pendsv_switch(current_sp: u32) -> u32 {
         let task_id = current.map_or(IDLE_TASK_ID, |id| id.index() as u32);
         check_outgoing_stack(bounds, task_id, current_sp);
 
-        match runtime.scheduler.switch(current_sp, action, now) {
+        let next = match action {
+            PendingAction::Task(action) => runtime.scheduler.switch(current_sp, action, now),
+            PendingAction::Block => runtime.scheduler.switch_blocked(current_sp, now),
+        };
+        match next {
             Some((_id, sp)) => {
                 runtime.in_idle = false;
                 sp

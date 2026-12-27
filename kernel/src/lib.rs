@@ -12,6 +12,7 @@
 pub mod context;
 pub mod diag;
 pub mod executor;
+pub mod mutex;
 pub mod notification;
 pub mod platform;
 pub mod preempt;
@@ -26,6 +27,9 @@ pub use diag::{
     RuntimeDiagnostics, SelfTestSummary, Severity, DIAGNOSTICS,
 };
 pub use executor::{Executor, RegisterError, StepOutcome};
+pub use mutex::{
+    ExecutionContext, LockOutcome, MutexError, MutexState, UnlockOutcome, MAX_MUTEX_WAITERS,
+};
 pub use notification::IrqSignal;
 pub use platform::Platform;
 pub use preempt::PreemptScheduler;

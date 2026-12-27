@@ -287,6 +287,39 @@ impl<const N: usize> Schedule<N> {
         Ok(())
     }
 
+    /// Blocks a currently `Running` task by moving it to `Waiting`.
+    ///
+    /// Used by preemptive blocking primitives (mutexes and queues) after they
+    /// have recorded the task on the resource's wait list. Returns `false` if
+    /// the slot is invalid, unoccupied, or not `Running`.
+    pub(crate) fn block_task(&mut self, id: TaskId) -> bool {
+        let Some(slot) = self.slots.get_mut(id.index()) else {
+            return false;
+        };
+        if slot.occupied && slot.state == TaskState::Running {
+            slot.state = TaskState::Waiting;
+            true
+        } else {
+            false
+        }
+    }
+
+    /// Makes a `Waiting` task `Ready` without setting its notification flag.
+    ///
+    /// Used when a mutex handoff or queue operation wakes a blocked task.
+    /// Returns `false` if the slot is invalid, unoccupied, or not `Waiting`.
+    pub(crate) fn wake_blocked(&mut self, id: TaskId) -> bool {
+        let Some(slot) = self.slots.get_mut(id.index()) else {
+            return false;
+        };
+        if slot.occupied && slot.state == TaskState::Waiting {
+            slot.state = TaskState::Ready;
+            true
+        } else {
+            false
+        }
+    }
+
     /// Returns the notification flag of a task that is currently `Running`.
     pub(crate) fn running_notified_mut(&mut self, id: TaskId) -> Option<&mut bool> {
         let slot = self.slots.get_mut(id.index())?;
