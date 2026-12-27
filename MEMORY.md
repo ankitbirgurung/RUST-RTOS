@@ -1,14 +1,15 @@
-# NANO-RX Memory Map (Milestone 3)
+# NANO-RX Memory Map (Milestone 4)
 
 ## QEMU MPS2 AN386 memory
 
-The single firmware target is the QEMU **MPS2 AN386** machine. It is an Arm
+The single firmware target is the QEMU **MPS2 AN386** machine, built as three
+images (`qemu-m3`, `qemu-preempt-yield`, `qemu-preempt-slice`). It is an Arm
 Cortex-M4 board model, not an STM32 and not an x86 386.
 
 | Region | Address range | Size | Use |
 | --- | --- | --- | --- |
 | ZBT SSRAM1 (code) | `0x0000_0000` - `0x003F_FFFF` | 4 MiB | Vector table, `.text`, `.rodata`, and `.data` load image. QEMU loads the ELF here. |
-| ZBT SSRAM2&3 (RAM) | `0x2000_0000` - `0x203F_FFFF` | 4 MiB | `.data`, `.bss`, `.uninit`, and main stack. |
+| ZBT SSRAM2&3 (RAM) | `0x2000_0000` - `0x203F_FFFF` | 4 MiB | `.data`, `.bss`, `.uninit`, main stack, and static preemptive task stacks. |
 
 - Initial MSP: `0x2040_0000` (`ORIGIN(RAM) + LENGTH(RAM)`).
 - Vector table: 16 core exceptions + 32 external interrupts = 48 entries
@@ -41,8 +42,10 @@ MEMORY
 - `_stack_end = __ebss` (lowest address the main stack may grow to).
 - `_sheap = __ebss`; there is no allocator, so no heap is used.
 
-The stack is the Cortex-M main stack (MSP) and grows downward from the stack
-top. There is no guard page or stack-overflow detection.
+The main stack is the Cortex-M main stack (MSP) and grows downward from the
+stack top. Cooperative `qemu-m3` tasks run on MSP. Preemptive tasks run on PSP
+using static per-task stacks; interrupts and `PendSV` continue to use MSP.
+There is no guard page or stack-overflow detection.
 
 ## Kernel memory model
 
@@ -59,76 +62,90 @@ Milestone 4 adds no heap:
   initial values (`u32::MAX` current/last task sentinels and `u8::MAX`
   task-state slots). It is therefore placed in `.data`, with a load image in
   the code region that `cortex-m-rt` copies to `0x2000_0000` before `main`.
-- In the `qemu-m3` firmware, the six scenario task values, the
-  `Executor::<8>` value, and the platform/clock handles are local variables in
-  `main`, so they live on the **main stack** (MSP), not in `.bss`. They are
-  statically sized and never heap-allocated, but they are not included in the
-  ELF `.bss` measurement.
+- In `qemu-m3`, the six scenario task values, the `Executor::<8>` value, and
+  the platform/clock handles are local variables in `main`, so they live on the
+  **main stack** (MSP), not in `.bss`. They are statically sized and never
+  heap-allocated, but they are not included in the ELF `.bss` measurement.
 - Static globals in `qemu-m3` account for 144 bytes of `.bss`: the
   scenario-active flag, Timer0 self-test state, SysTick tick counter, fault
   hook pointers, the `IrqSignal<8>` mailbox, and the 108-byte preemptive
   runtime scheduler state.
+- In `qemu-preempt-yield` and `qemu-preempt-slice`, `.bss` includes the two
+  static 4 KiB task stacks (8192 bytes total), the 108-byte runtime scheduler,
+  platform statics, and small atomic scenario state (order log/progress,
+  counters, and completion flags).
 - Task objects are borrowed for the executor's lifetime. Completed task slots
   remain occupied, so the table never grows or reuses slots.
-- Actual main-stack high-water use (including task objects, executor tables,
-  and call frames) has **not** been measured. It requires running on an
-  emulator. The "free RAM before stack" figure is the space available to the
-  stack, not a claim that all of it is safe to use.
+- Actual main-stack and per-task stack high-water use has **not** been
+  measured. It requires running on an emulator. The "free RAM before stack"
+  figure is the space available above static data, not a claim that all of it
+  is safe to use.
 
 ## Section layout and measured usage
 
-Measured from the release image built on `rustc 1.101.0` (see
+Measured from the release images built on `rustc 1.101.0` (see
 [BENCHMARKS.md](BENCHMARKS.md) for exact commands, file sizes, and hashes).
 
-| Section | `qemu-m3` | Notes |
-| --- | ---: | --- |
-| `.vector_table` | 192 (`0xc0`) | 48 entries x 4 bytes at `0x0000_0000`. |
-| `.text` | 16460 (`0x404c`) | Reset/boot, kernel, architecture, MPS2 platform, firmware code. |
-| `.rodata` | 4088 (`0xff8`) | Strings and tables. |
-| `.gnu.sgstubs` | 0 | No secure gateway veneers. |
-| `.data` | 108 (`0x6c`) | Kernel `DIAGNOSTICS`. |
-| `.bss` | 36 (`0x24`) | Platform/firmware statics. |
-| `.uninit` | 0 | No uninitialized static data. |
-| **Flat binary (inspection only)** | **20848 (`0x5170`)** | QEMU loads the ELF, not this `.bin`. |
-| **ELF file** | 578336 bytes on disk | Includes debug sections. |
+| Section | `qemu-m3` | `qemu-preempt-yield` | `qemu-preempt-slice` | Notes |
+| --- | ---: | ---: | ---: | --- |
+| `.vector_table` | 192 (`0xc0`) | 192 (`0xc0`) | 192 (`0xc0`) | 48 entries x 4 bytes at `0x0000_0000`. |
+| `.text` | 16892 (`0x41fc`) | 14308 (`0x37e4`) | 14552 (`0x38d8`) | Reset/boot, kernel, architecture, MPS2 platform, firmware code. |
+| `.rodata` | 4104 (`0x1008`) | 3364 (`0xd24`) | 3504 (`0xdb0`) | Strings and tables. |
+| `.gnu.sgstubs` | 0 | 0 | 0 | No secure gateway veneers. |
+| `.data` | 108 (`0x6c`) | 108 (`0x6c`) | 108 (`0x6c`) | Kernel `DIAGNOSTICS`. |
+| `.bss` | 144 (`0x90`) | 8356 (`0x20a4`) | 8348 (`0x209c`) | Platform/firmware statics; preemptive images also include two 4 KiB task stacks. |
+| `.uninit` | 0 | 0 | 0 | No uninitialized static data. |
+| **Flat binary (inspection only)** | **21296 (`0x5330`)** | **17972 (`0x4634`)** | **18356 (`0x47b4`)** | QEMU loads the ELF, not these `.bin` files. |
+| **ELF file** | 601000 bytes on disk | 540948 bytes on disk | 543488 bytes on disk | Includes debug sections. |
 
 Section addresses:
 
-- `qemu-m3`: `.vector_table` at `0x0000_0000`, `.text` at `0x0000_00c0`,
-  `.rodata` at `0x0000_410c`, `.data` VMA `0x2000_0000` / LMA `0x0000_5104`,
-  `.bss` at `0x2000_006c`, `.uninit` at `0x2000_0090`.
+| Image | `.vector_table` | `.text` | `.rodata` | `.data` VMA / LMA | `.bss` | `.uninit` |
+| --- | --- | --- | --- | --- | --- | --- |
+| `qemu-m3` | `0x0000_0000` | `0x0000_00c0` | `0x0000_42bc` | `0x2000_0000` / `0x0000_52c4` | `0x2000_006c` | `0x2000_00fc` |
+| `qemu-preempt-yield` | `0x0000_0000` | `0x0000_00c0` | `0x0000_38a4` | `0x2000_0000` / `0x0000_45c8` | `0x2000_0070` | `0x2000_2114` |
+| `qemu-preempt-slice` | `0x0000_0000` | `0x0000_00c0` | `0x0000_3998` | `0x2000_0000` / `0x0000_4748` | `0x2000_0070` | `0x2000_210c` |
 
 Notes on the table:
 
-- `llvm-size -B` reports `text = 20740`, `data = 108`, `bss = 36`,
-  `dec = 20884` for `qemu-m3`. `llvm-size`'s `text` column includes
-  `.vector_table`, `.text`, and `.rodata`, but not the `.data` load image in
-  the code region.
+- `llvm-size -B` reports:
+  - `qemu-m3`: `text = 21188`, `data = 108`, `bss = 144`, `dec = 21440`.
+  - `qemu-preempt-yield`: `text = 17864`, `data = 108`, `bss = 8356`,
+    `dec = 26328`.
+  - `qemu-preempt-slice`: `text = 18248`, `data = 108`, `bss = 8348`,
+    `dec = 26704`.
+  `llvm-size`'s `text` column includes `.vector_table`, `.text`, and `.rodata`,
+  but not the `.data` load image in the code region.
 - The ELF `Total` from `llvm-size -A -x` includes `.debug_*`, `.comment`, and
   symbol tables. Those bytes are not part of the code-region image.
 - `.data` is non-empty (108 bytes of `DIAGNOSTICS`). Its load address (LMA) is
   in the code region and `cortex-m-rt`'s `Reset` handler copies it to RAM at
   `0x2000_0000` before `main`. `tests/verify_image.ps1` includes `.data`'s LMA
   when checking the flat-binary length.
-- `qemu-m3.bin` is inspection-only; QEMU is given `qemu-m3.elf`.
+- The `.bin` files are inspection-only; QEMU is given the `.elf` files.
 
 ### Flash / code region
 
 | Image | Image size | Region size | Free | Used |
 | --- | ---: | ---: | ---: | ---: |
-| `qemu-m3` | 20848 bytes (`0x5170`) | 4194304 bytes | 4173456 bytes | 0.497% |
+| `qemu-m3` | 21296 bytes (`0x5330`) | 4194304 bytes | 4173008 bytes | 0.508% |
+| `qemu-preempt-yield` | 17972 bytes (`0x4634`) | 4194304 bytes | 4176332 bytes | 0.429% |
+| `qemu-preempt-slice` | 18356 bytes (`0x47b4`) | 4194304 bytes | 4175948 bytes | 0.438% |
 
 ### RAM
 
 | Image | `.data` | `.bss` | `.uninit` | Static RAM | Free before stack | Stack top |
 | --- | ---: | ---: | ---: | ---: | ---: | --- |
-| `qemu-m3` | 108 | 36 | 0 | 144 bytes | 4194160 bytes (of 4194304) | `0x2040_0000` |
+| `qemu-m3` | 108 | 144 | 0 | 252 bytes | 4194052 bytes (of 4194304) | `0x2040_0000` |
+| `qemu-preempt-yield` | 108 | 8356 | 0 | 8464 bytes | 4185840 bytes (of 4194304) | `0x2040_0000` |
+| `qemu-preempt-slice` | 108 | 8348 | 0 | 8456 bytes | 4185848 bytes (of 4194304) | `0x2040_0000` |
 
 - Static RAM usage is measured exactly from the ELF sections. Actual stack
   high-water use has **not** been measured: it requires running on an emulator.
 - There is no heap and no allocator. `_sheap` equals `__ebss` but nothing
   allocates from it.
-- There are no per-task stacks. All tasks share MSP.
+- `qemu-m3` has no per-task stacks; all cooperative tasks share MSP. The
+  preemptive images place two static 4 KiB task stacks (8192 bytes) in `.bss`.
 - The "free before stack" figure is not a claim that all remaining RAM is safe
   for stack use; it is simply the space above static data.
 
@@ -137,15 +154,18 @@ Notes on the table:
 The MPS2 AN386 vector table has 16 system exception entries followed by 32
 external interrupt entries, for 48 entries total (192 bytes). `device.x`
 provides weak aliases for all 32 IRQs; `src/vectors.rs` defines
-`__INTERRUPTS`; `src/interrupt.rs` declares the handler names. `qemu-m3`
-overrides `SysTick` (core exception 15) and `TIMER0` (external IRQ 8).
+`__INTERRUPTS`; `src/interrupt.rs` declares the handler names. All three images
+override `SVCall`, `PendSV`, `SysTick` (core exceptions 11, 14, 15) and
+`TIMER0` (external IRQ 8).
 
-| Field | `qemu-m3` |
-| --- | --- |
-| Initial MSP | `0x2040_0000` |
-| Reset vector | `0x0000_00c1` |
-| HardFault vector | `0x0000_40eb` |
-| Reserved system entries (7-10, 13) | `0x0000_0000` |
+| Field | `qemu-m3` | `qemu-preempt-yield` | `qemu-preempt-slice` |
+| --- | --- | --- | --- |
+| Initial MSP | `0x2040_0000` | `0x2040_0000` | `0x2040_0000` |
+| Reset vector | `0x0000_00c1` | `0x0000_00c1` | `0x0000_00c1` |
+| HardFault vector | `0x0000_429b` | `0x0000_3883` | `0x0000_3977` |
+| SVCall vector | `0x0000_0161` | `0x0000_0161` | `0x0000_0161` |
+| PendSV vector | `0x0000_0181` | `0x0000_0181` | `0x0000_0181` |
+| Reserved system entries (7-10, 13) | `0x0000_0000` | `0x0000_0000` | `0x0000_0000` |
 
 All non-reserved entries point into the code region with the Thumb bit (bit 0)
 set. `tests/verify_image.ps1` checks the initial SP, Reset and HardFault
@@ -156,9 +176,8 @@ image.
 ## Memory limitations
 
 - No MPU regions, stack guard, or overflow detection.
-- No per-task stacks, so there is no per-task stack budget; all tasks share MSP.
-- Actual stack depth for `qemu-m3` is unmeasured; the static `.bss`/`.data`
-  sizes do not bound stack usage.
+- Preemptive tasks have fixed 4 KiB stacks; actual stack depth for all images
+  is unmeasured, and the static `.bss`/`.data` sizes do not bound stack usage.
 - Completed executor slots are retained; task capacity cannot be reclaimed at
   runtime.
 - MPS2 memory sizes are model properties, not physical hardware limits.

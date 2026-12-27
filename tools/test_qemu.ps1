@@ -35,15 +35,11 @@ if (-not $SkipBuild) {
     }
 }
 
-$elf = Join-Path $FirmwareDir 'qemu-m3.elf'
-if (-not (Test-Path -LiteralPath $elf)) {
-    throw "Missing firmware image: $elf. Run tools\build.ps1 first (or omit -SkipBuild)."
-}
-
-function Assert-Check {
-    param([bool]$Condition, [string]$Message)
-    if (-not $Condition) { throw "FAIL: $Message" }
-}
+$images = @(
+    @{ Name = 'qemu-m3'; Marker = 'QEMU-M3 RESULT: PASS' },
+    @{ Name = 'qemu-preempt-yield'; Marker = 'QEMU-PREEMPT-YIELD RESULT: PASS' },
+    @{ Name = 'qemu-preempt-slice'; Marker = 'QEMU-PREEMPT-SLICE RESULT: PASS' }
+)
 
 # Runs the MPS2 firmware under QEMU and captures combined stdout/stderr plus
 # the process exit code. `-icount shift=0,sleep=off` makes virtual time
@@ -99,18 +95,65 @@ function Invoke-QemuImage {
 }
 
 function Test-PassOutput {
-    param([string]$Text)
+    param([string]$Text, [string]$Marker)
     return ($Text -match 'NANO-RX OPERATING SYSTEM') -and
            ($Text -match 'Tests Failed\s*:\s*0') -and
            ($Text -match 'System Status: READY') -and
-           ($Text -match 'QEMU-M3 RESULT: PASS')
+           ($Text -match $Marker)
 }
 
-$result = Invoke-QemuImage -Elf $elf -Timeout $TimeoutSeconds
-Write-Host "----- qemu-m3 output (exit code $($result.ExitCode)) -----"
-Write-Host $result.Output.TrimEnd()
-Write-Host "----- end qemu-m3 output -----"
+$logLines = New-Object System.Collections.Generic.List[string]
+$failed = $false
+$logLines.Add("NANO-RX QEMU results")
+$logLines.Add("")
 
-Assert-Check ($result.ExitCode -eq 0) ("qemu-m3 exited with {0}, expected 0" -f $result.ExitCode)
-Assert-Check (Test-PassOutput $result.Output) "qemu-m3 output does not satisfy the pass predicate"
-Write-Host "PASS qemu-m3: booted, self-tests READY, scenario PASS, exit 0"
+foreach ($image in $images) {
+    $name = $image.Name
+    $marker = $image.Marker
+    $elf = Join-Path $FirmwareDir "$name.elf"
+    $exitCode = -1
+    $status = 'FAIL'
+    $output = ''
+
+    try {
+        if (-not (Test-Path -LiteralPath $elf)) {
+            throw "Missing firmware image: $elf. Run tools\build.ps1 first (or omit -SkipBuild)."
+        }
+        $result = Invoke-QemuImage -Elf $elf -Timeout $TimeoutSeconds
+        $exitCode = $result.ExitCode
+        $output = $result.Output
+        if (($exitCode -eq 0) -and (Test-PassOutput -Text $output -Marker $marker)) {
+            $status = 'PASS'
+        } else {
+            $failed = $true
+        }
+    }
+    catch {
+        $output = "ERROR: $($_.Exception.Message)"
+        $failed = $true
+    }
+
+    Write-Host "----- $name output (exit code $exitCode, $status) -----"
+    Write-Host $output.TrimEnd()
+    Write-Host "----- end $name output -----"
+
+    $logLines.Add("===== $name =====")
+    $logLines.Add("exit code: $exitCode")
+    $logLines.Add("status: $status")
+    $logLines.Add($output.TrimEnd())
+    $logLines.Add("")
+}
+
+$logPath = Join-Path $repoRoot 'target\qemu-results.log'
+$logDir = Split-Path -Parent $logPath
+if (-not (Test-Path -LiteralPath $logDir)) {
+    New-Item -ItemType Directory -Force -Path $logDir | Out-Null
+}
+$logLines.Add("overall: $(if ($failed) { 'FAIL' } else { 'PASS' })")
+Set-Content -LiteralPath $logPath -Value ($logLines -join "`n") -Encoding UTF8
+Write-Host "Saved QEMU results to $logPath"
+
+if ($failed) {
+    throw "one or more QEMU images failed; see $logPath"
+}
+Write-Host "PASS all QEMU images: booted, self-tests READY, scenario PASS, exit 0"

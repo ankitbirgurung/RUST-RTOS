@@ -57,10 +57,10 @@ fn control_errors() -> u32 {
     let mut errors = 0;
     let control = control::read();
     if control.spsel() != control::Spsel::Psp {
-        errors |= 1 << 16;
+        errors |= 1 << 24;
     }
     if control.fpca() != control::Fpca::Active {
-        errors |= 1 << 17;
+        errors |= 1 << 25;
     }
     errors
 }

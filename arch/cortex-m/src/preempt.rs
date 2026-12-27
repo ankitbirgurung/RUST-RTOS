@@ -103,6 +103,8 @@ pub fn yield_now() {
 /// Pends PendSV from an interrupt handler (for example SysTick time slicing).
 pub fn request_switch() {
     SCB::set_pendsv();
+    asm::dsb();
+    asm::isb();
 }
 
 /// C-callable yield entry used by assembly register-preservation probes.

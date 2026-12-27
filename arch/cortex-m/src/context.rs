@@ -15,6 +15,12 @@
 //!
 //! The kernel builds the initial version of this frame in safe code; see
 //! `kernel::context`.
+//!
+//! `nano_rx_start_first_task` stores the initial frame pointer in PSP but
+//! executes `svc 0` while Thread mode still uses MSP, so the SVC entry frame is
+//! pushed onto MSP and does not disturb the task frame. `SVCall` then loads
+//! the task frame from PSP and returns with the task's saved `EXC_RETURN`,
+//! which switches Thread mode to PSP and restores the extended frame.
 
 core::arch::global_asm!(
     r#"
@@ -67,9 +73,6 @@ PendSV:
     .type nano_rx_start_first_task,%function
 nano_rx_start_first_task:
     msr psp, r0
-    mrs r1, control
-    orr r1, r1, #4
-    msr control, r1
     isb
     cpsie i
     svc 0

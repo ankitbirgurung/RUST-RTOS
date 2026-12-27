@@ -13,7 +13,8 @@ $verify = Join-Path $repoRoot 'tests\verify_image.ps1'
 
 $images = @(
     'qemu-m3',
-    'qemu-preempt-yield'
+    'qemu-preempt-yield',
+    'qemu-preempt-slice'
 )
 
 Push-Location $repoRoot

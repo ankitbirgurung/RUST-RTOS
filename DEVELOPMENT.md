@@ -1,26 +1,33 @@
-# Developing NANO-RX (Milestone 3)
+# Developing NANO-RX (Milestone 4)
 
 ## Current verification status
 
-As of 2026-12-26:
+As of 2026-12-27:
 
 - Host workspace build, host tests, formatting, host clippy, and target clippy
   pass.
-- The single firmware image, `qemu-m3`, compiles for `thumbv7em-none-eabihf`
-  and passes host-side structural image verification.
+- All three firmware images (`qemu-m3`, `qemu-preempt-yield`,
+  `qemu-preempt-slice`) compile for `thumbv7em-none-eabihf` and pass host-side
+  structural image verification.
+- The `PendSV`, `SVCall`, and start-first-task machine code in
+  `qemu-preempt-slice.elf` was inspected with `llvm-objdump`: the expected
+  save/restore sequence and vector table entries are present.
 - **No firmware has been executed in QEMU.** QEMU is not installed in this
-  environment. `tools/test_qemu.ps1` is written and fails cleanly when
+  environment. `tools/test_qemu.ps1` now runs all three images, applies a
+  per-image timeout, continues after failure, and writes
+  `target/qemu-results.log`; it has been syntax-checked and fails cleanly when
   `qemu-system-arm` is missing, but its image-execution path has not run.
 - The STM32 hardware target and auxiliary firmware images were removed at the
-  user's request so there is one firmware to track and run.
+  user's request so there is one firmware package to track and run.
 
 Verification levels are kept separate:
 
 | Level | What it means here | Status |
 | --- | --- | --- |
 | Host-tested | Hardware-independent kernel logic exercised on the host with `SimClock` and `TestPlatform`, plus unit tests for diagnostics, `FaultCode`, `RuntimeDiagnostics`, the self-test framework, initial task frames, and preemptive scheduling state. | Passes (75 tests) |
-| Target-compiled | `qemu-m3` compiled and linked for `thumbv7em-none-eabihf`; ELF/BIN structurally verified on host against the MPS2 map. | Passes |
-| QEMU-verified | `qemu-m3.elf` executed under `qemu-system-arm` and checked by `tools/test_qemu.ps1`. | **Not run** (QEMU not installed) |
+| Target-compiled | `qemu-m3`, `qemu-preempt-yield`, and `qemu-preempt-slice` compiled and linked for `thumbv7em-none-eabihf`; ELF/BIN structurally verified on host against the MPS2 map. | Passes |
+| Disassembly-inspected | `PendSV`/`SVCall`/start-first-task code in `qemu-preempt-slice.elf` inspected with `llvm-objdump`. | Passes (static inspection only) |
+| QEMU-verified | All three `.elf` images executed under `qemu-system-arm` and checked by `tools/test_qemu.ps1`. | **NOT RUN** (QEMU not installed) |
 
 ## Prerequisites
 
@@ -73,7 +80,7 @@ cargo fmt --all -- --check
 cargo clippy --target thumbv7em-none-eabihf --release --locked `
   -p kernel -p cortex-m-arch -p mps2-an386 -p qemu-m3 --features firmware -- -D warnings
 
-# Build and verify the single QEMU firmware image.
+# Build and verify all three QEMU firmware images.
 powershell -NoProfile -ExecutionPolicy Bypass -File .\tools\build.ps1
 ```
 
@@ -86,7 +93,7 @@ intentionally changed, update `Cargo.lock` deliberately and re-run the checks.
 
 - `cargo build --release --locked --workspace` and
   `cargo test --workspace --locked` run on the host.
-- The firmware binary in `firmware/` is gated by
+- The firmware binaries in `firmware/` are gated by
   `required-features = ["firmware"]` and built for `thumbv7em-none-eabihf`.
 - `tools/build.ps1` runs:
 
@@ -103,7 +110,8 @@ Workspace members:
 - `kernel` — hardware-independent, zero-unsafe kernel.
 - `arch/cortex-m` (`cortex-m-arch`) — Cortex-M architecture support.
 - `platforms/mps2-an386` (`mps2-an386`) — MPS2 AN386 platform crate.
-- `firmware` (`qemu-m3`) — the single QEMU firmware package.
+- `firmware` (`qemu-m3`) — the single QEMU firmware package with three binaries:
+  `qemu-m3`, `qemu-preempt-yield`, and `qemu-preempt-slice`.
 - `tests/runtime` (`runtime-tests`) — host integration tests.
 
 Target gating:
@@ -129,18 +137,22 @@ panic = "abort"
 debug = true
 ```
 
-`debug = true` keeps DWARF debug information in the ELF, which is why
-`target/firmware/qemu-m3.elf` is much larger than the flat binary. QEMU loads
+`debug = true` keeps DWARF debug information in the ELF, which is why the
+`target/firmware/*.elf` files are much larger than the flat binaries. QEMU loads
 the ELF directly.
 
 ### Build artifacts
 
-`tools/build.ps1` writes exactly two files to `target/firmware/`:
+`tools/build.ps1` writes six files to `target/firmware/`:
 
 | File | Description |
 | --- | --- |
-| `target/firmware/qemu-m3.elf` | **The firmware to run.** Pass this to QEMU `-kernel`. |
+| `target/firmware/qemu-m3.elf` | **Cooperative scenario firmware to run.** Pass this to QEMU `-kernel`. |
 | `target/firmware/qemu-m3.bin` | Flat binary for size and structural verification only; QEMU does not load it. |
+| `target/firmware/qemu-preempt-yield.elf` | **Preemptive yield/register test firmware to run.** Pass this to QEMU `-kernel`. |
+| `target/firmware/qemu-preempt-yield.bin` | Flat binary for size and structural verification only. |
+| `target/firmware/qemu-preempt-slice.elf` | **Preemptive 5 ms time-slicing test firmware to run.** Pass this to QEMU `-kernel`. |
+| `target/firmware/qemu-preempt-slice.bin` | Flat binary for size and structural verification only. |
 
 The script clears stale files from `target/firmware/` before writing these.
 Cargo's original ELF output remains under
@@ -208,12 +220,13 @@ semihosting.
 
 ## QEMU regression
 
-The firmware is built for QEMU's `mps2-an386` machine. QEMU loads the ELF
-directly; no flashing or unpacking is required.
+The firmware images are built for QEMU's `mps2-an386` machine. QEMU loads the
+ELF directly; no flashing or unpacking is required.
 
 ### Manual command
 
-From the repository root, after `tools/build.ps1`:
+From the repository root, after `tools/build.ps1` (substitute any of the three
+`.elf` files for `qemu-m3.elf`):
 
 ```powershell
 qemu-system-arm -machine mps2-an386 -cpu cortex-m4 -display none -serial stdio -monitor none -semihosting-config enable=on,target=native -icount shift=0,sleep=off -kernel target\firmware\qemu-m3.elf
@@ -251,29 +264,51 @@ Parameters:
 What the harness does:
 
 1. Fails immediately with a clear message if the QEMU executable is not found.
-2. Builds the firmware with `tools/build.ps1` unless `-SkipBuild`.
-3. Runs `qemu-m3.elf` and requires exit code 0, `NANO-RX OPERATING SYSTEM`,
-   `Tests Failed : 0`, `System Status: READY`, and `QEMU-M3 RESULT: PASS`.
+2. Builds all three firmware images with `tools/build.ps1` unless `-SkipBuild`.
+3. Runs each image under QEMU with a per-image timeout (default 30 s):
+   `qemu-m3`, `qemu-preempt-yield`, then `qemu-preempt-slice`. A timeout or
+   failure does not stop the remaining images.
+4. Requires exit code 0, `NANO-RX OPERATING SYSTEM`, `Tests Failed : 0`,
+   `System Status: READY`, and that image's marker:
+   - `QEMU-M3 RESULT: PASS` for `qemu-m3`;
+   - `QEMU-PREEMPT-YIELD RESULT: PASS` for `qemu-preempt-yield`;
+   - `QEMU-PREEMPT-SLICE RESULT: PASS` for `qemu-preempt-slice`.
+5. Writes the captured output, exit codes, and per-image/overall status to
+   `target/qemu-results.log`, then fails if any image failed.
 
 **Status:** the script has been syntax-checked and run only far enough to
-confirm it reports the missing QEMU executable cleanly. It has not executed the
-image. When QEMU is available, run the harness and record QEMU version, command,
-output, exit code, and date.
+confirm it reports the missing QEMU executable cleanly. It has not executed any
+image, and `target/qemu-results.log` has not been produced. When QEMU is
+available, run the harness and record QEMU version, command, output, exit code,
+and date.
 
 ### Expected image behavior (not yet observed here)
+
+Common to all three images:
 
 - Banner with architecture `ARM Cortex-M4F` and platform
   `QEMU ARM MPS2 AN386 (Cortex-M4)`.
 - 6 kernel self-tests and 6 MPS2 platform self-tests pass.
 - `Tests Passed : 12`, `Tests Failed : 0`, `Tests Skipped: 0`,
   `System Status: READY`.
-- Runtime diagnostics from the diagnostic task and final snapshot.
-- Scenario checks pass and `QEMU-M3 RESULT: PASS`, exit 0.
+
+Image-specific:
+
+- `qemu-m3`: runtime diagnostics from the diagnostic task and final snapshot;
+  scenario checks pass and `QEMU-M3 RESULT: PASS`, exit 0.
+- `qemu-preempt-yield`: 16 alternating records from two tasks, zero register
+  errors, `order=true registers=true selftests=true`, and
+  `QEMU-PREEMPT-YIELD RESULT: PASS`, exit 0.
+- `qemu-preempt-slice`: both tasks complete 4 probes without yielding, at least
+  one SysTick slice request occurs, zero register errors,
+  `progress=true registers=true slicing=true selftests=true`, and
+  `QEMU-PREEMPT-SLICE RESULT: PASS`, exit 0.
 
 ## Host-side image verification
 
 `tests/verify_image.ps1` is a structural check on the host. `tools/build.ps1`
-runs it for `qemu-m3`.
+runs it for every built image (`qemu-m3`, `qemu-preempt-yield`,
+`qemu-preempt-slice`).
 
 ### Running directly
 
@@ -332,32 +367,36 @@ simulated time; neither replaces QEMU execution.
   `SAFETY:` comment explaining why it is sound.
 - Do not invent peripheral registers or addresses. Cite QEMU's `hw/arm/mps2.c`,
   the CMSDK UART/Timer documentation, or Armv7-M documentation in comments.
-- Tasks must be cooperative: bounded `poll`, no busy-wait, no blocking calls.
-  No task code in interrupt handlers; ISRs only signal via `IrqSignal` and do
-  timer bookkeeping.
+- Cooperative `qemu-m3` tasks must keep `poll` bounded: no busy-wait, no
+  blocking calls. Preemptive test tasks may spin only to exercise preemption.
+  No application task code runs in interrupt handlers; ISRs do timer
+  bookkeeping and, for time slicing, pend `PendSV`.
 - Run `cargo fmt --all -- --check`, `cargo test --workspace --locked`, host and
   target clippy, and `tools/build.ps1` before considering a change complete.
   Run `tools/test_qemu.ps1` when QEMU is available.
 - `target/` is ignored. Keep `Cargo.lock` and `rust-toolchain.toml` in sync
   with dependency/toolchain changes.
 
-## Milestone 3 exit criteria
+## Milestone 4 exit criteria
 
 Host-side implementation work is complete:
 
 1. The required release workspace build, 75 host tests, host clippy, fmt, and
    target clippy pass.
-2. `qemu-m3` compiles and passes structural image verification against the MPS2
-   map.
-3. The QEMU regression harness is written.
+2. `qemu-m3`, `qemu-preempt-yield`, and `qemu-preempt-slice` compile and pass
+   structural image verification against the MPS2 map.
+3. `PendSV`/`SVCall` disassembly was inspected with `llvm-objdump`.
+4. `tools/test_qemu.ps1` runs all three images with a timeout, continues after
+   failure, and writes `target/qemu-results.log`.
 
 Outstanding acceptance verification (not performed in this environment):
 
-1. Run `tools/test_qemu.ps1` with QEMU installed and record the result of
-   `qemu-m3`.
-2. Confirm the MPS2 platform self-tests (VTOR/SP/FPU, critical section, memory
-   layout, UART0, SysTick, Timer0/NVIC) and the full scheduling/timer/
-   interrupt/sleep-wake/notification/idle scenario pass under QEMU.
+1. Run `tools/test_qemu.ps1` with QEMU installed and record the results of all
+   three images in `target/qemu-results.log`.
+2. Confirm `qemu-m3` self-tests and cooperative scenario pass, `qemu-preempt-yield`
+   alternates tasks with integer/FPU registers preserved across PendSV, and
+   `qemu-preempt-slice` makes progress in both non-yielding tasks with integer/
+   FPU registers preserved across SysTick-driven context switches.
 3. Record tool versions, commands, results, and any deviations.
 
 QEMU execution must be reported separately from host tests and target
