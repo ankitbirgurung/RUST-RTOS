@@ -585,15 +585,19 @@ pub fn in_urgent_interrupt() -> bool {
 /// The mutex is a static-safe handle around [`MutexState`]; all operations run
 /// in the kernel-aware `BASEPRI` critical section through the runtime
 /// scheduler. Only the owning task may unlock. Locking a mutex already owned by
-/// the caller is an error, as is locking any mutex while already holding one
-/// (nested locking). Lock and unlock from a kernel-aware interrupt handler
-/// return [`MutexError::InterruptContext`]; from an urgent interrupt handler
-/// they return [`MutexError::UrgentContext`] without touching runtime state.
+/// the caller is an error; a task may hold several distinct mutexes in a
+/// nested order up to `kernel::mutex::MAX_NESTED_MUTEXES`, and exceeding that
+/// depth returns [`MutexError::NestedLock`]. Lock and unlock from a
+/// kernel-aware interrupt handler return [`MutexError::InterruptContext`];
+/// from an urgent interrupt handler they return [`MutexError::UrgentContext`]
+/// without touching runtime state.
 ///
 /// When a task blocks on a held mutex, the owner's effective priority is
 /// raised to the highest waiter's priority so medium-priority tasks cannot
-/// delay the waiter. Unlock hands ownership to the highest-priority waiter and
-/// pends a switch so that waiter runs next.
+/// delay the waiter. Inheritance propagates through nested ownership chains:
+/// if the owner is itself waiting on another mutex, the boost reaches that
+/// mutex's owner too. Unlock hands ownership to the highest-priority waiter
+/// and pends a switch so that waiter runs next.
 pub struct Mutex {
     state: MutexState,
 }
@@ -623,10 +627,12 @@ impl Mutex {
 
     /// Locks the mutex, blocking the calling task until it owns the mutex.
     ///
-    /// Must be called from task context. Returns an error for recursive or
-    /// nested locking, [`MutexError::InterruptContext`] from a kernel-aware
-    /// interrupt handler, and [`MutexError::UrgentContext`] from an urgent
-    /// interrupt handler.
+    /// Must be called from task context. Returns
+    /// [`MutexError::RecursiveLock`] when the caller already owns this mutex,
+    /// [`MutexError::NestedLock`] when the caller already holds the maximum
+    /// number of nested mutexes, [`MutexError::InterruptContext`] from a
+    /// kernel-aware interrupt handler, and [`MutexError::UrgentContext`] from
+    /// an urgent interrupt handler.
     pub fn lock(&self) -> Result<(), MutexError> {
         self.lock_until(None)
     }

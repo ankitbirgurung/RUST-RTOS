@@ -51,7 +51,7 @@ Run all workspace tests from the repository root:
 cargo test --workspace --locked
 ```
 
-This runs **125 tests**: 83 unit tests inside `kernel` plus 42 integration tests
+This runs **127 tests**: 85 unit tests inside `kernel` plus 42 integration tests
 in `tests/runtime/`. The integration package has no library or binary; it
 declares seven test targets:
 
@@ -72,7 +72,7 @@ The 83 `kernel` unit tests are:
 | `kernel::diag::tests` | 9 | Error-code round trips/severity, `FaultCode` round trips/mapping/severity, fatal-error promotion to fault fields, diagnostics error and fault recording, task-state snapshots, read-only snapshots with self-test summary, runtime counter reset preserving errors/faults/self-tests, boot banner identity, diagnostics report formatting. |
 | `kernel::selftest::tests` | 10 | Report counts/readiness, required vs optional skips, no-pass degradation, overflow as failure, runner output, `SelfTestRunner` reporting, `READY`/`DEGRADED`/`FAULT` status mapping, and `KERNEL_CASES` passing/repeatability on the host. |
 | `kernel::context::tests` | 5 | Initial extended-frame layout, ARMv7-M basic-before-FP offsets from stack top (`r0 -0x68`, `lr -0x54`, `pc -0x50`, `xPSR -0x4C`, `s0-s15 -0x48..-0x0C`, `FPSCR -0x08`, reserved `-0x04`, saved PSP top `-0xD0`), `EXC_RETURN`/`xPSR`/PC/argument values, 8-byte PSP alignment, top-of-stack placement, rejection of too-small or misaligned stacks, and rounding odd-word 8-byte-aligned stack tops down for stack sizes 79, 80, 81, 1023, and 1024 words while keeping room for the canary and one full PendSV save. |
-| `kernel::preempt::tests` | 25 | `PreemptScheduler` start/switch rotation and saved stack pointers, capacity/empty-start errors, per-task stack-bounds and priority registration, stack-check detection of corrupted canaries and out-of-bounds saved SPs, sleep/deadline handling through `Schedule`, selection of idle when all tasks sleep followed by wake-up at the real tick passed to `switch_from_idle`, highest-priority selection and preemption of a lower-priority task when a higher-priority sleeper wakes, round-robin rotation among equal priorities, priority 0 running ahead of idle while idle wakes the highest-priority ready task, blocking mutex acquisition with owner priority inheritance and highest-priority handoff, equal-priority tie-breaking by task ID, rejection of recursive, nested, non-owner, and interrupt-context operations, urgent-context rejection for mutex/queue/event operations without changing state, queue blocking on empty receive/full send, highest-priority waiter wakeup, non-blocking send, rejection of blocking queue operations from interrupt context, event `Any`/`All` waits with multi-waiter wakeup and latched clear, event timeout waiter cleanup and zero-timeout polling, queue send/receive timeout cleanup with resource-wake priority, mutex timeout cleanup restoring inherited priority with handoff winning over an elapsed deadline, software timer one-shot/periodic firing, stop/restart handle reuse, capacity and context rejection, task exit rejecting a mutex owner and releasing/reusing slots with all state reset, read-only `task_info` snapshots with fill-pattern stack peaks, per-task CPU tick accounting (including wrapping and unknown task IDs), and `elapsed_ticks` rejecting a stale baseline of 7 with next tick 1 while accepting a real `u32` wrap. |
+| `kernel::preempt::tests` | 27 | `PreemptScheduler` start/switch rotation and saved stack pointers, capacity/empty-start errors, per-task stack-bounds and priority registration, stack-check detection of corrupted canaries and out-of-bounds saved SPs, sleep/deadline handling through `Schedule`, selection of idle when all tasks sleep followed by wake-up at the real tick passed to `switch_from_idle`, highest-priority selection and preemption of a lower-priority task when a higher-priority sleeper wakes, round-robin rotation among equal priorities, priority 0 running ahead of idle while idle wakes the highest-priority ready task, blocking mutex acquisition with owner priority inheritance and highest-priority handoff, nested mutex locking with transitive inheritance through an ownership chain and level-by-level timeout unwind, nesting-depth limit rejection, equal-priority tie-breaking by task ID, rejection of recursive, non-owner, and interrupt-context operations, urgent-context rejection for mutex/queue/event operations without changing state, queue blocking on empty receive/full send, highest-priority waiter wakeup, non-blocking send, rejection of blocking queue operations from interrupt context, event `Any`/`All` waits with multi-waiter wakeup and latched clear, event timeout waiter cleanup and zero-timeout polling, queue send/receive timeout cleanup with resource-wake priority, mutex timeout cleanup restoring inherited priority with handoff winning over an elapsed deadline, software timer one-shot/periodic firing, stop/restart handle reuse, capacity and context rejection, task exit rejecting a mutex owner and releasing/reusing slots with all state reset, read-only `task_info` snapshots with fill-pattern stack peaks, per-task CPU tick accounting (including wrapping and unknown task IDs), and `elapsed_ticks` rejecting a stale baseline of 7 with next tick 1 while accepting a real `u32` wrap. |
 | `kernel::timer::tests` | 2 | Timer handle unbound/bind slot state and timer ID ordering/round trips. |
 | `kernel::mutex::tests` | 2 | Owner/waiter bitmask round trips and rejection of out-of-range task IDs. |
 | `kernel::event::tests` | 3 | Latched event bits with explicit clear, `Any`/`All` condition checks, and waiter bitmask round trips with out-of-range ID rejection. |
@@ -178,13 +178,19 @@ passed, 0 failed, 0 skipped before running its scenario.
   (`idle_after > 0`), and the self-tests, then prints
   `QEMU-PREEMPT-PRIORITY RESULT: PASS` and exits 0; a 300-tick watchdog fails
   a hang. The cooperative executor is not involved.
-- `qemu-preempt-mutex`: HIGH (2), MID (1), and LOW (0) share a blocking mutex.
-  LOW holds the lock while HIGH sleeps; MID wakes first and stays runnable,
-  then HIGH wakes and blocks on the mutex. Priority inheritance boosts LOW so
-  LOW unlocks and hands ownership to HIGH before MID runs. The image checks the
-  9-event order, recursive/nested/non-owner errors, lock/unlock from the
-  SysTick interrupt returning `InterruptContext`, both loop counters, completion,
-  and the self-tests; final marker `QEMU-PREEMPT-MUTEX RESULT: PASS`.
+- `qemu-preempt-mutex`: HIGH (3), NOISE (2), MID (1), and LOW (0) share two
+  mutexes in two phases. Phase 1 has LOW hold a mutex while HIGH sleeps; MID
+  wakes first and stays runnable, then HIGH wakes and blocks on the mutex;
+  priority inheritance boosts LOW so LOW unlocks and hands ownership to HIGH
+  before MID runs. Phase 2 forms a nested chain (LOW owns outer, MID owns inner
+  and waits on outer, HIGH waits on inner) with NOISE spinning ready; HIGH's
+  priority must propagate through MID to LOW so LOW outranks NOISE, and LOW
+  snapshots `task_info` to require effective priority 3 for LOW/MID/HIGH and
+  NOISE Ready at priority 2 before unlocking. The image checks the 9-event
+  phase-1 order, recursive-lock rejection and nested-lock success, non-owner
+  errors, lock/unlock from the SysTick interrupt returning `InterruptContext`,
+  loop counters, phase-2 completion flags, and the self-tests; final marker
+  `QEMU-PREEMPT-MUTEX RESULT: PASS`.
 - `qemu-preempt-queue`: HIGH (2) receives and LOW (0) sends through a fixed
   2-message queue. The scenario checks blocking receive from an empty queue,
   blocking send to a full queue, highest-priority wakeups, and non-blocking
@@ -200,7 +206,8 @@ passed, 0 failed, 0 skipped before running its scenario.
   the final report; three C tasks and C Timer0 (kernel-aware) and Timer1
   (urgent) hooks in `firmware/csrc/qemu_capi_demo.c` use every function in
   `include/nano_rx.h` (ABI version 2): task create and start, sleep, yield,
-  mutex init/lock/unlock (including recursive, nested, and non-owner errors),
+  mutex init/lock/unlock (including recursive-lock rejection, nested
+  second-mutex locking, and non-owner errors),
   queue init/send/receive, and `send_from_isr` from Timer0 (full-queue error,
   interrupt-context rejection of all task-only functions, and waking a blocked
   receiver). The urgent Timer1 hook checks that every ABI kernel call except
@@ -388,7 +395,7 @@ with failure if any image timed out, exited non-zero, or missed its marker.
 | `qemu-preempt-sleep.elf` | Exit 0 | Same boot checks plus `QEMU-PREEMPT-SLEEP RESULT: PASS`. |
 | `qemu-preempt-overflow.elf` | Exit 0 | Same boot checks plus `QEMU-PREEMPT-OVERFLOW RESULT: PASS` after a validated `StackOverflow` report with the damaged task's ID. |
 | `qemu-preempt-priority.elf` | Exit 0 | Same boot checks plus `QEMU-PREEMPT-PRIORITY RESULT: PASS` after the fixed-priority ordering, preemption, idle, and timing checks. |
-| `qemu-preempt-mutex.elf` | Exit 0 | Same boot checks plus `QEMU-PREEMPT-MUTEX RESULT: PASS` after the priority-inheritance, handoff, error, and event-order checks. |
+| `qemu-preempt-mutex.elf` | Exit 0 | Same boot checks plus `QEMU-PREEMPT-MUTEX RESULT: PASS` after the phase-1 priority-inheritance, handoff, error, and event-order checks and the phase-2 nested-mutex transitive-inheritance snapshot checks. |
 | `qemu-preempt-queue.elf` | Exit 0 | Same boot checks plus `QEMU-PREEMPT-QUEUE RESULT: PASS` after the blocking send/receive and Timer0 interrupt-send checks. |
 | `qemu-preempt-isr-sleep.elf` | Exit 0 | Same boot checks plus `QEMU-PREEMPT-ISR-SLEEP RESULT: PASS` after verifying the ISR send preserved LOW's recorded sleep for at least 50 ticks. |
 | `qemu-capi.elf` | Exit 0 | Same boot checks plus `QEMU-CAPI RESULT: PASS` after the C tasks pass pre-start yield/sleep rejection, pointer/argument validation, task create/start (including a minimum 80-word stack task), sleep, yield, mutex, queue, kernel-aware Timer0 interrupt-context, full-queue, and wakeup checks, plus the urgent Timer1 `NANO_RX_ERR_URGENT_CONTEXT` checks, with zero kernel errors. |

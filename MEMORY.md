@@ -167,7 +167,7 @@ The runtime adds no heap:
   priority array, and 1 KiB idle stack).
 - In the preemptive images, `.bss` includes the static 4 KiB task stacks
   (8192 bytes total for two tasks; 16384 bytes for four tasks in
-  `qemu-preempt-priority`; 12288 bytes for three tasks in
+  `qemu-preempt-priority`; 16384 bytes for four tasks in
   `qemu-preempt-mutex`; 20480 bytes for five tasks in `nano-rx`; 8192 bytes
   for two tasks in `qemu-preempt-queue`, `qemu-preempt-isr-sleep`,
   `qemu-irq-priority`, and `qemu-events-timeouts`; 4096 bytes for the single
@@ -189,11 +189,13 @@ The runtime adds no heap:
   initial value (`u32::MAX`); in `qemu-preempt-priority`, `IDLE_BEFORE_HIGH_WAKE`
   is initialized to `u32::MAX`; `qemu-preempt-mutex` adds nonzero-initialized
   scenario/error flags. Each adds to `.data`: 112 bytes for overflow/priority
-  and 124 bytes for mutex; `nano-rx` and `qemu-irq-priority` are 116 bytes
-  (108-byte `DIAGNOSTICS` plus an 8-byte static mutex); `qemu-capi`, queue,
-  and ISR-sleep images keep the 108-byte default.
-- Task objects are borrowed for the executor's lifetime. Completed task slots
-  remain occupied, so the table never grows or reuses slots.
+  and 140 bytes for mutex (108-byte `DIAGNOSTICS` plus four 8-byte static
+  mutexes); `nano-rx` and `qemu-irq-priority` are 116 bytes (108-byte
+  `DIAGNOSTICS` plus an 8-byte static mutex); `qemu-capi`, queue, and
+  ISR-sleep images keep the 108-byte default.
+- Cooperative task objects are borrowed for the executor's lifetime and
+  completed cooperative slots remain occupied. Preemptive task exit releases
+  its scheduler slot for reuse as described in item 3.
 - Actual main-stack, idle-stack, and per-task stack high-water use has **not**
   been measured in this environment because QEMU is not installed. The
   fill-pattern peak is available at runtime through `preempt::task_info` and
@@ -328,7 +330,7 @@ Notes on the table:
   two static 4 KiB task stacks (8192 bytes) in `.bss`; `qemu-async-exec` places
   one static 4 KiB executor task stack (4096 bytes);
   `qemu-preempt-priority` places four (16384 bytes);
-  `qemu-preempt-mutex` places three (12288 bytes); `nano-rx` places five
+  `qemu-preempt-mutex` places four (16384 bytes); `nano-rx` places five
   (20480 bytes). `qemu-capi` places two static 4 KiB C task stacks (8192
   bytes), two 80-word stacks (640 bytes total: the minimum-stack task and the
   validation stack), a 64-byte probe buffer, and C ABI objects/flags in `.bss`
@@ -347,6 +349,19 @@ images are `qemu-events-timeouts` (flash 25480 bytes, static RAM 9952 bytes:
 per-image numbers and SHA-256 hashes are recorded in `target/build-item3.log`
 and refreshed in `BENCHMARKS.md`; QEMU execution remains **NOT RUN** because
 `qemu-system-arm` is not installed.
+
+### v1.0 item 4 measurements (host static image check, QEMU NOT RUN)
+
+Nested mutex tracking adds a fixed held-mutex list, held count, and wait-edge
+field per scheduler slot inside the existing runtime cell (no new heap or
+external object storage; C mutex storage remains 2 words). After the item 4
+change `tools/build.ps1` built and structurally verified all 15 images:
+`nano-rx` is flash 28616 bytes and static RAM 22716 bytes (`.data=116`,
+`.bss=22600`); `qemu-preempt-mutex` (now four 4 KiB task stacks) is flash 24148
+bytes and static RAM 18384 bytes (`.data=140`, `.bss=18244`); `qemu-capi` is
+flash 25788 bytes and static RAM 10980 bytes. Full numbers and hashes are in
+`target/build-item4.log`; item 9 refreshes all tables. QEMU execution remains
+**NOT RUN** because `qemu-system-arm` is not installed.
 
 ## Vector table
 

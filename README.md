@@ -16,11 +16,12 @@ stack protection, and C ABI.
 - **Preemptive scheduler:** static tasks with fixed priorities, equal-priority
   round-robin, `PendSV` context switching, tick-based sleep, and a built-in
   `WFI` idle context.
-- **Synchronization:** blocking mutex with priority inheritance and a
-  fixed-capacity message queue with blocking task calls plus interrupt-safe
-  `send_from_isr`, latched event flag groups (`Event`), and bounded
-  `lock_timeout` / `send_timeout` / `receive_timeout` / `wait_timeout` waits
-  with waiter cleanup on timeout.
+- **Synchronization:** blocking mutex with nested locking (up to four distinct
+  mutexes per task) and transitive priority inheritance through the ownership
+  chain, plus a fixed-capacity message queue with blocking task calls and
+  interrupt-safe `send_from_isr`, latched event flag groups (`Event`), and
+  bounded `lock_timeout` / `send_timeout` / `receive_timeout` / `wait_timeout`
+  waits with waiter cleanup on timeout.
 - **Software timers and task lifecycle:** static-safe one-shot and periodic
   software timers fire from the scheduler switch path, and a preemptive task
   can exit cleanly to release its task slot for safe reuse (exit is rejected
@@ -116,7 +117,7 @@ and writes `target\dist\nano-rx-v0.2.0.zip` containing:
 | `qemu-preempt-sleep.elf` | Sleep deadlines, wake order, and idle `WFI` |
 | `qemu-preempt-overflow.elf` | Stack-canary overflow detection |
 | `qemu-preempt-priority.elf` | Fixed-priority selection and preemption |
-| `qemu-preempt-mutex.elf` | Blocking mutex and priority inheritance |
+| `qemu-preempt-mutex.elf` | Blocking mutex, nested locks, and transitive priority inheritance |
 | `qemu-preempt-queue.elf` | Blocking queue and interrupt-safe send |
 | `qemu-preempt-isr-sleep.elf` | ISR queue send preserves a recorded sleep |
 | `qemu-capi.elf` | C tasks using every `nano_rx_*` ABI function |

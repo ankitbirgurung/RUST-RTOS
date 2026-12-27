@@ -345,3 +345,49 @@ Add a periodic timer that calls a task-wakeup event every few ticks, and let a
 task exit while that timer is still running. Confirm the timer keeps firing
 into the event with no task holding its old slot, then spawn a replacement and
 check that its priority and CPU tick counter start clean.
+
+## v1.0 item 4: Nested mutex locking and transitive priority inheritance
+
+1. **Why nested locks need more than a count.** A task can legitimately need
+   two locks (for example a device lock and a queue lock) at once. Tracking
+   only a boolean "holds a mutex" cannot answer which mutex is held, cannot
+   enforce a bounded nesting depth, and cannot undo the right inheritance when
+   one lock is released. The scheduler now stores a small fixed held-mutex list
+   per task slot (up to `MAX_NESTED_MUTEXES = 4`), a count, and the mutex
+   address a blocked task is waiting on. No heap is needed, and locking the
+   same mutex again still returns `RecursiveLock`; only a new distinct mutex
+   beyond the depth limit returns `NestedLock`.
+
+2. **Inheritance is a wait-for graph fixpoint.** Each time a task blocks or
+   unlocks, `recompute_priorities` resets every effective priority to its base
+   and repeatedly donates a waiting task's effective priority to the task that
+   holds the mutex it waits on, stopping when a pass changes nothing. Consider
+   LOW holding outer, MID holding inner and waiting on outer, and HIGH waiting
+   on inner. First HIGH donates 3 to MID, then MID's boosted 3 propagates to
+   LOW, so LOW outranks a priority-2 NOISE task. A single-hop or base-priority
+   calculation would leave LOW at 1 and let NOISE starve the chain. Bounding
+   the passes by the number of task slots also makes a deadlock cycle converge
+   instead of looping forever.
+
+3. **Unlock recomputes, it does not blindly reset.** When LOW unlocks the
+   outer mutex, ownership is handed to MID and priorities are recomputed from
+   what remains: LOW drops back to base (it holds nothing), while MID keeps
+   its boost because it still holds inner with HIGH waiting. Unlocking inner
+   hands it to HIGH and drops MID to base. Timed-out waits delete the wait edge
+   and run the same recomputation, so a timeout unwinds inheritance one level
+   at a time. `try_exit()` rejects a task that still holds any mutex.
+
+4. **Try it:** in `qemu-preempt-mutex`, phase 2 has LOW snapshots
+   `preempt::task_info` for all four tasks right before unlocking outer and
+   requires LOW/MID/HIGH effective priority 3, NOISE Ready at priority 2, and
+   the expected task states. Host coverage lives in
+   `mutex_supports_nested_locks_and_rejects_depth_recursive_and_context_errors`,
+   `nested_mutex_inheritance_propagates_through_chain_and_unwinds`, and
+   `nested_mutex_timeout_unwinds_inheritance_level_by_level`.
+
+### Exercise
+
+Create three mutexes and three tasks. Have LOW lock A then B, MID lock C and
+wait on B, and HIGH wait on C. Print each task's effective priority while the
+chain is blocked, then unlock A and B from LOW in either order and confirm the
+boosts unwind only as each wait edge disappears.

@@ -9,7 +9,7 @@
 //! tasks are created through `nano_rx_task_create` (two on 1024-word stacks and
 //! one on the minimum 80-word stack), run by `nano_rx_start`, and exercise
 //! pre-start yield/sleep rejection, sleep, yield, mutex lock/unlock (including
-//! recursive, nested, and non-owner errors), blocking queue send/receive,
+//! recursive-lock rejection, nested locking, and non-owner errors), blocking queue send/receive,
 //! pointer/stack validation, `nano_rx_queue_send_from_isr` from the
 //! kernel-aware Timer0 interrupt, and urgent-context rejection from the
 //! urgent Timer1 interrupt.

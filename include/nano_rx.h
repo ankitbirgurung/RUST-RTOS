@@ -84,10 +84,11 @@
  * ----------------
  * Priorities are 0..255; a larger value runs first, equal priorities rotate
  * round-robin, and the built-in idle context runs only when no task is ready.
- * A mutex is non-recursive, allows at most one mutex per task, can be unlocked
- * only by its owner, and implements priority inheritance while a higher
- * priority task waits for it. A queue holds NANO_RX_QUEUE_CAPACITY (8)
- * messages and preserves FIFO order.
+ * A mutex is non-recursive, can be unlocked only by its owner, and implements
+ * priority inheritance while a higher priority task waits for it. A task may
+ * hold several distinct mutexes in a nested order (up to four) and inheritance
+ * propagates through the ownership chain to the outermost owner. A queue holds
+ * NANO_RX_QUEUE_CAPACITY (8) messages and preserves FIFO order.
  */
 #ifndef NANO_RX_H
 #define NANO_RX_H
@@ -133,7 +134,7 @@ typedef int32_t nano_rx_status_t;
 #define NANO_RX_ERR_NOT_OWNER ((nano_rx_status_t)-6)
 /* The calling task already owns this mutex. */
 #define NANO_RX_ERR_RECURSIVE_LOCK ((nano_rx_status_t)-7)
-/* The calling task already holds a different mutex. */
+/* The calling task already holds the maximum number of nested mutexes. */
 #define NANO_RX_ERR_NESTED_LOCK ((nano_rx_status_t)-8)
 /* The operation is not allowed from kernel-aware interrupt context. */
 #define NANO_RX_ERR_INTERRUPT_CONTEXT ((nano_rx_status_t)-9)
@@ -284,10 +285,12 @@ nano_rx_status_t nano_rx_mutex_init(nano_rx_mutex_t *mutex);
 
 /*
  * Locks `mutex`, blocking the calling task until it owns the mutex. Task
- * context only. Returns NANO_RX_ERR_NULL, NANO_RX_ERR_MISALIGNED,
- * NANO_RX_ERR_INTERRUPT_CONTEXT, NANO_RX_ERR_URGENT_CONTEXT,
- * NANO_RX_ERR_RECURSIVE_LOCK, NANO_RX_ERR_NESTED_LOCK,
- * NANO_RX_ERR_INVALID_TASK, or NANO_RX_OK.
+ * context only. A task may hold up to four distinct mutexes nested; locking
+ * the same mutex again returns NANO_RX_ERR_RECURSIVE_LOCK, and exceeding the
+ * nesting limit returns NANO_RX_ERR_NESTED_LOCK. Returns NANO_RX_ERR_NULL,
+ * NANO_RX_ERR_MISALIGNED, NANO_RX_ERR_INTERRUPT_CONTEXT,
+ * NANO_RX_ERR_URGENT_CONTEXT, NANO_RX_ERR_RECURSIVE_LOCK,
+ * NANO_RX_ERR_NESTED_LOCK, NANO_RX_ERR_INVALID_TASK, or NANO_RX_OK.
  */
 nano_rx_status_t nano_rx_mutex_lock(nano_rx_mutex_t *mutex);
 

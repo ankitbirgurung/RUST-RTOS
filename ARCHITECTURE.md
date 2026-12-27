@@ -51,8 +51,10 @@ The kernel, UART shell, C ABI, and v0.2.0 product stages provide:
    ID and halts the system. This detection is after the fact and does not
    prevent overflow.
 6. A blocking preemptive mutex with priority inheritance: owner-only unlock,
-   highest-priority waiter handoff, and errors for recursive locking, nested
-   locking, non-owner unlock, interrupt-context use, and urgent-context use.
+   highest-priority waiter handoff, nested locking of up to four distinct
+   mutexes per task with transitive priority inheritance through the ownership
+   chain, and errors for recursive locking, exceeding the nesting limit,
+   non-owner unlock, interrupt-context use, and urgent-context use.
 7. A fixed-capacity preemptive message queue with blocking send/receive and a
    non-blocking send that is safe from a kernel-aware interrupt; all scheduler
    access (thread, kernel-aware interrupt, and PendSV) is serialized with a
@@ -108,12 +110,12 @@ The kernel, UART shell, C ABI, and v0.2.0 product stages provide:
     or a kernel-aware interrupt. The kernel remains `#![forbid(unsafe_code)]`;
     the raw `Waker` vtable boundary is confined to `arch/cortex-m/src/waker.rs`.
 
-v0.2.0 does **not** include priority aging, recursive or nested mutex
-ownership, notification-based preemptive blocking, SMP, dynamic allocation,
-stack guards or MPU protection (overflow is only detected after the fact),
-filesystems, networking, a bootloader, or motor control.
+v0.2.0 does **not** include priority aging, recursive mutex ownership,
+notification-based preemptive blocking, SMP, dynamic allocation, stack guards
+or MPU protection (overflow is only detected after the fact), filesystems,
+networking, a bootloader, or motor control.
 
-**Verification status:** host tests (125: 83 kernel unit + 42 integration),
+**Verification status:** host tests (127: 85 kernel unit + 42 integration),
 formatting, host clippy, target clippy, target compilation, host-side image
 verification, the C ABI layout checks, and packaging checks pass. The v0.2.0
 images have **not** been executed in QEMU in this environment because
@@ -191,7 +193,7 @@ preempt::start();
 | `preempt::yield_now()` / `preempt::sleep(ticks)` | Return `Result<(), TaskContextError>`. With a running task, pend `PendSV` to yield or sleep for `ticks` (clamped to `MAX_SLEEP_TICKS`; zero acts as yield). Before the scheduler has selected a task (including all calls before `start`/`try_start`), return `Err(TaskContextError::NoRunningTask)` without pending `PendSV` or changing the pending action. From urgent context return `Err(TaskContextError::UrgentContext)` without touching kernel state. |
 | `preempt::on_tick(now)` | Single SysTick hook: record the tick for deadlines/`preempt::now()` and pend `PendSV`; ticks before the first task starts only record the tick. Returns `Result<(), TaskContextError>`; from urgent context returns `Err(TaskContextError::UrgentContext)` without recording the tick or pending `PendSV`. |
 | `preempt::reset_tick()` | Reset the recorded kernel tick and CPU-accounting baseline to zero; called by platform timer initialization before the scheduler starts so restarted timer ticks and kernel ticks stay synchronized. Returns `Result<(), TaskContextError>`; from urgent context returns `Err(TaskContextError::UrgentContext)` without touching state. |
-| `preempt::Mutex` | Blocking mutex with priority inheritance and owner-only unlock; recursive/nested lock, non-owner unlock, and kernel-aware interrupt-context operations return `MutexError` values; urgent context returns `MutexError::UrgentContext` without changing state. |
+| `preempt::Mutex` | Blocking mutex with priority inheritance and owner-only unlock; a task may hold up to `MAX_NESTED_MUTEXES` (4) distinct mutexes nested, with inheritance propagating through the ownership chain. Recursive lock, exceeding the nesting limit, non-owner unlock, and kernel-aware interrupt-context operations return `MutexError` values; urgent context returns `MutexError::UrgentContext` without changing state. |
 | `preempt::Queue<CAP>` | Fixed-capacity `u32` message queue: blocking `send`/`receive`, bounded `send_timeout`/`receive_timeout` returning `QueueError::Timeout` and removing the timed-out waiter, non-blocking ISR-safe `send_from_isr`/`try_send` (`QueueError::Full` when full); blocking calls from kernel-aware interrupt context return `QueueError::InterruptContext`, and all queue calls from urgent context return `QueueError::UrgentContext`. |
 | `preempt::Mutex::lock_timeout(ticks)` | Bounded lock wait; returns `MutexError::Timeout` after removing the waiter and undoing priority inheritance, while a handoff before the deadline still acquires ownership. |
 | `preempt::Event` | Latched 32-bit event flag group over `kernel::EventState`: `set`/`clear` are non-blocking and safe from thread or kernel-aware interrupt context (urgent returns `EventError::UrgentContext`); `wait(mask, Any|All)` and `wait_timeout(mask, Any|All, ticks)` block task context, wake all satisfied waiters on `set`, and return `EventError::Timeout` with waiter cleanup. |
@@ -309,9 +311,11 @@ the public ABI:
   HIGH (priority 3, arg `0x20`) on separate static 1024-word C stacks aligned
   to 8 bytes and starts them.
 - HIGH (priority 3) sleeps 2 ticks, then blocks on a mutex held by LOW. LOW
-  (priority 1) locks the mutex, verifies recursive-lock, nested-lock, and
-  non-owner-unlock errors, sleeps 4 ticks while holding the lock (HIGH blocks
-  and priority inheritance boosts LOW), unlocks and hands the mutex to HIGH.
+  (priority 1) locks the mutex, verifies recursive locking returns
+  `NANO_RX_ERR_RECURSIVE_LOCK`, nests a second mutex lock and unlocks it, holds
+  both mutexes across a 4-tick sleep (HIGH blocks and priority inheritance
+  boosts LOW), unlocks the inner then outer mutex and hands the outer mutex to
+  HIGH.
   HIGH locks/unlocks, records `mutex_ok`, yields, records `yield_ok`, and
   starts receiving from the queue.
 - LOW sends `10`; HIGH receives it and sleeps 3 ticks. LOW fills the remaining
@@ -443,21 +447,31 @@ and reports the fault.
 32 task IDs, no heap). `PreemptScheduler` combines it with task priorities:
 
 - `lock_mutex` succeeds immediately when unlocked, recording the caller as
-  owner and holder. Locking the mutex already owned by the caller returns
-  `MutexError::RecursiveLock`; locking any other mutex while already holding one
-  returns `MutexError::NestedLock`; lock/unlock from kernel-aware interrupt
-  context returns `MutexError::InterruptContext`; from urgent context they
-  return `MutexError::UrgentContext`. All error paths leave mutex and scheduler
-  state unchanged.
+  owner and adding the mutex address to the caller's fixed-size held list
+  (up to `MAX_NESTED_MUTEXES = 4`). Locking the mutex already owned by the
+  caller returns `MutexError::RecursiveLock`; locking a new distinct mutex
+  after reaching the nesting limit returns `MutexError::NestedLock`; lock/unlock
+  from kernel-aware interrupt context returns `MutexError::InterruptContext`;
+  from urgent context they return `MutexError::UrgentContext`. All error paths
+  leave mutex and scheduler state unchanged.
 - When the mutex is held, the caller is moved to `Waiting`, recorded as a
-  waiter, and the owner's effective priority is raised to the highest waiter's
-  priority. Scheduling always uses effective priorities, so a medium-priority
-  ready task cannot run while the boosted low-priority owner holds the lock.
+  waiter, and its wait edge is stored in the scheduler (`waiting_on_mutex`).
+  The scheduler recomputes effective priorities from base priorities and the
+  wait-for graph until no priority changes: a waiter donates its effective
+  priority to the task holding the mutex, and repeating propagates the boost
+  through nested ownership chains to the outermost owner. The bounded pass
+  count also makes a deadlock cycle converge. Scheduling always uses effective
+  priorities, so a medium-priority ready task cannot run while the boosted
+  low-priority owner holds the lock, even when the boost arrived transitively.
 - `unlock_mutex` accepts only the owner (`MutexError::NotOwner` otherwise).
-  It restores the old owner's effective priority to its base priority and
-  hands ownership directly to the highest-priority waiter (lowest task ID on
-  ties), making that waiter `Ready` and removing it from the wait list. The new
-  owner inherits priority from any remaining waiters.
+  It removes the mutex from the old owner's held list and recomputes priorities
+  from any other mutexes the owner still holds, so unlocking an inner mutex
+  does not drop inheritance that belongs to an outer held mutex. If tasks are
+  waiting, ownership is handed directly to the highest-priority waiter (lowest
+  task ID on ties), making that waiter `Ready` and removing it from the wait
+  list; the new owner's held list and priority are updated before the scheduler
+  selects the next task. Timed-out mutex waits remove the wait edge and
+  recompute priorities, unwinding inheritance one level at a time.
 - `cortex_m_arch::preempt::Mutex` is a static-safe handle around `MutexState`.
   Its `lock`/`unlock` methods check `in_urgent_interrupt()` and `in_interrupt()`
   to distinguish urgent from kernel-aware context, run the scheduler operation
@@ -705,32 +719,41 @@ image has not been run here or externally.
 ## Preemptive QEMU image: `qemu-preempt-mutex`
 
 `qemu-preempt-mutex` boots through the shared preparation and 12 self-tests,
-then spawns three tasks on static 8-byte-aligned 4 KiB stacks with fixed
-priorities:
+then spawns four tasks on static 8-byte-aligned 4 KiB stacks with fixed
+priorities: `LOW` (0), `MID` (1), `NOISE` (2), and `HIGH` (3).
 
-- `LOW` has priority 0, `MID` has priority 1, and `HIGH` has priority 2.
-  `HIGH` runs first, records an event, and sleeps for 4 ticks. `MID` runs
-  next, records an event, and sleeps for 2 ticks. `LOW` runs, locks a mutex,
-  records an event, verifies that recursive lock returns
-  `MutexError::RecursiveLock` and locking a second mutex returns
-  `MutexError::NestedLock`, then spins while no waiter is recorded.
-- `MID` wakes at about tick 2, records its resume event, and spins as a
-  runnable medium-priority task until `HIGH` completes.
-- `HIGH` wakes at about tick 4 and blocks on the mutex. Priority inheritance
-  raises `LOW`'s effective priority to 2, so `LOW` (not `MID`) is selected,
-  observes the waiter, and unlocks. Ownership is handed to `HIGH`, which runs
-  next, records lock/unlock events, sets `HIGH_DONE`, and sleeps. `MID` then
-  sees `HIGH_DONE`, checks that unlock returns `MutexError::NotOwner`, locks
-  and unlocks the now-free mutex, records its events, and sets `MID_DONE`.
-  `LOW` finally resumes from its unlock call, records its event, and finishes.
-- The expected 9-event order is `HIGH_START, MID_START, LOW_LOCK,
+- Phase 1: `HIGH` runs first, records an event, and sleeps for 4 ticks. `MID`
+  runs next, records an event, and sleeps for 2 ticks. `LOW` runs, locks a
+  mutex, records an event, verifies that recursive lock returns
+  `MutexError::RecursiveLock`, nests a second mutex lock and unlocks it, then
+  spins while no waiter is recorded. `MID` wakes at about tick 2, records its
+  resume event, and spins as a runnable medium-priority task until `HIGH`
+  completes. `HIGH` wakes at about tick 4 and blocks on the mutex. Priority
+  inheritance raises `LOW`'s effective priority to 3, so `LOW` (not `MID`) is
+  selected, observes the waiter, and unlocks. Ownership is handed to `HIGH`,
+  which records lock/unlock events and sets `HIGH_DONE`. `MID` then checks
+  non-owner unlock, locks/unlocks the now-free mutex, records its events, and
+  sets `MID_DONE`. `LOW` resumes from its unlock call, records its event, and
+  sets `PHASE1_DONE`.
+- Phase 2: `LOW` locks an outer mutex. `MID` locks an inner mutex and blocks
+  on the outer one. `NOISE` becomes ready and spins at priority 2. `HIGH`
+  blocks on the inner mutex; `HIGH`'s priority 3 must propagate through `MID`
+  to `LOW` so `LOW` outranks `NOISE`. `LOW` checks `task_info` snapshots
+  (`LOW` Running/effective 3, `MID` Waiting/effective 3, `HIGH`
+  Waiting/effective 3, `NOISE` Ready/effective 2), then unlocks the outer
+  mutex. `MID` receives it, unlocks the outer then inner mutex, and hands the
+  inner mutex to `HIGH`; all three record completion flags and `LOW` finishes.
+- The expected phase-1 9-event order is `HIGH_START, MID_START, LOW_LOCK,
   MID_RESUMED, HIGH_LOCKED, HIGH_UNLOCKED, MID_LOCKED, MID_UNLOCKED,
   LOW_UNLOCKED`. The SysTick handler also calls `Mutex::lock` and
   `Mutex::unlock` once from interrupt context and requires
-  `MutexError::InterruptContext` for both. The image requires that order, both
-  loop counters non-zero, the error checks, both completion flags, and the 12
+  `MutexError::InterruptContext` for both. The image requires that order,
+  phase-2 completion and snapshot checks, nonzero loop counters for `LOW`,
+  `MID`, and `NOISE`, the error checks, both completion flags, and the 12
   self-tests. Without priority inheritance `MID` would keep running after
-  `HIGH` blocked and starve `LOW` until the 300-tick watchdog fails the image.
+  `HIGH` blocked and starve `LOW`; without transitive inheritance `NOISE`
+  would starve `LOW` during phase 2, and either failure hits the 300-tick
+  watchdog.
 
 **QEMU execution status: NOT RUN for the v0.2.0 stage in this environment
 (`qemu-system-arm` is not installed).** The user-reported external QEMU 8.2.2
@@ -1333,7 +1356,7 @@ the exit status to QEMU.
 | 4. Timebase and self-tests | SysTick starts at 1 ms; the 6 kernel + 6 MPS2 platform cases run. |
 | 5. Readiness gate | `report.ready()` must be true. Otherwise the report has printed `System Status: FAULT` or `DEGRADED`; `BOOT FAILED` is printed and QEMU exits 1 without starting the scheduler. |
 | 6. Diagnostics reset | `DIAGNOSTICS.reset_runtime_counters()` clears activity counters and task states while keeping the self-test summary. |
-| 7. Scenario | SysTick restarts at tick 0. `qemu-m3` runs the six-task cooperative scenario; `nano-rx` enables the UART0 RX interrupt, spawns five tasks (shell, heartbeat, worker, demo producer, demo consumer), prints `NANO-RX READY` and the prompt, and runs interactively until `shutdown` exits QEMU with status 0 or `reboot` resets the chip; the other preemptive images spawn two tasks (four in `qemu-preempt-priority`, three in `qemu-preempt-mutex`, two in `qemu-preempt-queue`, two in `qemu-preempt-isr-sleep`, one executor task running two async futures in `qemu-async-exec`, two C tasks on static 1024-word C stacks plus one C task on the 80-word minimum stack and an 80-word validation stack in `qemu-capi`, and two initial tasks plus replacement tasks in `qemu-timers-exit`) and enter the first through `SVCall`/`PendSV` (yield, 1 ms slicing, sleep/wake with idle `WFI`, intentional canary damage, fixed-priority preemption with idle `WFI`, mutex priority inheritance, blocking queue/ISR send, ISR send preserving a recorded sleep, Timer0-woken async futures, event/timeout waits, software-timer callbacks with task exit/slot reuse, or C ABI tasks exercising every ABI function). Each exit-based image prints its checks, its `RESULT: PASS`/`FAIL` marker, and exits 0/1 (the overflow image's custom reporter exits 0 only after validating the overflow report; `qemu-capi` also requires zero kernel errors). |
+| 7. Scenario | SysTick restarts at tick 0. `qemu-m3` runs the six-task cooperative scenario; `nano-rx` enables the UART0 RX interrupt, spawns five tasks (shell, heartbeat, worker, demo producer, demo consumer), prints `NANO-RX READY` and the prompt, and runs interactively until `shutdown` exits QEMU with status 0 or `reboot` resets the chip; the other preemptive images spawn two tasks (four in `qemu-preempt-priority`, four in `qemu-preempt-mutex`, two in `qemu-preempt-queue`, two in `qemu-preempt-isr-sleep`, one executor task running two async futures in `qemu-async-exec`, two C tasks on static 1024-word C stacks plus one C task on the 80-word minimum stack and an 80-word validation stack in `qemu-capi`, and two initial tasks plus replacement tasks in `qemu-timers-exit`) and enter the first through `SVCall`/`PendSV` (yield, 1 ms slicing, sleep/wake with idle `WFI`, intentional canary damage, fixed-priority preemption with idle `WFI`, mutex priority inheritance with nested locks, blocking queue/ISR send, ISR send preserving a recorded sleep, Timer0-woken async futures, event/timeout waits, software-timer callbacks with task exit/slot reuse, or C ABI tasks exercising every ABI function). Each exit-based image prints its checks, its `RESULT: PASS`/`FAIL` marker, and exits 0/1 (the overflow image's custom reporter exits 0 only after validating the overflow report; `qemu-capi` also requires zero kernel errors). |
 | 8. Fatal error | Structured `[FAULT]`/`[STACK OVERFLOW]`/`[PANIC]` report, diagnostics record, then semihosting nonzero exit (or park in `WFI`). Never returns. |
 
 ## MPS2 AN386 platform details
@@ -1415,7 +1438,7 @@ safety comment.
 | `arch/cortex-m/src/preempt.rs` | `UnsafeCell` runtime cell with `unsafe impl Sync`; static scheduler/pending-action/idle-context access; calling `nano_rx_start_first_task`; volatile canary read at the low word of a recorded stack; inline `mrs xpsr`/`mrs basepri` in `interrupt.rs` helpers | Single-core Cortex-M: every runtime access goes through `with_runtime`, which holds a kernel-aware `BASEPRI` critical section (`0x80`), including PendSV and kernel-aware interrupt-context queue sends; the non-reentrant PendSV handler also enters through that critical section. Urgent handlers are rejected before borrowing the runtime or receive neutral read-only values. The idle frame is built by `kernel::context` on the runtime's 8-byte-aligned static 1 KiB stack. The start assembly is called once with a frame built on a persistent task stack. Stack bounds come from a `&'static mut [u32]` moved into `spawn` or the runtime's static idle stack, so the 4-byte-aligned canary word remains valid and owned for the life of the program. `mrs xpsr`/`mrs basepri` only read status registers to inspect IPSR and the active mask. |
 | `firmware/src/preempt_test.rs` | `global_asm!` register probes and calls into them | Assembly loads/checks `r4`..`r11` and `s16`..`s31`, reads 16 words from the static `FP_PATTERN`, preserves all callee-saved registers it uses, keeps the stack 8-byte aligned, and calls only `nano_rx_yield_now` (or spins while preemptible). |
 | `arch/cortex-m/src/waker.rs` | `Waker::from_raw` with a static `RawWakerVTable`; raw pointer-to-`AsyncWakerData` casts in the vtable wake functions | `AsyncWakerData::waker` requires `&'static self` and the descriptor is stored in a `static`, so the data pointer remains valid for every clone and use. Clone only copies the pointer and drop is a no-op, so there is no allocation or deallocation. Wake functions only read the static descriptor, reject urgent interrupt context before marking anything, otherwise set a bit in its `WakeSet` and call `preempt::signal_async_wake()`. An urgent wake is rejected completely (no `WakeSet` bit and no runtime signal), and the queue also returns `QueueError::UrgentContext` without touching scheduler state. `qemu-irq-priority` exercises this rejection from its urgent Timer1 handler. |
-| `firmware/src/bin/qemu-preempt-yield.rs`, `qemu-preempt-slice.rs`, `qemu-preempt-sleep.rs`, `qemu-preempt-overflow.rs`, `qemu-preempt-priority.rs`, `qemu-preempt-mutex.rs`, `qemu-preempt-queue.rs`, `qemu-preempt-isr-sleep.rs`, `qemu-async-exec.rs`, `qemu-events-timeouts.rs`, `qemu-timers-exit.rs`, `nano-rx.rs`, `qemu-irq-priority.rs` | `static mut` task stacks borrowed with `addr_of_mut!` as `&'static mut [u32]`; in the overflow image, a raw pointer to the low word of `STACK_A` is written once by task A; the queue, ISR-sleep, async-exec, and IRQ-priority images call `NVIC::unmask` for Timer0 after the platform self-test masked it; `qemu-irq-priority` also unmasks urgent Timer1; `nano-rx` calls `NVIC::unmask` for UART0RX (IRQ 0) | Each image runs once; each static 8-byte-aligned 4 KiB stack is borrowed exactly once and moved into `preempt::spawn`, which requires a `'static` borrow and owns it for the rest of the program (in `qemu-timers-exit`, the two replacement stacks are borrowed inside the single-run controller task when spawning replacement tasks). The overflow image's pointer is recorded before the move and is used only by task A to overwrite its own canary deliberately after `spawn` has returned. The queue, ISR-sleep, async-exec, and IRQ-priority images' `NVIC::unmask` enables only the Timer0/Timer1 lines each owns, and the handlers clear their timers and never unmask other interrupts. `qemu-async-exec`'s Timer0 handler only stops/clears the timer, sets a static event flag, and calls a static `AsyncWakerData` waker, which marks a wake bit and signals the async wake queue. `qemu-events-timeouts`'s Timer0 handler stops the one-shot timer, sets/clears static event bits, and checks interrupt-context rejection. `qemu-timers-exit` borrows each of its four static stacks once, exits the initial LOW task, and reuses its slot for two replacement tasks with the other two static stacks. `qemu-irq-priority`'s second 4 KiB static stack is passed only to `spawn` from the urgent Timer1 handler to verify `SpawnError::UrgentContext` before any stack access. `nano-rx` defines the `UART0RX` handler, owns IRQ 0, and enables `CTRL.RX_INTEN` only after boot self-tests; the handler only drains UART0 into the static RX queue and counts loss. |
+| `firmware/src/bin/qemu-preempt-yield.rs`, `qemu-preempt-slice.rs`, `qemu-preempt-sleep.rs`, `qemu-preempt-overflow.rs`, `qemu-preempt-priority.rs`, `qemu-preempt-mutex.rs`, `qemu-preempt-queue.rs`, `qemu-preempt-isr-sleep.rs`, `qemu-async-exec.rs`, `qemu-events-timeouts.rs`, `qemu-timers-exit.rs`, `nano-rx.rs`, `qemu-irq-priority.rs` | `static mut` task stacks borrowed with `addr_of_mut!` as `&'static mut [u32]` (four in `qemu-preempt-mutex`); in the overflow image, a raw pointer to the low word of `STACK_A` is written once by task A; the queue, ISR-sleep, async-exec, and IRQ-priority images call `NVIC::unmask` for Timer0 after the platform self-test masked it; `qemu-irq-priority` also unmasks urgent Timer1; `nano-rx` calls `NVIC::unmask` for UART0RX (IRQ 0) | Each image runs once; each static 8-byte-aligned 4 KiB stack is borrowed exactly once and moved into `preempt::spawn`, which requires a `'static` borrow and owns it for the rest of the program (in `qemu-timers-exit`, the two replacement stacks are borrowed inside the single-run controller task when spawning replacement tasks). The overflow image's pointer is recorded before the move and is used only by task A to overwrite its own canary deliberately after `spawn` has returned. The queue, ISR-sleep, async-exec, and IRQ-priority images' `NVIC::unmask` enables only the Timer0/Timer1 lines each owns, and the handlers clear their timers and never unmask other interrupts. `qemu-async-exec`'s Timer0 handler only stops/clears the timer, sets a static event flag, and calls a static `AsyncWakerData` waker, which marks a wake bit and signals the async wake queue. `qemu-events-timeouts`'s Timer0 handler stops the one-shot timer, sets/clears static event bits, and checks interrupt-context rejection. `qemu-timers-exit` borrows each of its four static stacks once, exits the initial LOW task, and reuses its slot for two replacement tasks with the other two static stacks. `qemu-irq-priority`'s second 4 KiB static stack is passed only to `spawn` from the urgent Timer1 handler to verify `SpawnError::UrgentContext` before any stack access. `nano-rx` defines the `UART0RX` handler, owns IRQ 0, and enables `CTRL.RX_INTEN` only after boot self-tests; the handler only drains UART0 into the static RX queue and counts loss. |
 | `capi/src/lib.rs` | Raw-pointer validation and conversion to references/slices for C-owned mutex, queue, stack, and out-parameter storage; `ptr::write` into C storage; transmute of a validated odd Thumb entry address to `extern "C" fn(u32) -> !` | C callers cannot use Rust's `unsafe` marker, so exported functions validate NULL, alignment, minimum stack size, `INT32_MAX` byte bound, address wrap, and Thumb bit before any dereference. The header requires C objects and stacks to be valid, writable, exclusively owned, and permanent for the program lifetime; Rust const asserts verify C storage size/alignment matches `Mutex`/`Queue<8>`. No reference outlives one ABI call, no mutable reference to the C object is created, and every failure returns a status before touching memory. |
 | `firmware/src/bin/qemu-capi.rs` | `NVIC::unmask` for `Interrupt::Timer0` and `Interrupt::Timer1`; calls to C functions `qemu_capi_demo_run`, `qemu_capi_timer0_isr`, and `qemu_capi_timer1_isr` | The platform self-test masked Timer0 before returning and no earlier code enabled Timer1; this image owns both lines, pends them only synchronously from C tasks, and its handlers clear their timers and call the C hooks. The Timer0 hook uses only kernel-aware interrupt-safe ABI; the urgent Timer1 hook checks urgent-context rejection and writes volatile flags. The C functions are linked from the C demo object compiled for the same Cortex-M4 hard-float ABI; `qemu_capi_demo_run` never returns and the hooks do not panic or re-enter the Rust handlers. |
 | `arch/cortex-m/src/fault.rs` | `SHCSR` write in `enable_configurable_faults`; `transmute` of stored reporter/exit hook pointers; `&*SCB::PTR` reads; `HardFault` `unsafe fn`; `global_asm!` trampolines | Called once at boot before interrupts; only the three enable bits are set. Hooks are stored only as valid function pointers and read with acquire ordering. SCB is a fixed core peripheral and only status registers are read. Trampolines only pass the stacked frame to Rust. |
@@ -1467,12 +1490,12 @@ safety comment.
 
 - The main preemptive API supports fixed task priorities (highest ready
   priority first, round-robin among equal priorities, idle below every task),
-  yield, SysTick time slicing, tick-based sleep, a blocking mutex with
-  priority inheritance, and a fixed-size blocking message queue with
-  ISR-safe non-blocking send. There is no priority aging, no recursive or
-  nested mutex ownership, and no notification-based preemptive blocking yet. A
-  higher-priority task that is always ready can still starve lower-priority
-  tasks when it is not waiting on a mutex or queue.
+  yield, SysTick time slicing, tick-based sleep, a blocking mutex with nested
+  locking and transitive priority inheritance, and a fixed-size blocking
+  message queue with ISR-safe non-blocking send. There is no priority aging,
+  no recursive mutex ownership, and no notification-based preemptive blocking
+  yet. A higher-priority task that is always ready can still starve
+  lower-priority tasks when it is not waiting on a mutex or queue.
 - The cooperative compatibility executor (`qemu-m3`) remains round-robin: a
   task that loops forever in `poll` hangs the system, and cooperative tasks
   have no priorities, mutexes, or queues.

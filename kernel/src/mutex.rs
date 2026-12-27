@@ -5,9 +5,9 @@
 //! combines it with task priorities to implement blocking lock, owner-only
 //! unlock, highest-priority handoff, and priority inheritance.
 //!
-//! The mutex is intentionally non-recursive and does not allow a task to hold
-//! two mutexes at once: locking a mutex already owned by the caller returns
-//! [`MutexError::RecursiveLock`], and locking a second mutex while holding one
+//! A mutex is non-recursive: locking a mutex already owned by the caller
+//! returns [`MutexError::RecursiveLock`]. A task may hold several distinct
+//! mutexes in a nested order up to [`MAX_NESTED_MUTEXES`]; exceeding that depth
 //! returns [`MutexError::NestedLock`]. Lock and unlock from a kernel-aware
 //! interrupt return [`MutexError::InterruptContext`], and from an urgent
 //! interrupt return [`MutexError::UrgentContext`], without changing state.
@@ -21,6 +21,9 @@ const NO_OWNER: u32 = u32::MAX;
 
 /// Maximum number of task IDs representable in the waiter bitmask.
 pub const MAX_MUTEX_WAITERS: usize = 32;
+
+/// Maximum number of distinct mutexes one task may hold at once.
+pub const MAX_NESTED_MUTEXES: usize = 4;
 
 /// Execution context in which a mutex operation is attempted.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -42,7 +45,7 @@ pub enum MutexError {
     NotOwner,
     /// The calling task already owns this mutex.
     RecursiveLock,
-    /// The calling task already holds another mutex.
+    /// The calling task already holds [`MAX_NESTED_MUTEXES`] other mutexes.
     NestedLock,
     /// Mutex operations are not allowed from kernel-aware interrupt context.
     InterruptContext,

@@ -4,7 +4,7 @@
 
 As of 2026-12-27:
 
-- Host workspace build, host tests (125: 83 kernel unit + 42 integration),
+- Host workspace build, host tests (127: 85 kernel unit + 42 integration),
   formatting, host clippy, and target clippy pass.
 - v0.2 interrupt priority levels are implemented and documented: faults and
   `SVCall` use `0x00`, urgent interrupts use `0x40`, kernel-aware interrupts
@@ -97,7 +97,7 @@ Verification levels are kept separate:
 
 | Level | What it means here | Status |
 | --- | --- | --- |
-| Host-tested | Hardware-independent kernel logic exercised on the host with `SimClock` and `TestPlatform`, plus unit tests for diagnostics, `FaultCode`, `RuntimeDiagnostics`, the self-test framework, initial task frames (including rounded-down tops for odd-word stacks), stack bounds/canary checks and fill-pattern peak scan, read-only task snapshots, per-task CPU tick accounting (including rejection of a stale baseline of 7 followed by tick 1), preemptive scheduling state including fixed priorities, idle selection, real-tick wake-ups, blocking mutex state with priority inheritance, fixed-size message queues with blocking and non-blocking operations, urgent-context rejection for mutex and queue operations, no-heap async executor wake-set/poll behavior (interrupt wake, selective polling, self-wake, coalescing, fixed capacity), and shell line editing/command parsing (including `version`, `reboot`, `shutdown`, and `demo` subcommands). | Passes (125 tests) |
+| Host-tested | Hardware-independent kernel logic exercised on the host with `SimClock` and `TestPlatform`, plus unit tests for diagnostics, `FaultCode`, `RuntimeDiagnostics`, the self-test framework, initial task frames (including rounded-down tops for odd-word stacks), stack bounds/canary checks and fill-pattern peak scan, read-only task snapshots, per-task CPU tick accounting (including rejection of a stale baseline of 7 followed by tick 1), preemptive scheduling state including fixed priorities, idle selection, real-tick wake-ups, blocking mutex state with priority inheritance, fixed-size message queues with blocking and non-blocking operations, urgent-context rejection for mutex and queue operations, no-heap async executor wake-set/poll behavior (interrupt wake, selective polling, self-wake, coalescing, fixed capacity), and shell line editing/command parsing (including `version`, `reboot`, `shutdown`, and `demo` subcommands). | Passes (127 tests) |
 | Target-compiled | `qemu-m3`, `qemu-preempt-yield`, `qemu-preempt-slice`, `qemu-preempt-sleep`, `qemu-preempt-overflow`, `qemu-preempt-priority`, `qemu-preempt-mutex`, `qemu-preempt-queue`, `qemu-preempt-isr-sleep`, `nano-rx`, `qemu-capi`, `qemu-irq-priority`, `qemu-async-exec`, `qemu-events-timeouts`, and `qemu-timers-exit` compiled and linked for `thumbv7em-none-eabihf`; ELF/BIN structurally verified on host against the MPS2 map; C ABI layout probe and C demo compiled with Arm GNU GCC 16.2.1. | Passes |
 | Disassembly-inspected | `PendSV`/`SVCall`/start-first-task code in the built images inspected with `llvm-objdump` for the BASEPRI start transition and context save/restore; `qemu-irq-priority.elf` and `qemu-capi.elf` checked for strong `TIMER1` vectors; `qemu-capi` ABI symbols, Thumb function-pointer constants, and C object isolation checked with `llvm-nm`/`llvm-objdump`/`arm-none-eabi-readelf`; `task_min` inspected as a frameless flag-store/spin loop. | Passes (static inspection only) |
 | QEMU-verified | Current `.elf` images executed under `qemu-system-arm` and checked by `tools/test_qemu.ps1`. | **NOT RUN** for the v0.2.0 stage here (QEMU not installed). User-reported external QEMU 8.2.2 run on the prior stage: all ten exit-based images then present (`qemu-m3`, `qemu-preempt-yield`, `qemu-preempt-slice`, `qemu-preempt-sleep`, `qemu-preempt-overflow`, `qemu-preempt-priority`, `qemu-preempt-mutex`, `qemu-preempt-queue`, `qemu-preempt-isr-sleep`, and `qemu-capi`) passed three runs each. That run predates v0.1.0 and v0.2.0; the current v0.2.0 product and regression images are NOT RUN here or externally. |
@@ -301,7 +301,7 @@ Run all host tests with:
 cargo test --workspace --locked
 ```
 
-This runs **125 tests**: 83 unit tests inside `kernel` and 42 integration tests
+This runs **127 tests**: 85 unit tests inside `kernel` and 42 integration tests
 in `tests/runtime/`. The integration package has no library or binary; it
 declares seven test targets:
 
@@ -334,7 +334,7 @@ The 71 kernel unit tests cover:
   1023, and 1024 words while leaving room for the canary and one full PendSV
   save (79 words is rejected by `spawn`/the ABI minimum even though the frame
   itself still fits after rounding).
-- `preempt` (18): `PreemptScheduler` start/switch rotation and saved SP tracking,
+- `preempt` (27): `PreemptScheduler` start/switch rotation and saved SP tracking,
   capacity/empty-start errors, per-task stack-bounds and priority registration,
   stack-check detection of a corrupted canary or out-of-bounds saved SP,
   sleep/deadline handling through `Schedule`, all-sleeping idle selection plus
@@ -343,9 +343,11 @@ The 71 kernel unit tests cover:
   sleeper wakes, round-robin rotation among equal priorities, priority 0
   running ahead of idle while idle wakes the highest-priority ready task,
   blocking mutex acquisition with owner priority inheritance and
-  highest-priority handoff, tie-breaking by task ID, rejection of recursive,
-  nested, non-owner, and interrupt-context operations, urgent-context
-  rejection for mutex and queue operations (without changing state),
+  highest-priority handoff, nested mutex locking with transitive inheritance
+  through an ownership chain and level-by-level timeout unwind, depth-limit
+  rejection, tie-breaking by task ID, rejection of recursive, non-owner, and
+  interrupt-context operations, urgent-context rejection for mutex and queue
+  operations (without changing state),
   queue blocking on empty receive/full send, highest-priority waiter wakeup,
   non-blocking send, rejection of blocking queue operations from interrupt
   context, read-only `task_info` snapshots with fill-pattern stack peaks,
@@ -527,13 +529,18 @@ compatibility path):
   `Priority checks: order=true timing=true priority=true idle=true
   selftests=true`, and `QEMU-PREEMPT-PRIORITY RESULT: PASS`, and exits 0. A
   hang hits the 300-tick watchdog and exits 1.
-- `qemu-preempt-mutex`: LOW (0) holds a mutex while HIGH (2) sleeps; MID (1)
-  wakes and stays runnable; HIGH wakes and blocks on the mutex. Priority
-  inheritance boosts LOW, which unlocks and hands ownership to HIGH before MID
-  runs. The image prints the 9-event order, checks recursive/nested/non-owner
-  and interrupt-context errors, requires both loop counters non-zero, and
-  prints `QEMU-PREEMPT-MUTEX RESULT: PASS`, exiting 0. A hang hits the 300-tick
-  watchdog and exits 1.
+- `qemu-preempt-mutex`: phase 1 has LOW (0) hold a mutex while HIGH (3)
+  sleeps; MID (1) wakes and stays runnable; HIGH wakes and blocks on the
+  mutex. Priority inheritance boosts LOW, which unlocks and hands ownership to
+  HIGH before MID runs. Phase 2 forms a nested chain (LOW owns outer, MID owns
+  inner and waits on outer, HIGH waits on inner) while NOISE (2) spins ready;
+  HIGH's priority must propagate through MID to LOW so LOW outranks NOISE, and
+  LOW snapshots `task_info` to require LOW/MID/HIGH effective priority 3 and
+  NOISE Ready at priority 2 before unlocking. The image prints the 9-event
+  phase-1 order, checks recursive lock rejection, nested lock success,
+  non-owner and interrupt-context errors, requires the loop counters and
+  phase-2 completion flags, and prints `QEMU-PREEMPT-MUTEX RESULT: PASS`,
+  exiting 0. A hang hits the 300-tick watchdog and exits 1.
 - `qemu-preempt-queue`: HIGH (2) blocks receiving from an empty queue; LOW (0)
   sends and wakes it, then fills the 2-message queue while HIGH sleeps and
   triggers Timer0 to test the non-blocking full-queue error path and
@@ -577,8 +584,9 @@ compatibility path):
   (task create/start, sleep, yield, mutex init/lock/unlock, queue
   init/send/receive/send_from_isr), including pre-start yield/sleep rejection
   (`INVALID_TASK`, no pending PendSV, before and after task creation),
-  pointer/stack/entry validation, mutex recursive/nested/non-owner errors,
-  blocking queue send/receive, and Timer0 kernel-aware interrupt-context
+  pointer/stack/entry validation, recursive-lock rejection with nested
+  second-mutex locking and non-owner unlock errors, blocking queue
+  send/receive, and Timer0 kernel-aware interrupt-context
   rejection, full-queue `send_from_isr`, and blocked-receiver wakeup. A third C
   task runs on the 80-word minimum stack and spins without a stack frame while
   tick-driven PendSV switches save/restore its context. A Timer1 urgent hook
@@ -750,7 +758,7 @@ simulated time; neither replaces QEMU execution.
 
 Host-side implementation work is complete:
 
-1. The required release workspace build, 125 host tests, host clippy, fmt, and
+1. The required release workspace build, 127 host tests, host clippy, fmt, and
    target clippy pass.
 2. All fifteen images (`qemu-m3`, `qemu-preempt-yield`, `qemu-preempt-slice`,
    `qemu-preempt-sleep`, `qemu-preempt-overflow`, `qemu-preempt-priority`,

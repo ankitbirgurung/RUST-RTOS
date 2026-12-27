@@ -366,9 +366,10 @@ static void task_high(uint32_t arg) {
 }
 
 /*
- * LOW (priority 1): locks the mutex, checks recursive/nested/non-owner errors,
- * holds the mutex across a sleep so HIGH blocks, releases it, then drives the
- * queue and Timer0 phases before sleeping forever.
+ * LOW (priority 1): locks the mutex, checks recursive locking is rejected,
+ * nests a second mutex lock, holds both across a sleep so HIGH blocks, unlocks
+ * the inner then outer mutex, then drives the queue and Timer0 phases before
+ * sleeping forever.
  */
 static void task_low(uint32_t arg) {
     (void)arg;
@@ -376,11 +377,11 @@ static void task_low(uint32_t arg) {
     expect_status(nano_rx_mutex_lock(&g_mutex), NANO_RX_OK, 0x500u);
     expect_status(nano_rx_mutex_lock(&g_mutex), NANO_RX_ERR_RECURSIVE_LOCK,
                   0x501u);
-    expect_status(nano_rx_mutex_lock(&g_mutex2), NANO_RX_ERR_NESTED_LOCK,
-                  0x502u);
-    expect_status(nano_rx_mutex_unlock(&g_mutex2), NANO_RX_ERR_NOT_OWNER,
-                  0x503u);
+    expect_status(nano_rx_mutex_lock(&g_mutex2), NANO_RX_OK, 0x502u);
+    expect_status(nano_rx_mutex_unlock(&g_mutex2), NANO_RX_OK, 0x503u);
+    expect_status(nano_rx_mutex_lock(&g_mutex2), NANO_RX_OK, 0x510u);
     expect_status(nano_rx_sleep(4u), NANO_RX_OK, 0x504u);
+    expect_status(nano_rx_mutex_unlock(&g_mutex2), NANO_RX_OK, 0x511u);
     expect_status(nano_rx_mutex_unlock(&g_mutex), NANO_RX_OK, 0x505u);
     expect_status(nano_rx_mutex_unlock(&g_mutex), NANO_RX_ERR_NOT_OWNER,
                   0x506u);

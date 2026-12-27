@@ -16,7 +16,7 @@ use crate::diag::{ErrorCode, KernelError, DIAGNOSTICS};
 use crate::event::{EventError, EventState, EventWaitMode, EventWaitOutcome, MAX_EVENT_WAITERS};
 use crate::mutex::{
     ExecutionContext, LockOutcome, MutexError, MutexState, MutexWaitOutcome, UnlockOutcome,
-    MAX_MUTEX_WAITERS,
+    MAX_MUTEX_WAITERS, MAX_NESTED_MUTEXES,
 };
 use crate::queue::{MessageQueue, QueueError, ReceiveOutcome, SendOutcome, MAX_QUEUE_WAITERS};
 use crate::scheduler::{RegisterError, Schedule};
@@ -111,7 +111,9 @@ pub struct PreemptScheduler<const N: usize> {
     stacks: [Option<&'static [u32]>; N],
     base_priority: [Priority; N],
     effective_priority: [Priority; N],
-    holds_mutex: [bool; N],
+    held_mutexes: [[usize; MAX_NESTED_MUTEXES]; N],
+    held_mutex_count: [u8; N],
+    waiting_on_mutex: [usize; N],
     event_wait_mask: [u32; N],
     event_wait_mode: [EventWaitMode; N],
     event_wait_satisfied: [bool; N],
@@ -130,7 +132,9 @@ impl<const N: usize> PreemptScheduler<N> {
             stacks: [None; N],
             base_priority: [DEFAULT_PRIORITY; N],
             effective_priority: [DEFAULT_PRIORITY; N],
-            holds_mutex: [false; N],
+            held_mutexes: [[0; MAX_NESTED_MUTEXES]; N],
+            held_mutex_count: [0; N],
+            waiting_on_mutex: [0; N],
             event_wait_mask: [0; N],
             event_wait_mode: [EventWaitMode::Any; N],
             event_wait_satisfied: [false; N],
@@ -273,11 +277,16 @@ impl<const N: usize> PreemptScheduler<N> {
             .map(|_| self.effective_priority[id.index()])
     }
 
-    /// Returns whether a registered task currently holds a mutex.
+    /// Returns whether a registered task currently holds any mutex.
     pub fn holds_mutex(&self, id: TaskId) -> Option<bool> {
+        self.held_mutex_count(id).map(|count| count > 0)
+    }
+
+    /// Returns how many distinct mutexes a registered task currently holds.
+    pub fn held_mutex_count(&self, id: TaskId) -> Option<u32> {
         self.schedule
             .state(id)
-            .map(|_| self.holds_mutex[id.index()])
+            .map(|_| u32::from(self.held_mutex_count[id.index()]))
     }
 
     fn pick_next(&mut self) -> Option<TaskId> {
@@ -286,24 +295,109 @@ impl<const N: usize> PreemptScheduler<N> {
             .pick_next_with_priority(|index| priority[index])
     }
 
-    fn max_waiter_priority(&self, mut waiters: u32) -> Option<Priority> {
-        let mut highest: Option<Priority> = None;
-        while waiters != 0 {
-            let index = waiters.trailing_zeros() as usize;
-            waiters &= waiters - 1;
-            if index >= N {
-                continue;
+    fn mutex_key(mutex: &MutexState) -> usize {
+        mutex as *const MutexState as usize
+    }
+
+    fn holds_mutex_key(&self, index: usize, key: usize) -> bool {
+        if index >= N {
+            return false;
+        }
+        let count = self.held_mutex_count[index] as usize;
+        count <= MAX_NESTED_MUTEXES && self.held_mutexes[index][..count].contains(&key)
+    }
+
+    fn add_held_mutex(&mut self, index: usize, key: usize) -> bool {
+        if index >= N || self.holds_mutex_key(index, key) {
+            return false;
+        }
+        let count = self.held_mutex_count[index] as usize;
+        if count >= MAX_NESTED_MUTEXES {
+            return false;
+        }
+        self.held_mutexes[index][count] = key;
+        self.held_mutex_count[index] = (count + 1) as u8;
+        true
+    }
+
+    fn remove_held_mutex(&mut self, index: usize, key: usize) -> bool {
+        if index >= N {
+            return false;
+        }
+        let count = self.held_mutex_count[index] as usize;
+        if count == 0 || count > MAX_NESTED_MUTEXES {
+            return false;
+        }
+        let Some(position) = self.held_mutexes[index][..count]
+            .iter()
+            .position(|held| *held == key)
+        else {
+            return false;
+        };
+        for slot in position..count - 1 {
+            self.held_mutexes[index][slot] = self.held_mutexes[index][slot + 1];
+        }
+        self.held_mutexes[index][count - 1] = 0;
+        self.held_mutex_count[index] = (count - 1) as u8;
+        true
+    }
+
+    fn clear_held_mutexes(&mut self, index: usize) {
+        if index >= N {
+            return;
+        }
+        self.held_mutexes[index] = [0; MAX_NESTED_MUTEXES];
+        self.held_mutex_count[index] = 0;
+        self.waiting_on_mutex[index] = 0;
+    }
+
+    /// Recomputes every task's effective priority from base priorities and
+    /// the current wait-for graph.
+    ///
+    /// A task waiting on a mutex donates its effective priority to the task
+    /// holding that mutex. Repeating until no priority changes propagates
+    /// inheritance through nested ownership chains, so a high-priority waiter
+    /// blocked behind several mutexes still reaches the outermost owner. The
+    /// pass count is bounded by the number of task slots, which also makes a
+    /// deadlock cycle converge instead of looping forever.
+    fn recompute_priorities(&mut self) {
+        for index in 0..N {
+            self.effective_priority[index] = self.base_priority[index];
+        }
+        for _ in 0..N {
+            let mut changed = false;
+            for waiter_index in 0..N {
+                if self.schedule.state(TaskId::from_index(waiter_index)) != Some(TaskState::Waiting)
+                {
+                    continue;
+                }
+                let key = self.waiting_on_mutex[waiter_index];
+                if key == 0 {
+                    continue;
+                }
+                let waiter_priority = self.effective_priority[waiter_index];
+                for owner_index in 0..N {
+                    if self
+                        .schedule
+                        .state(TaskId::from_index(owner_index))
+                        .is_none()
+                        || !self.holds_mutex_key(owner_index, key)
+                    {
+                        continue;
+                    }
+                    if owner_index != waiter_index
+                        && waiter_priority > self.effective_priority[owner_index]
+                    {
+                        self.effective_priority[owner_index] = waiter_priority;
+                        changed = true;
+                    }
+                    break;
+                }
             }
-            let id = TaskId::from_index(index);
-            if self.schedule.state(id) != Some(TaskState::Waiting) {
-                continue;
-            }
-            let priority = self.effective_priority[index];
-            if highest.is_none_or(|current| priority > current) {
-                highest = Some(priority);
+            if !changed {
+                break;
             }
         }
-        highest
     }
 
     fn pick_waiter(&self, waiters: u32) -> Option<TaskId> {
@@ -329,28 +423,15 @@ impl<const N: usize> PreemptScheduler<N> {
         best.map(|(id, _)| id)
     }
 
-    fn refresh_owner_priority(&mut self, mutex: &MutexState) {
-        let Some(owner) = mutex.owner() else {
-            return;
-        };
-        let index = owner.index();
-        if index >= N {
-            return;
-        }
-        let inherited = self.max_waiter_priority(mutex.waiters());
-        self.effective_priority[index] = match inherited {
-            Some(priority) if priority > self.base_priority[index] => priority,
-            _ => self.base_priority[index],
-        };
-    }
-
     /// Attempts to lock `mutex` for the currently running task.
     ///
     /// Returns [`LockOutcome::Acquired`] when the mutex was free and is now
     /// owned by the caller, or [`LockOutcome::Blocked`] after moving the caller
     /// to `Waiting` and recording it as a waiter (boosting the owner's
-    /// effective priority). The caller must switch out the blocked task and
-    /// call [`Self::finish_mutex_wait`] when it resumes.
+    /// effective priority, including through nested ownership chains). A task
+    /// may hold up to [`MAX_NESTED_MUTEXES`] distinct mutexes at once. The
+    /// caller must switch out the blocked task and call
+    /// [`Self::finish_mutex_wait`] when it resumes.
     pub fn lock_mutex(&mut self, mutex: &MutexState) -> Result<LockOutcome, MutexError> {
         self.lock_mutex_in(mutex, ExecutionContext::Thread)
     }
@@ -360,8 +441,10 @@ impl<const N: usize> PreemptScheduler<N> {
     /// Urgent interrupt context always returns
     /// [`MutexError::UrgentContext`], and kernel-aware interrupt context
     /// returns [`MutexError::InterruptContext`], both without changing the
-    /// mutex or scheduler. Recursive locking and nested locking return their
-    /// respective errors without changing state.
+    /// mutex or scheduler. Locking a mutex the caller already owns returns
+    /// [`MutexError::RecursiveLock`]; locking a new distinct mutex after
+    /// reaching [`MAX_NESTED_MUTEXES`] returns [`MutexError::NestedLock`],
+    /// without changing state.
     pub fn lock_mutex_in(
         &mut self,
         mutex: &MutexState,
@@ -396,17 +479,22 @@ impl<const N: usize> PreemptScheduler<N> {
         if index >= N || self.schedule.state(current) != Some(TaskState::Running) {
             return Err(MutexError::InvalidTask);
         }
-        if mutex.owner() == Some(current) {
+        let key = Self::mutex_key(mutex);
+        if mutex.owner() == Some(current) || self.holds_mutex_key(index, key) {
             return Err(MutexError::RecursiveLock);
         }
-        if self.holds_mutex[index] {
+        if self.held_mutex_count[index] as usize >= MAX_NESTED_MUTEXES {
             return Err(MutexError::NestedLock);
         }
 
         if mutex.owner().is_none() {
             mutex.set_owner(Some(current));
-            self.holds_mutex[index] = true;
-            self.effective_priority[index] = self.base_priority[index];
+            if !self.add_held_mutex(index, key) {
+                mutex.set_owner(None);
+                return Err(MutexError::NestedLock);
+            }
+            self.waiting_on_mutex[index] = 0;
+            self.recompute_priorities();
             return Ok(LockOutcome::Acquired);
         }
         if deadline.is_some_and(|deadline| has_reached(now, deadline)) {
@@ -424,7 +512,8 @@ impl<const N: usize> PreemptScheduler<N> {
             mutex.remove_waiter(current);
             return Err(MutexError::InvalidTask);
         }
-        self.refresh_owner_priority(mutex);
+        self.waiting_on_mutex[index] = key;
+        self.recompute_priorities();
         Ok(LockOutcome::Blocked)
     }
 
@@ -455,11 +544,13 @@ impl<const N: usize> PreemptScheduler<N> {
             return Err(MutexError::InvalidTask);
         }
         if mutex.owner() == Some(current) {
+            self.waiting_on_mutex[index] = 0;
             return Ok(MutexWaitOutcome::Acquired);
         }
         if deadline.is_some_and(|deadline| has_reached(now, deadline)) {
             if mutex.remove_waiter(current) {
-                self.refresh_owner_priority(mutex);
+                self.waiting_on_mutex[index] = 0;
+                self.recompute_priorities();
             }
             return Ok(MutexWaitOutcome::TimedOut);
         }
@@ -470,9 +561,10 @@ impl<const N: usize> PreemptScheduler<N> {
     ///
     /// Only the owner may unlock. If tasks are waiting, ownership is handed to
     /// the highest-priority waiter (lowest task ID on ties), which becomes
-    /// `Ready`; the old owner's effective priority returns to its base
-    /// priority. The caller must switch to the handed-off task when
-    /// [`UnlockOutcome::HandedOff`] is returned.
+    /// `Ready`. The old owner's effective priority is recomputed from any
+    /// other mutexes it still holds, so unlocking an inner mutex does not drop
+    /// inheritance that belongs to an outer held mutex. The caller must switch
+    /// to the handed-off task when [`UnlockOutcome::HandedOff`] is returned.
     pub fn unlock_mutex(&mut self, mutex: &MutexState) -> Result<UnlockOutcome, MutexError> {
         self.unlock_mutex_in(mutex, ExecutionContext::Thread)
     }
@@ -500,29 +592,40 @@ impl<const N: usize> PreemptScheduler<N> {
             return Err(MutexError::NotOwner);
         }
 
+        let key = Self::mutex_key(mutex);
+        if !self.remove_held_mutex(index, key) {
+            return Err(MutexError::NotOwner);
+        }
         mutex.set_owner(None);
-        self.holds_mutex[index] = false;
-        self.effective_priority[index] = self.base_priority[index];
+        self.waiting_on_mutex[index] = 0;
 
         let waiters = mutex.waiters();
         let Some(next) = self.pick_waiter(waiters) else {
             // Remove any stale waiter bits for unregistered/non-waiting slots.
             mutex.clear_waiters();
+            self.recompute_priorities();
             return Ok(UnlockOutcome::Unlocked);
         };
         mutex.remove_waiter(next);
         mutex.set_owner(Some(next));
         let next_index = next.index();
-        self.holds_mutex[next_index] = true;
-        self.effective_priority[next_index] = self.base_priority[next_index];
+        if !self.add_held_mutex(next_index, key) {
+            // The waiter cannot hold another mutex; undo the handoff.
+            mutex.set_owner(None);
+            mutex.clear_waiters();
+            self.recompute_priorities();
+            return Ok(UnlockOutcome::Unlocked);
+        }
+        self.waiting_on_mutex[next_index] = 0;
         if !self.schedule.wake_blocked(next) {
             // The recorded waiter was not actually blocked; undo the handoff.
             mutex.set_owner(None);
-            self.holds_mutex[next_index] = false;
+            self.remove_held_mutex(next_index, key);
             mutex.clear_waiters();
+            self.recompute_priorities();
             return Ok(UnlockOutcome::Unlocked);
         }
-        self.refresh_owner_priority(mutex);
+        self.recompute_priorities();
         Ok(UnlockOutcome::HandedOff(next))
     }
 
@@ -1020,14 +1123,15 @@ impl<const N: usize> PreemptScheduler<N> {
     /// Returns whether the current task may exit and release its slot.
     ///
     /// A task may exit only while `Running` and owning no mutex. This keeps
-    /// mutex waiters and priority inheritance from being orphaned.
+    /// mutex waiters and priority inheritance from being orphaned, including
+    /// when any nested mutex is still held.
     pub fn can_exit_current(&self) -> Result<(), TaskExitError> {
         let current = self.current.ok_or(TaskExitError::InvalidTask)?;
         let index = current.index();
         if index >= N || self.schedule.state(current) != Some(TaskState::Running) {
             return Err(TaskExitError::InvalidTask);
         }
-        if self.holds_mutex[index] {
+        if self.held_mutex_count[index] != 0 {
             return Err(TaskExitError::HoldsMutex);
         }
         if self.event_wait_mask[index] != 0 {
@@ -1046,7 +1150,7 @@ impl<const N: usize> PreemptScheduler<N> {
         self.stacks[index] = None;
         self.base_priority[index] = DEFAULT_PRIORITY;
         self.effective_priority[index] = DEFAULT_PRIORITY;
-        self.holds_mutex[index] = false;
+        self.clear_held_mutexes(index);
         self.event_wait_mask[index] = 0;
         self.event_wait_mode[index] = EventWaitMode::Any;
         self.event_wait_satisfied[index] = false;
@@ -1493,7 +1597,7 @@ mod tests {
     }
 
     #[test]
-    fn mutex_rejects_recursive_nested_non_owner_and_interrupt_operations() {
+    fn mutex_supports_nested_locks_and_rejects_depth_recursive_and_context_errors() {
         let mut scheduler = PreemptScheduler::<2>::new();
         let first = scheduler
             .register(0x1000, bounds(0), LOWEST_PRIORITY)
@@ -1502,20 +1606,47 @@ mod tests {
             .register(0x2000, bounds(0), LOWEST_PRIORITY)
             .unwrap();
         let mutex = MutexState::new();
-        let other = MutexState::new();
+        let second_mutex = MutexState::new();
+        let third_mutex = MutexState::new();
+        let fourth_mutex = MutexState::new();
+        let fifth_mutex = MutexState::new();
 
         assert_eq!(scheduler.start().unwrap().0, first);
         assert_eq!(scheduler.lock_mutex(&mutex), Ok(LockOutcome::Acquired));
+        assert_eq!(scheduler.holds_mutex(first), Some(true));
+        assert_eq!(scheduler.held_mutex_count(first), Some(1));
 
         assert_eq!(scheduler.lock_mutex(&mutex), Err(MutexError::RecursiveLock));
-        assert_eq!(scheduler.lock_mutex(&other), Err(MutexError::NestedLock));
-        assert_eq!(scheduler.unlock_mutex(&other), Err(MutexError::NotOwner));
-        assert!(!other.is_locked());
-        assert_eq!(mutex.owner(), Some(first));
+        assert_eq!(
+            scheduler.lock_mutex(&second_mutex),
+            Ok(LockOutcome::Acquired)
+        );
+        assert_eq!(
+            scheduler.lock_mutex(&third_mutex),
+            Ok(LockOutcome::Acquired)
+        );
+        assert_eq!(
+            scheduler.lock_mutex(&fourth_mutex),
+            Ok(LockOutcome::Acquired)
+        );
+        assert_eq!(scheduler.held_mutex_count(first), Some(4));
+        assert_eq!(
+            scheduler.lock_mutex(&fourth_mutex),
+            Err(MutexError::RecursiveLock)
+        );
+        assert_eq!(
+            scheduler.lock_mutex(&fifth_mutex),
+            Err(MutexError::NestedLock)
+        );
+        assert!(!fifth_mutex.is_locked());
+        assert_eq!(
+            scheduler.unlock_mutex(&fifth_mutex),
+            Err(MutexError::NotOwner)
+        );
 
         // Interrupt context cannot lock or unlock, even for the owner.
         assert_eq!(
-            scheduler.lock_mutex_in(&other, ExecutionContext::Interrupt),
+            scheduler.lock_mutex_in(&fifth_mutex, ExecutionContext::Interrupt),
             Err(MutexError::InterruptContext)
         );
         assert_eq!(
@@ -1523,9 +1654,9 @@ mod tests {
             Err(MutexError::InterruptContext)
         );
         // Urgent interrupt context reports a distinct error and also leaves
-        // the mutex and scheduler unchanged.
+        // the mutexes and scheduler unchanged.
         assert_eq!(
-            scheduler.lock_mutex_in(&other, ExecutionContext::Urgent),
+            scheduler.lock_mutex_in(&fifth_mutex, ExecutionContext::Urgent),
             Err(MutexError::UrgentContext)
         );
         assert_eq!(
@@ -1533,9 +1664,26 @@ mod tests {
             Err(MutexError::UrgentContext)
         );
         assert_eq!(mutex.owner(), Some(first));
-        assert!(!other.is_locked());
+        assert!(!fifth_mutex.is_locked());
+        assert_eq!(scheduler.held_mutex_count(first), Some(4));
 
+        assert_eq!(
+            scheduler.unlock_mutex(&fourth_mutex),
+            Ok(UnlockOutcome::Unlocked)
+        );
+        assert_eq!(scheduler.held_mutex_count(first), Some(3));
+        assert_eq!(scheduler.holds_mutex(first), Some(true));
+        assert_eq!(
+            scheduler.unlock_mutex(&third_mutex),
+            Ok(UnlockOutcome::Unlocked)
+        );
+        assert_eq!(
+            scheduler.unlock_mutex(&second_mutex),
+            Ok(UnlockOutcome::Unlocked)
+        );
         assert_eq!(scheduler.unlock_mutex(&mutex), Ok(UnlockOutcome::Unlocked));
+        assert_eq!(scheduler.held_mutex_count(first), Some(0));
+        assert_eq!(scheduler.holds_mutex(first), Some(false));
         assert_eq!(scheduler.unlock_mutex(&mutex), Err(MutexError::NotOwner));
 
         // A second task cannot unlock a mutex it does not own.
@@ -1550,6 +1698,215 @@ mod tests {
         );
         assert_eq!(scheduler.unlock_mutex(&mutex), Err(MutexError::NotOwner));
         assert_eq!(mutex.owner(), Some(second));
+    }
+
+    #[test]
+    fn nested_mutex_inheritance_propagates_through_chain_and_unwinds() {
+        let mut scheduler = PreemptScheduler::<4>::new();
+        let low = scheduler
+            .register(0x1000, bounds(0), LOWEST_PRIORITY)
+            .unwrap();
+        let mid = scheduler.register(0x2000, bounds(0), 1).unwrap();
+        let noise = scheduler.register(0x3000, bounds(0), 2).unwrap();
+        let high = scheduler.register(0x4000, bounds(0), 3).unwrap();
+        let outer = MutexState::new();
+        let inner = MutexState::new();
+
+        // HIGH, NOISE, and MID sleep so LOW can acquire the outer mutex.
+        assert_eq!(scheduler.start().unwrap().0, high);
+        assert_eq!(
+            scheduler
+                .switch(0x4F00, TaskAction::Sleep { ticks: 5 }, 0)
+                .unwrap()
+                .0,
+            noise
+        );
+        assert_eq!(
+            scheduler
+                .switch(0x3F00, TaskAction::Sleep { ticks: 10 }, 0)
+                .unwrap()
+                .0,
+            mid
+        );
+        assert_eq!(
+            scheduler
+                .switch(0x2F00, TaskAction::Sleep { ticks: 2 }, 0)
+                .unwrap()
+                .0,
+            low
+        );
+        assert_eq!(scheduler.lock_mutex(&outer), Ok(LockOutcome::Acquired));
+        assert_eq!(scheduler.held_mutex_count(low), Some(1));
+
+        // At tick 2 MID wakes, acquires the inner mutex, then blocks on the
+        // outer mutex held by LOW. LOW inherits MID's base priority (1).
+        assert_eq!(
+            scheduler.switch(0x0F00, TaskAction::Yield, 2).unwrap().0,
+            mid
+        );
+        assert_eq!(scheduler.lock_mutex(&inner), Ok(LockOutcome::Acquired));
+        assert_eq!(scheduler.lock_mutex(&outer), Ok(LockOutcome::Blocked));
+        assert_eq!(scheduler.held_mutex_count(mid), Some(1));
+        assert_eq!(scheduler.effective_priority(mid), Some(1));
+        assert_eq!(scheduler.effective_priority(low), Some(1));
+        assert_eq!(scheduler.switch_blocked(0x2E00, 2).unwrap().0, low);
+
+        // At tick 5 HIGH wakes and blocks on the inner mutex held by MID.
+        // HIGH's priority must pass through MID to LOW so LOW outranks NOISE.
+        assert_eq!(
+            scheduler.switch(0x0E00, TaskAction::Yield, 5).unwrap().0,
+            high
+        );
+        assert_eq!(scheduler.lock_mutex(&inner), Ok(LockOutcome::Blocked));
+        assert_eq!(scheduler.effective_priority(high), Some(3));
+        assert_eq!(scheduler.effective_priority(mid), Some(3));
+        assert_eq!(scheduler.effective_priority(low), Some(3));
+        assert_eq!(scheduler.effective_priority(noise), Some(2));
+        assert_eq!(scheduler.switch_blocked(0x4E00, 5).unwrap().0, low);
+
+        // At tick 10 NOISE becomes ready, but LOW's transitive boost keeps it
+        // running ahead of NOISE until it releases the outer mutex.
+        assert_eq!(
+            scheduler.switch(0x0E00, TaskAction::Yield, 10).unwrap().0,
+            low
+        );
+        assert_eq!(
+            scheduler.unlock_mutex(&outer),
+            Ok(UnlockOutcome::HandedOff(mid))
+        );
+        assert_eq!(scheduler.held_mutex_count(low), Some(0));
+        assert_eq!(scheduler.effective_priority(low), Some(0));
+        assert_eq!(scheduler.held_mutex_count(mid), Some(2));
+        assert_eq!(scheduler.effective_priority(mid), Some(3));
+        assert_eq!(
+            scheduler.switch(0x0D00, TaskAction::Yield, 10).unwrap().0,
+            mid
+        );
+
+        // MID unlocks the outer mutex first; it still inherits from HIGH
+        // through the inner mutex until that handoff completes.
+        assert_eq!(scheduler.unlock_mutex(&outer), Ok(UnlockOutcome::Unlocked));
+        assert_eq!(scheduler.held_mutex_count(mid), Some(1));
+        assert_eq!(scheduler.effective_priority(mid), Some(3));
+        assert_eq!(
+            scheduler.unlock_mutex(&inner),
+            Ok(UnlockOutcome::HandedOff(high))
+        );
+        assert_eq!(scheduler.held_mutex_count(mid), Some(0));
+        assert_eq!(scheduler.effective_priority(mid), Some(1));
+        assert_eq!(scheduler.held_mutex_count(high), Some(1));
+        assert_eq!(
+            scheduler.switch(0x2D00, TaskAction::Yield, 10).unwrap().0,
+            high
+        );
+        assert_eq!(scheduler.unlock_mutex(&inner), Ok(UnlockOutcome::Unlocked));
+        assert_eq!(scheduler.held_mutex_count(high), Some(0));
+        assert_eq!(
+            scheduler
+                .switch(0x4D00, TaskAction::Sleep { ticks: 1 }, 10)
+                .unwrap()
+                .0,
+            noise
+        );
+    }
+
+    #[test]
+    fn nested_mutex_timeout_unwinds_inheritance_level_by_level() {
+        let mut scheduler = PreemptScheduler::<3>::new();
+        let low = scheduler
+            .register(0x1000, bounds(0), LOWEST_PRIORITY)
+            .unwrap();
+        let mid = scheduler.register(0x2000, bounds(0), 1).unwrap();
+        let high = scheduler.register(0x3000, bounds(0), 2).unwrap();
+        let outer = MutexState::new();
+        let inner = MutexState::new();
+
+        assert_eq!(scheduler.start().unwrap().0, high);
+        assert_eq!(
+            scheduler
+                .switch(0x3F00, TaskAction::Sleep { ticks: 5 }, 0)
+                .unwrap()
+                .0,
+            mid
+        );
+        assert_eq!(
+            scheduler
+                .switch(0x2F00, TaskAction::Sleep { ticks: 2 }, 0)
+                .unwrap()
+                .0,
+            low
+        );
+        assert_eq!(scheduler.lock_mutex(&outer), Ok(LockOutcome::Acquired));
+        assert_eq!(
+            scheduler.switch(0x0F00, TaskAction::Yield, 2).unwrap().0,
+            mid
+        );
+        assert_eq!(scheduler.lock_mutex(&inner), Ok(LockOutcome::Acquired));
+        assert_eq!(
+            scheduler.lock_mutex_until(&outer, ExecutionContext::Thread, Some(20), 2),
+            Ok(LockOutcome::Blocked)
+        );
+        assert_eq!(scheduler.effective_priority(low), Some(1));
+        assert_eq!(scheduler.switch_blocked(0x2E00, 2).unwrap().0, low);
+
+        assert_eq!(
+            scheduler.switch(0x0E00, TaskAction::Yield, 5).unwrap().0,
+            high
+        );
+        assert_eq!(
+            scheduler.lock_mutex_until(&inner, ExecutionContext::Thread, Some(10), 5),
+            Ok(LockOutcome::Blocked)
+        );
+        assert_eq!(scheduler.effective_priority(mid), Some(2));
+        assert_eq!(scheduler.effective_priority(low), Some(2));
+        assert_eq!(scheduler.switch_blocked(0x3E00, 5).unwrap().0, low);
+
+        // HIGH times out on the inner mutex at tick 10. MID keeps its base
+        // priority, and that base priority still reaches LOW through the
+        // outer mutex wait.
+        assert_eq!(
+            scheduler.switch(0x0E00, TaskAction::Yield, 10).unwrap().0,
+            high
+        );
+        assert_eq!(
+            scheduler.finish_mutex_wait(&inner, ExecutionContext::Thread, Some(10), 10),
+            Ok(MutexWaitOutcome::TimedOut)
+        );
+        assert_eq!(scheduler.effective_priority(high), Some(2));
+        assert_eq!(scheduler.effective_priority(mid), Some(1));
+        assert_eq!(scheduler.effective_priority(low), Some(1));
+        assert_eq!(scheduler.state(mid), Some(TaskState::Waiting));
+        assert_eq!(scheduler.state(low), Some(TaskState::Ready));
+
+        // MID then times out on the outer mutex at tick 20, so LOW drops back
+        // to its base priority and can be unlocked without a waiter.
+        assert_eq!(
+            scheduler
+                .switch(0x3D00, TaskAction::Sleep { ticks: 100 }, 10)
+                .unwrap()
+                .0,
+            low
+        );
+        assert_eq!(
+            scheduler.switch(0x0E00, TaskAction::Yield, 20).unwrap().0,
+            mid
+        );
+        assert_eq!(
+            scheduler.finish_mutex_wait(&outer, ExecutionContext::Thread, Some(20), 20),
+            Ok(MutexWaitOutcome::TimedOut)
+        );
+        assert_eq!(scheduler.effective_priority(mid), Some(1));
+        assert_eq!(scheduler.effective_priority(low), Some(0));
+        assert_eq!(scheduler.held_mutex_count(mid), Some(1));
+        assert_eq!(
+            scheduler
+                .switch(0x2D00, TaskAction::Sleep { ticks: 1 }, 20)
+                .unwrap()
+                .0,
+            low
+        );
+        assert_eq!(scheduler.unlock_mutex(&outer), Ok(UnlockOutcome::Unlocked));
+        assert_eq!(scheduler.held_mutex_count(low), Some(0));
     }
 
     #[test]

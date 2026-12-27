@@ -171,7 +171,7 @@ Notes:
 - In the preemptive images, `.bss` additionally holds the static task stacks
   (8192 bytes for two tasks; 4096 bytes for the single executor task in
   `qemu-async-exec`; 16384 bytes for the four tasks in `qemu-preempt-priority`;
-  12288 bytes for the three tasks in `qemu-preempt-mutex`; 20480 bytes for the
+  16384 bytes for the four tasks in `qemu-preempt-mutex`; 20480 bytes for the
   five tasks in `nano-rx`), the 1 KiB idle stack, and small atomic
   scenario/progress state (wake/delta tables, error masks, canary address,
   completion flags, and the queue images' message queues). `nano-rx` also
@@ -239,6 +239,23 @@ in `target/build-item3.log`; the item 9 final measurement pass refreshes the
 complete tables. QEMU execution status for all images remains **NOT RUN**
 (`qemu-system-arm` is not installed); no runtime or real-time claim is made.
 
+## v1.0 item 4 measurements (host static image check, QEMU NOT RUN)
+
+Nested mutex ownership and transitive priority inheritance add per-slot
+held-mutex and wait-edge fields inside the existing runtime cell (no heap, no
+change to the 2-word C mutex object). After item 4, `tools/build.ps1` built and
+verified all 15 images:
+
+| Image | Flash (`.bin`) | Static RAM (`.data` + `.bss`) | Notes |
+| --- | ---: | ---: | --- |
+| `nano-rx` | 28616 (`0x6FC8`) | 22716 (`.data=116`, `.bss=22600`) | Product image |
+| `qemu-preempt-mutex` | 24148 (`0x5E54`) | 18384 (`.data=140`, `.bss=18244`) | Four 4 KiB task stacks |
+| `qemu-capi` | 25788 (`0x64BC`) | 10980 (`.data=108`, `.bss=10872`) | C ABI and C demo |
+
+Full numbers and SHA-256 hashes are in `target/build-item4.log`; item 9
+refreshes the complete tables. QEMU execution status remains **NOT RUN**
+(`qemu-system-arm` is not installed); no runtime or real-time claim is made.
+
 ## Timing and runtime behavior
 
 **No runtime benchmark has been executed.** In particular:
@@ -301,12 +318,14 @@ and HIGH second while the idle task runs `WFI` in between. The scenario's
 300-tick watchdog is nominal virtual time. These are expected virtual-time
 behaviors, not measurements.
 
-`qemu-preempt-mutex` uses the same 1 ms tick. HIGH sleeps 4 ticks, MID sleeps 2
-ticks, and LOW holds the mutex until HIGH blocks on it. Once HIGH blocks,
-priority inheritance makes LOW runnable at HIGH's priority, so LOW unlocks and
-hands the mutex to HIGH before MID can run. The image's 300-tick watchdog is
-nominal virtual time. These are expected virtual-time behaviors, not
-measurements.
+`qemu-preempt-mutex` uses the same 1 ms tick for its phase-1 inheritance check:
+HIGH sleeps 4 ticks, MID sleeps 2 ticks, and LOW holds the mutex until HIGH
+blocks on it. Once HIGH blocks, priority inheritance makes LOW runnable at
+HIGH's priority, so LOW unlocks and hands the mutex to HIGH before MID can run.
+Phase 2 forms a nested ownership chain with NOISE spinning ready; the
+transitive boost is checked through `task_info` snapshots rather than timing.
+The image's 300-tick watchdog is nominal virtual time. These are expected
+virtual-time behaviors, not measurements.
 
 `qemu-preempt-queue` uses the same 1 ms tick. HIGH blocks on an empty 2-message
 queue, LOW sends and wakes it, and HIGH sleeps 3 ticks while LOW fills the
