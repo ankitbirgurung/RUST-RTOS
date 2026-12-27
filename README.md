@@ -2,7 +2,7 @@
 
 NANO-RX is a minimal `#![no_std]` Rust RTOS. This repository contains **one
 firmware target** (the QEMU MPS2 AN386 in [`firmware/`](firmware/)) built as
-seven images:
+eight images:
 
 > **The firmware images to run are:**
 >
@@ -14,6 +14,7 @@ seven images:
 > target\firmware\qemu-preempt-overflow.elf   stack-overflow canary detection
 > target\firmware\qemu-preempt-priority.elf   fixed-priority preemption test
 > target\firmware\qemu-preempt-mutex.elf      blocking mutex with priority inheritance
+> target\firmware\qemu-preempt-queue.elf      blocking queue and ISR-safe send test
 > ```
 >
 > Build them with `tools/build.ps1` and run them with `qemu-system-arm`. The
@@ -34,13 +35,13 @@ the Arm `thumbv7em-none-eabihf` target.
 | Check | Status |
 | --- | --- |
 | `cargo fmt --all -- --check` | Passes |
-| `cargo test --workspace --locked` | Passes: 92 host tests (56 kernel unit + 36 integration) |
+| `cargo test --workspace --locked` | Passes: 97 host tests (61 kernel unit + 36 integration) |
 | `cargo clippy --workspace --release --locked -- -D warnings` | Passes |
-| Target clippy for the firmware | Passes (all seven binaries) |
-| `tools/build.ps1` | Passes: builds and verifies `qemu-m3`, `qemu-preempt-yield`, `qemu-preempt-slice`, `qemu-preempt-sleep`, `qemu-preempt-overflow`, `qemu-preempt-priority`, and `qemu-preempt-mutex` |
+| Target clippy for the firmware | Passes (all eight binaries) |
+| `tools/build.ps1` | Passes: builds and verifies `qemu-m3`, `qemu-preempt-yield`, `qemu-preempt-slice`, `qemu-preempt-sleep`, `qemu-preempt-overflow`, `qemu-preempt-priority`, `qemu-preempt-mutex`, and `qemu-preempt-queue` |
 | `tests/verify_image.ps1` | Passes for all built `target\firmware\*.{elf,bin}` |
-| `PendSV`/`SVCall` disassembly | Inspected with `llvm-objdump` in `qemu-preempt-sleep.elf`, `qemu-preempt-overflow.elf`, and `qemu-preempt-priority.elf`; frame save/restore, BASEPRI start sequence, outgoing-stack canary/PSP checks, and priority selection path confirmed |
-| Execution in QEMU | **NOT RUN** here (`qemu-system-arm` is not installed). User-reported external QEMU 8.2.2 run: `qemu-m3`, `qemu-preempt-yield`, `qemu-preempt-slice`, `qemu-preempt-sleep` pass. `qemu-preempt-overflow`, `qemu-preempt-priority`, and `qemu-preempt-mutex` were added later and are **NOT RUN** externally. |
+| `PendSV`/`SVCall` disassembly | Inspected with `llvm-objdump` in `qemu-preempt-sleep.elf`, `qemu-preempt-overflow.elf`, `qemu-preempt-priority.elf`, and `qemu-preempt-mutex.elf`; frame save/restore, BASEPRI start sequence, outgoing-stack canary/PSP checks, and priority selection path confirmed |
+| Execution in QEMU | **NOT RUN** here (`qemu-system-arm` is not installed). User-reported external QEMU 8.2.2 run: `qemu-m3`, `qemu-preempt-yield`, `qemu-preempt-slice`, `qemu-preempt-sleep` pass. `qemu-preempt-overflow`, `qemu-preempt-priority`, `qemu-preempt-mutex`, and `qemu-preempt-queue` were added later and are **NOT RUN** externally. |
 | Physical hardware | **Not applicable** — no hardware target is kept in this repository |
 
 The host tests execute on the x86_64 host. Target compilation only builds and
@@ -60,21 +61,21 @@ cargo fmt --all -- --check
 cargo test --workspace --locked
 cargo clippy --workspace --release --locked -- -D warnings
 
-# Build and verify all seven QEMU firmware images.
-# Output: target\firmware\{qemu-m3,qemu-preempt-yield,qemu-preempt-slice,qemu-preempt-sleep,qemu-preempt-overflow,qemu-preempt-priority,qemu-preempt-mutex}.elf
+# Build and verify all eight QEMU firmware images.
+# Output: target\firmware\{qemu-m3,qemu-preempt-yield,qemu-preempt-slice,qemu-preempt-sleep,qemu-preempt-overflow,qemu-preempt-priority,qemu-preempt-mutex,qemu-preempt-queue}.elf
 # (run the .elf files) and matching .bin files (inspection only).
 powershell -NoProfile -ExecutionPolicy Bypass -File .\tools\build.ps1
 ```
 
 ### Run in QEMU manually
 
-Use the same QEMU flags for any of the seven ELF files, for example:
+Use the same QEMU flags for any of the eight ELF files, for example:
 
 ```powershell
 qemu-system-arm -machine mps2-an386 -cpu cortex-m4 -display none -serial stdio -monitor none -semihosting-config enable=on,target=native -icount shift=0,sleep=off -kernel target\firmware\qemu-m3.elf
 ```
 
-Or use the harness, which runs all seven images, applies a per-image timeout,
+Or use the harness, which runs all eight images, applies a per-image timeout,
 continues after a failure, checks each output and exit code, and writes
 `target\qemu-results.log`:
 
@@ -134,13 +135,18 @@ scenario summary and final marker:
   releases the lock and hands it to HIGH before MID can run, and the image also
   checks recursive/nested lock errors, non-owner unlock, and interrupt-context
   errors; final marker `QEMU-PREEMPT-MUTEX RESULT: PASS`.
+- `qemu-preempt-queue`: HIGH (2) receives and LOW (0) sends through a fixed
+  2-message queue. The scenario checks blocking receive from an empty queue,
+  blocking send to a full queue, and non-blocking Timer0 interrupt sends (both
+  the full-queue error path and waking a blocked receiver); final marker
+  `QEMU-PREEMPT-QUEUE RESULT: PASS`.
 
 Every image exits 0 only if its self-tests and scenario checks pass. These
 outputs have **not** been observed in this environment because QEMU is not
 installed. The user reported that `qemu-m3`, `qemu-preempt-yield`,
 `qemu-preempt-slice`, and `qemu-preempt-sleep` pass in an external QEMU 8.2.2
-run; `qemu-preempt-overflow`, `qemu-preempt-priority`, and
-`qemu-preempt-mutex` have not been run externally.
+run; `qemu-preempt-overflow`, `qemu-preempt-priority`, `qemu-preempt-mutex`,
+and `qemu-preempt-queue` have not been run externally.
 
 ## Repository layout
 
@@ -157,6 +163,7 @@ run; `qemu-preempt-overflow`, `qemu-preempt-priority`, and
 |       |-- scheduler.rs       Pure Schedule state + cooperative task storage
 |       |-- preempt.rs         Safe preemptive scheduler state (Schedule + SPs/bounds/priorities/mutex blocking)
 |       |-- mutex.rs           Mutex owner/waiter state and error types
+|       |-- queue.rs           Fixed-size message queue state and error types
 |       |-- stack.rs           Stack bounds, canary, and overflow-check helpers
 |       |-- context.rs         Safe Cortex-M initial stack frame builder
 |       |-- executor.rs        Cooperative executor, idle loop, step/run
@@ -193,14 +200,15 @@ run; `qemu-preempt-overflow`, `qemu-preempt-priority`, and
 |       |-- bin/qemu-preempt-sleep.rs  Preemptive sleep/wake and idle-WFI test image
 |       |-- bin/qemu-preempt-overflow.rs  Stack-overflow canary-detection test image
 |       |-- bin/qemu-preempt-priority.rs  Fixed-priority preemption test image
-|       `-- bin/qemu-preempt-mutex.rs     Blocking mutex priority-inheritance test image
+|       |-- bin/qemu-preempt-mutex.rs     Blocking mutex priority-inheritance test image
+|       `-- bin/qemu-preempt-queue.rs     Blocking queue and ISR-safe send test image
 |-- tests/
 |   |-- README.md
 |   |-- verify_image.ps1       Host-only ELF/BIN structural checks
 |   `-- runtime/               Host integration tests for the kernel
 |-- tools/
-|   |-- build.ps1              Builds and verifies all seven QEMU images
-|   |-- test_qemu.ps1          Runs all seven images under QEMU, saves qemu-results.log
+|   |-- build.ps1              Builds and verifies all eight QEMU images
+|   |-- test_qemu.ps1          Runs all eight images under QEMU, saves qemu-results.log
 |   `-- common.ps1             Tool lookup helpers
 |-- README.md
 |-- ARCHITECTURE.md
@@ -211,7 +219,7 @@ run; `qemu-preempt-overflow`, `qemu-preempt-priority`, and
 
 ## Firmware behavior
 
-All seven images run on the QEMU `mps2-an386` machine and share the boot path:
+All eight images run on the QEMU `mps2-an386` machine and share the boot path:
 
 1. `cortex-m-rt` initializes `.data`/`.bss`, enables the FPU, and calls `main`.
 2. `cortex_m_arch::boot::init()` sets VTOR, enables configurable fault
@@ -262,6 +270,13 @@ Then each image runs its own scenario:
   the mutex to HIGH before MID runs; the image checks the event order, loop
   counters, recursive/nested/non-owner/interrupt-context errors, completion,
   and self-tests, then prints `QEMU-PREEMPT-MUTEX RESULT: PASS`/`FAIL`.
+- `qemu-preempt-queue`: spawns LOW (0) and HIGH (2) tasks sharing a 2-message
+  queue. HIGH blocks receiving; LOW sends and wakes HIGH, sleeps, fills the
+  queue, triggers a Timer0 interrupt whose non-blocking send returns `Full`,
+  then blocks sending; HIGH wakes and dequeues, LOW retries successfully, and a
+  second Timer0 interrupt send wakes HIGH with the final message. Blocking queue
+  calls from interrupt context must return `InterruptContext`. It prints
+  `QEMU-PREEMPT-QUEUE RESULT: PASS`/`FAIL` and exits 0/1.
 
 All images exit through semihosting with status 0 on pass and 1 on failure.
 
@@ -312,7 +327,9 @@ after the fact and does not prevent it. Preemptive tasks also have a blocking
 mutex with priority inheritance: only the owner can unlock, the
 highest-priority waiter receives ownership and runs next, and recursive
 locking, nested locking, and lock/unlock from interrupt context return errors.
-There is still no heap, filesystem, networking, or bootloader.
+Preemptive tasks also have a fixed-size message queue with blocking send and
+receive and a non-blocking send safe from an interrupt. There is still no heap,
+filesystem, networking, or bootloader.
 
 ## Documentation map
 

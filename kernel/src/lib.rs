@@ -16,6 +16,7 @@ pub mod mutex;
 pub mod notification;
 pub mod platform;
 pub mod preempt;
+pub mod queue;
 pub mod scheduler;
 pub mod selftest;
 pub mod stack;
@@ -33,6 +34,7 @@ pub use mutex::{
 pub use notification::IrqSignal;
 pub use platform::Platform;
 pub use preempt::PreemptScheduler;
+pub use queue::{MessageQueue, QueueError, ReceiveOutcome, SendOutcome, MAX_QUEUE_WAITERS};
 pub use scheduler::Schedule;
 pub use stack::{StackBounds, StackCheckError, IDLE_TASK_ID, STACK_CANARY};
 pub use task::{Task, TaskAction, TaskContext, TaskId, TaskState};

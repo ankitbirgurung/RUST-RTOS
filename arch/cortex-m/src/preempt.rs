@@ -14,6 +14,7 @@ use kernel::context::write_initial_frame;
 use kernel::diag::{ErrorCode, KernelError, DIAGNOSTICS};
 use kernel::mutex::{ExecutionContext, LockOutcome, MutexState, UnlockOutcome};
 use kernel::preempt::PreemptScheduler;
+use kernel::queue::{MessageQueue, ReceiveOutcome, SendOutcome};
 use kernel::scheduler::RegisterError;
 use kernel::stack::{StackBounds, IDLE_TASK_ID, MIN_STACK_WORDS, STACK_CANARY};
 use kernel::task::{TaskAction, TaskId};
@@ -23,6 +24,7 @@ use crate::fault;
 
 pub use kernel::mutex::MutexError;
 pub use kernel::preempt::{Priority, DEFAULT_PRIORITY, LOWEST_PRIORITY};
+pub use kernel::queue::QueueError;
 
 /// Action applied by the next `PendSV` switch.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -346,6 +348,164 @@ impl Mutex {
 }
 
 impl Default for Mutex {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+/// Fixed-capacity message queue for preemptive tasks.
+///
+/// The queue holds at most `CAP` `u32` messages and uses no heap. `send` and
+/// `receive` block the calling task when the queue is full or empty and must be
+/// called from task context. `send_from_isr` (and `try_send`) is non-blocking
+/// and safe from an interrupt handler: it returns [`QueueError::Full`] if the
+/// queue is full and otherwise wakes the highest-priority blocked receiver.
+///
+/// Every operation runs through the runtime's PRIMASK critical section, so a
+/// queue send from an interrupt cannot race with thread-context or PendSV
+/// accesses to scheduler state.
+pub struct Queue<const CAP: usize> {
+    state: MessageQueue<CAP>,
+}
+
+impl<const CAP: usize> Queue<CAP> {
+    /// Creates an empty queue.
+    pub const fn new() -> Self {
+        Self {
+            state: MessageQueue::new(),
+        }
+    }
+
+    /// Returns the maximum number of messages the queue can hold.
+    pub const fn capacity(&self) -> usize {
+        CAP
+    }
+
+    /// Returns the number of messages currently queued.
+    pub fn len(&self) -> u32 {
+        self.state.len()
+    }
+
+    /// Returns whether the queue is empty.
+    pub fn is_empty(&self) -> bool {
+        self.state.is_empty()
+    }
+
+    /// Returns whether the queue is full.
+    pub fn is_full(&self) -> bool {
+        self.state.is_full()
+    }
+
+    /// Returns the number of tasks blocked waiting to send.
+    pub fn send_waiter_count(&self) -> u32 {
+        self.state.send_waiters().count_ones()
+    }
+
+    /// Returns the number of tasks blocked waiting to receive.
+    pub fn receive_waiter_count(&self) -> u32 {
+        self.state.receive_waiters().count_ones()
+    }
+
+    /// Sends a message, blocking the calling task while the queue is full.
+    ///
+    /// Must be called from task context; interrupt context returns
+    /// [`QueueError::InterruptContext`].
+    pub fn send(&self, value: u32) -> Result<(), QueueError> {
+        if in_interrupt() {
+            return Err(QueueError::InterruptContext);
+        }
+        loop {
+            let outcome = cortex_m::interrupt::free(|_| {
+                with_runtime(|runtime| {
+                    match runtime
+                        .scheduler
+                        .queue_send(&self.state, value, ExecutionContext::Thread)
+                    {
+                        Ok(SendOutcome::Sent { woke_receiver }) => {
+                            if woke_receiver {
+                                pend_action_locked(runtime, PendingAction::Task(TaskAction::Yield));
+                            }
+                            Ok(true)
+                        }
+                        Ok(SendOutcome::Blocked) => {
+                            pend_action_locked(runtime, PendingAction::Block);
+                            Ok(false)
+                        }
+                        Err(error) => Err(error),
+                    }
+                })
+            });
+            match outcome {
+                Ok(true) => return Ok(()),
+                Ok(false) => continue,
+                Err(error) => return Err(error),
+            }
+        }
+    }
+
+    /// Receives a message, blocking the calling task while the queue is empty.
+    ///
+    /// Must be called from task context; interrupt context returns
+    /// [`QueueError::InterruptContext`].
+    pub fn receive(&self) -> Result<u32, QueueError> {
+        if in_interrupt() {
+            return Err(QueueError::InterruptContext);
+        }
+        loop {
+            let outcome = cortex_m::interrupt::free(|_| {
+                with_runtime(|runtime| {
+                    match runtime
+                        .scheduler
+                        .queue_receive(&self.state, ExecutionContext::Thread)
+                    {
+                        Ok(ReceiveOutcome::Received { value, woke_sender }) => {
+                            if woke_sender {
+                                pend_action_locked(runtime, PendingAction::Task(TaskAction::Yield));
+                            }
+                            Ok(Some(value))
+                        }
+                        Ok(ReceiveOutcome::Blocked) => {
+                            pend_action_locked(runtime, PendingAction::Block);
+                            Ok(None)
+                        }
+                        Err(error) => Err(error),
+                    }
+                })
+            });
+            match outcome {
+                Ok(Some(value)) => return Ok(value),
+                Ok(None) => continue,
+                Err(error) => return Err(error),
+            }
+        }
+    }
+
+    /// Non-blocking send that is safe from an interrupt handler.
+    ///
+    /// Returns [`QueueError::Full`] if the queue is full, without changing task
+    /// state. On success, if a receiver was blocked it is made ready and a
+    /// switch is pended so it can run after the interrupt returns.
+    pub fn send_from_isr(&self, value: u32) -> Result<(), QueueError> {
+        self.try_send(value)
+    }
+
+    /// Non-blocking send usable from thread or interrupt context.
+    ///
+    /// Returns [`QueueError::Full`] if the queue is full.
+    pub fn try_send(&self, value: u32) -> Result<(), QueueError> {
+        cortex_m::interrupt::free(|_| {
+            with_runtime(|runtime| {
+                let woke_receiver = runtime.scheduler.queue_try_send(&self.state, value)?;
+                if woke_receiver {
+                    pend_action_locked(runtime, PendingAction::Task(TaskAction::Yield));
+                }
+                Ok(())
+            })
+        })
+    }
+}
+
+impl<const CAP: usize> Default for Queue<CAP> {
     fn default() -> Self {
         Self::new()
     }

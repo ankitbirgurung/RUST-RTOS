@@ -13,6 +13,7 @@ use crate::diag::{ErrorCode, KernelError, DIAGNOSTICS};
 use crate::mutex::{
     ExecutionContext, LockOutcome, MutexError, MutexState, UnlockOutcome, MAX_MUTEX_WAITERS,
 };
+use crate::queue::{MessageQueue, QueueError, ReceiveOutcome, SendOutcome, MAX_QUEUE_WAITERS};
 use crate::scheduler::{RegisterError, Schedule};
 use crate::stack::{StackBounds, StackCheckError};
 use crate::task::{TaskAction, TaskId, TaskState};
@@ -292,6 +293,119 @@ impl<const N: usize> PreemptScheduler<N> {
         }
         self.refresh_owner_priority(mutex);
         Ok(UnlockOutcome::HandedOff(next))
+    }
+
+    fn wake_highest_from_mask(
+        &mut self,
+        mask: u32,
+        remove: impl FnOnce(TaskId) -> bool,
+    ) -> Option<TaskId> {
+        let next = self.pick_waiter(mask)?;
+        remove(next);
+        if self.schedule.wake_blocked(next) {
+            Some(next)
+        } else {
+            None
+        }
+    }
+
+    fn validate_running(&self) -> Result<(TaskId, usize), QueueError> {
+        let current = self.current.ok_or(QueueError::InvalidTask)?;
+        let index = current.index();
+        if index >= N || self.schedule.state(current) != Some(TaskState::Running) {
+            return Err(QueueError::InvalidTask);
+        }
+        Ok((current, index))
+    }
+
+    /// Attempts a non-blocking send to `queue`.
+    ///
+    /// This is safe from thread or interrupt context: it never blocks and
+    /// never changes task state except to wake a blocked receiver. Returns
+    /// `Ok(true)` when a blocked receiver was woken (and should be scheduled)
+    /// or `Err(QueueError::Full)` when the queue is full.
+    pub fn queue_try_send<const CAP: usize>(
+        &mut self,
+        queue: &MessageQueue<CAP>,
+        value: u32,
+    ) -> Result<bool, QueueError> {
+        if !queue.try_push(value) {
+            return Err(QueueError::Full);
+        }
+        let woke_receiver = self
+            .wake_highest_from_mask(queue.receive_waiters(), |id| {
+                queue.remove_receive_waiter(id)
+            })
+            .is_some();
+        Ok(woke_receiver)
+    }
+
+    /// Attempts to send `value` to `queue` for the currently running task.
+    ///
+    /// If the queue has space, the message is queued and any blocked receiver
+    /// is woken. If the queue is full, the caller is moved to `Waiting` and
+    /// recorded on the queue's send wait list; the caller must switch out and
+    /// retry the send when it is woken. Interrupt context returns
+    /// [`QueueError::InterruptContext`] without changing state.
+    pub fn queue_send<const CAP: usize>(
+        &mut self,
+        queue: &MessageQueue<CAP>,
+        value: u32,
+        context: ExecutionContext,
+    ) -> Result<SendOutcome, QueueError> {
+        if context == ExecutionContext::Interrupt {
+            return Err(QueueError::InterruptContext);
+        }
+        let (current, index) = self.validate_running()?;
+        if queue.try_push(value) {
+            let woke_receiver = self
+                .wake_highest_from_mask(queue.receive_waiters(), |id| {
+                    queue.remove_receive_waiter(id)
+                })
+                .is_some();
+            return Ok(SendOutcome::Sent { woke_receiver });
+        }
+        if index >= MAX_QUEUE_WAITERS || !queue.add_send_waiter(current) {
+            return Err(QueueError::InvalidTask);
+        }
+        if !self.schedule.block_task(current) {
+            queue.remove_send_waiter(current);
+            return Err(QueueError::InvalidTask);
+        }
+        Ok(SendOutcome::Blocked)
+    }
+
+    /// Attempts to receive a message from `queue` for the currently running
+    /// task.
+    ///
+    /// If a message is available it is dequeued and any blocked sender is
+    /// woken. If the queue is empty, the caller is moved to `Waiting` and
+    /// recorded on the queue's receive wait list; the caller must switch out
+    /// and retry the receive when it is woken. Interrupt context returns
+    /// [`QueueError::InterruptContext`] without changing state.
+    pub fn queue_receive<const CAP: usize>(
+        &mut self,
+        queue: &MessageQueue<CAP>,
+        context: ExecutionContext,
+    ) -> Result<ReceiveOutcome, QueueError> {
+        if context == ExecutionContext::Interrupt {
+            return Err(QueueError::InterruptContext);
+        }
+        let (current, index) = self.validate_running()?;
+        if let Some(value) = queue.try_pop() {
+            let woke_sender = self
+                .wake_highest_from_mask(queue.send_waiters(), |id| queue.remove_send_waiter(id))
+                .is_some();
+            return Ok(ReceiveOutcome::Received { value, woke_sender });
+        }
+        if index >= MAX_QUEUE_WAITERS || !queue.add_receive_waiter(current) {
+            return Err(QueueError::InvalidTask);
+        }
+        if !self.schedule.block_task(current) {
+            queue.remove_receive_waiter(current);
+            return Err(QueueError::InvalidTask);
+        }
+        Ok(ReceiveOutcome::Blocked)
     }
 
     /// Checks a registered task's saved stack pointer and canary value against
@@ -840,5 +954,209 @@ mod tests {
                 .0,
             low
         );
+    }
+
+    #[test]
+    fn queue_receive_blocks_and_nonblocking_send_wakes_highest_priority_waiter() {
+        let mut scheduler = PreemptScheduler::<3>::new();
+        let low = scheduler
+            .register(0x1000, bounds(0), LOWEST_PRIORITY)
+            .unwrap();
+        let mid = scheduler.register(0x2000, bounds(0), 1).unwrap();
+        let high = scheduler.register(0x3000, bounds(0), 2).unwrap();
+        let queue = MessageQueue::<2>::new();
+
+        assert_eq!(scheduler.start().unwrap().0, high);
+        assert_eq!(
+            scheduler.queue_receive(&queue, ExecutionContext::Thread),
+            Ok(ReceiveOutcome::Blocked)
+        );
+        assert_eq!(scheduler.state(high), Some(TaskState::Waiting));
+        assert_eq!(scheduler.switch_blocked(0x2F00, 0).unwrap().0, mid);
+        assert_eq!(
+            scheduler.queue_receive(&queue, ExecutionContext::Thread),
+            Ok(ReceiveOutcome::Blocked)
+        );
+        assert_eq!(scheduler.switch_blocked(0x1F00, 0).unwrap().0, low);
+
+        // Non-blocking send (the ISR-safe path) wakes the higher-priority
+        // receiver, not the medium one.
+        assert_eq!(scheduler.queue_try_send(&queue, 42), Ok(true));
+        assert_eq!(scheduler.state(high), Some(TaskState::Ready));
+        assert_eq!(scheduler.state(mid), Some(TaskState::Waiting));
+        assert_eq!(queue.len(), 1);
+
+        assert_eq!(
+            scheduler.switch(0x0F00, TaskAction::Yield, 1).unwrap().0,
+            high
+        );
+        assert_eq!(
+            scheduler.queue_receive(&queue, ExecutionContext::Thread),
+            Ok(ReceiveOutcome::Received {
+                value: 42,
+                woke_sender: false
+            })
+        );
+        assert_eq!(
+            scheduler
+                .switch(0x2E00, TaskAction::Sleep { ticks: 5 }, 2)
+                .unwrap()
+                .0,
+            low
+        );
+        assert_eq!(scheduler.queue_try_send(&queue, 7), Ok(true));
+        assert_eq!(scheduler.state(mid), Some(TaskState::Ready));
+        assert_eq!(
+            scheduler.switch(0x0E00, TaskAction::Yield, 3).unwrap().0,
+            mid
+        );
+        assert_eq!(
+            scheduler.queue_receive(&queue, ExecutionContext::Thread),
+            Ok(ReceiveOutcome::Received {
+                value: 7,
+                woke_sender: false
+            })
+        );
+    }
+
+    #[test]
+    fn queue_blocks_sender_when_full_and_receive_wakes_highest_priority_sender() {
+        let mut scheduler = PreemptScheduler::<3>::new();
+        let low = scheduler
+            .register(0x1000, bounds(0), LOWEST_PRIORITY)
+            .unwrap();
+        let mid = scheduler.register(0x2000, bounds(0), 1).unwrap();
+        let high = scheduler.register(0x3000, bounds(0), 2).unwrap();
+        let queue = MessageQueue::<1>::new();
+
+        assert_eq!(scheduler.start().unwrap().0, high);
+        assert_eq!(scheduler.queue_try_send(&queue, 1), Ok(false));
+        assert_eq!(
+            scheduler
+                .switch(0x2F00, TaskAction::Sleep { ticks: 1 }, 0)
+                .unwrap()
+                .0,
+            mid
+        );
+        assert_eq!(
+            scheduler.queue_send(&queue, 2, ExecutionContext::Thread),
+            Ok(SendOutcome::Blocked)
+        );
+        assert_eq!(scheduler.state(mid), Some(TaskState::Waiting));
+        assert_eq!(scheduler.switch_blocked(0x1F00, 0).unwrap().0, low);
+        assert_eq!(
+            scheduler.queue_send(&queue, 3, ExecutionContext::Thread),
+            Ok(SendOutcome::Blocked)
+        );
+        assert_eq!(scheduler.state(low), Some(TaskState::Waiting));
+        assert_eq!(scheduler.switch_blocked(0x0F00, 0), None);
+        assert_eq!(scheduler.switch_from_idle(1).unwrap().0, high);
+
+        assert_eq!(
+            scheduler.queue_receive(&queue, ExecutionContext::Thread),
+            Ok(ReceiveOutcome::Received {
+                value: 1,
+                woke_sender: true
+            })
+        );
+        assert_eq!(scheduler.state(mid), Some(TaskState::Ready));
+        assert_eq!(scheduler.state(low), Some(TaskState::Waiting));
+
+        assert_eq!(
+            scheduler
+                .switch(0x2E00, TaskAction::Sleep { ticks: 1 }, 1)
+                .unwrap()
+                .0,
+            mid
+        );
+        assert_eq!(
+            scheduler.queue_send(&queue, 2, ExecutionContext::Thread),
+            Ok(SendOutcome::Sent {
+                woke_receiver: false
+            })
+        );
+        assert_eq!(
+            scheduler.switch(0x1F00, TaskAction::Sleep { ticks: 2 }, 1),
+            None
+        );
+        assert_eq!(scheduler.switch_from_idle(2).unwrap().0, high);
+        assert_eq!(
+            scheduler.queue_receive(&queue, ExecutionContext::Thread),
+            Ok(ReceiveOutcome::Received {
+                value: 2,
+                woke_sender: true
+            })
+        );
+        assert_eq!(scheduler.state(low), Some(TaskState::Ready));
+        assert_eq!(
+            scheduler
+                .switch(0x2D00, TaskAction::Sleep { ticks: 1 }, 2)
+                .unwrap()
+                .0,
+            low
+        );
+        assert_eq!(
+            scheduler.queue_send(&queue, 3, ExecutionContext::Thread),
+            Ok(SendOutcome::Sent {
+                woke_receiver: false
+            })
+        );
+        assert_eq!(
+            scheduler.switch(0x0F00, TaskAction::Sleep { ticks: 1 }, 2),
+            None
+        );
+        assert_eq!(scheduler.switch_from_idle(3).unwrap().0, high);
+        assert_eq!(
+            scheduler.queue_receive(&queue, ExecutionContext::Thread),
+            Ok(ReceiveOutcome::Received {
+                value: 3,
+                woke_sender: false
+            })
+        );
+    }
+
+    #[test]
+    fn queue_rejects_blocking_operations_from_interrupt_context() {
+        let mut scheduler = PreemptScheduler::<1>::new();
+        let task = scheduler
+            .register(0x1000, bounds(0), LOWEST_PRIORITY)
+            .unwrap();
+        let queue = MessageQueue::<2>::new();
+
+        assert_eq!(scheduler.start().unwrap().0, task);
+        assert_eq!(
+            scheduler.queue_send(&queue, 5, ExecutionContext::Interrupt),
+            Err(QueueError::InterruptContext)
+        );
+        assert_eq!(
+            scheduler.queue_receive(&queue, ExecutionContext::Interrupt),
+            Err(QueueError::InterruptContext)
+        );
+        assert!(queue.is_empty());
+        assert_eq!(scheduler.state(task), Some(TaskState::Running));
+
+        // Non-blocking send is allowed in interrupt context.
+        assert_eq!(scheduler.queue_try_send(&queue, 7), Ok(false));
+        assert_eq!(scheduler.queue_try_send(&queue, 8), Ok(false));
+        assert_eq!(scheduler.queue_try_send(&queue, 9), Err(QueueError::Full));
+        assert_eq!(
+            scheduler.queue_receive(&queue, ExecutionContext::Thread),
+            Ok(ReceiveOutcome::Received {
+                value: 7,
+                woke_sender: false
+            })
+        );
+        assert_eq!(
+            scheduler.queue_receive(&queue, ExecutionContext::Thread),
+            Ok(ReceiveOutcome::Received {
+                value: 8,
+                woke_sender: false
+            })
+        );
+        assert_eq!(
+            scheduler.queue_receive(&queue, ExecutionContext::Thread),
+            Ok(ReceiveOutcome::Blocked)
+        );
+        assert_eq!(scheduler.state(task), Some(TaskState::Waiting));
     }
 }
