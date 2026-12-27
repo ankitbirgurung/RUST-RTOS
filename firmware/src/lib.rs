@@ -6,3 +6,4 @@
 //! see an empty crate.
 
 pub mod boot;
+pub mod preempt_test;

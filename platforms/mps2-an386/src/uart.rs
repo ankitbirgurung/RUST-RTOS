@@ -108,3 +108,16 @@ impl Write for Uart0 {
         Ok(())
     }
 }
+
+/// Runs `f` with UART0 while interrupts are masked.
+///
+/// This is the shared console lock for preemptive tasks: masking interrupts
+/// keeps a task from being preempted in the middle of a formatted report, so
+/// output from different tasks cannot interleave. It is intended for short
+/// console writes only.
+pub fn with_console<R>(f: impl FnOnce(&mut Uart0) -> R) -> R {
+    cortex_m::interrupt::free(|_| {
+        let mut console = Uart0::new();
+        f(&mut console)
+    })
+}

@@ -67,6 +67,9 @@ PendSV:
     .type nano_rx_start_first_task,%function
 nano_rx_start_first_task:
     msr psp, r0
+    mrs r1, control
+    orr r1, r1, #4
+    msr control, r1
     isb
     cpsie i
     svc 0

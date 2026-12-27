@@ -30,9 +30,9 @@ the Arm `thumbv7em-none-eabihf` target.
 | `cargo test --workspace --locked` | Passes: 75 host tests (39 kernel unit + 36 integration) |
 | `cargo clippy --workspace --release --locked -- -D warnings` | Passes |
 | Target clippy for the firmware | Passes |
-| `tools/build.ps1` | Passes: builds and verifies `qemu-m3` |
-| `tests/verify_image.ps1` | Passes for `target\firmware\qemu-m3.{elf,bin}` |
-| Execution in QEMU | **Not run** here; `qemu-system-arm` is not installed |
+| `tools/build.ps1` | Passes: builds and verifies `qemu-m3` and `qemu-preempt-yield` |
+| `tests/verify_image.ps1` | Passes for all built `target\firmware\*.{elf,bin}` |
+| Execution in QEMU | **NOT RUN** here; `qemu-system-arm` is not installed |
 | Physical hardware | **Not applicable** — no hardware target is kept in this repository |
 
 The host tests execute on the x86_64 host. Target compilation only builds and
@@ -141,7 +141,8 @@ installed.
 |   `-- src/
 |       |-- lib.rs
 |       |-- boot.rs            Shared boot preparation and self-tests
-|       `-- bin/qemu-m3.rs     QEMU firmware entry point and scenario
+|       |-- bin/qemu-m3.rs     Cooperative QEMU firmware entry point and scenario
+|       `-- bin/qemu-preempt-yield.rs  Preemptive yield/register test image
 |-- tests/
 |   |-- README.md
 |   |-- verify_image.ps1       Host-only ELF/BIN structural checks

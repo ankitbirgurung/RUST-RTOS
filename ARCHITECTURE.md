@@ -85,6 +85,28 @@ Cortex-M context switching lives in `arch/cortex-m/src/context.rs`:
   through `Schedule`), then restores the incoming task's `EXC_RETURN`,
   optional `s16`..`s31`, `r4`..`r11`, and PSP before exception return.
 
+## Preemptive QEMU image: `qemu-preempt-yield` (Stage 3)
+
+`qemu-preempt-yield` boots through the same shared preparation and 12
+self-tests as `qemu-m3`, then spawns two tasks with separate static,
+8-byte-aligned 4 KiB stacks (`AlignedStack([u32; 1024])`). Task A is registered
+first, so it runs first. Each task records its ID, calls `probe_yield` (which
+loads known patterns into `r4`..`r11` and `s16`..`s31`, yields once through
+PendSV, and checks every register), and repeats 8 times. The last task to finish
+verifies:
+
+- the order log alternates `0,1,0,1,...` for 16 entries;
+- both tasks report zero integer/FPU register mismatches;
+- both tasks ran with `CONTROL.SPSEL = PSP` and `CONTROL.FPCA = Active`;
+- the 12 self-tests passed.
+
+Console output from tasks uses `mps2_an386::uart::with_console`, which masks
+interrupts around a formatted write so preemptive output cannot interleave.
+The image prints `QEMU-PREEMPT-YIELD RESULT: PASS` or `FAIL` and exits 0/1.
+
+**QEMU execution status: NOT RUN in this environment (`qemu-system-arm` is not
+installed).**
+
 ## Cooperative round-robin scheduling
 
 Scheduling state is separated from cooperative task storage so a future
