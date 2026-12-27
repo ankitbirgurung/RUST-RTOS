@@ -8,8 +8,9 @@
 //! The mutex is intentionally non-recursive and does not allow a task to hold
 //! two mutexes at once: locking a mutex already owned by the caller returns
 //! [`MutexError::RecursiveLock`], and locking a second mutex while holding one
-//! returns [`MutexError::NestedLock`]. Lock and unlock from interrupt context
-//! return [`MutexError::InterruptContext`] without changing state.
+//! returns [`MutexError::NestedLock`]. Lock and unlock from a kernel-aware
+//! interrupt return [`MutexError::InterruptContext`], and from an urgent
+//! interrupt return [`MutexError::UrgentContext`], without changing state.
 
 use core::sync::atomic::{AtomicU32, Ordering};
 
@@ -26,8 +27,12 @@ pub const MAX_MUTEX_WAITERS: usize = 32;
 pub enum ExecutionContext {
     /// Thread-mode task context.
     Thread,
-    /// Interrupt/exception handler context.
+    /// Kernel-aware interrupt/exception handler context. The kernel masks
+    /// these interrupts during its critical sections.
     Interrupt,
+    /// Urgent interrupt context. Urgent interrupts are never masked by the
+    /// kernel and must not call kernel functions at all.
+    Urgent,
 }
 
 /// Error returned by a mutex operation.
@@ -39,8 +44,10 @@ pub enum MutexError {
     RecursiveLock,
     /// The calling task already holds another mutex.
     NestedLock,
-    /// Mutex operations are not allowed from interrupt context.
+    /// Mutex operations are not allowed from kernel-aware interrupt context.
     InterruptContext,
+    /// Mutex operations are not allowed from urgent interrupt context.
+    UrgentContext,
     /// The scheduler has no running task, or the task ID is out of range.
     InvalidTask,
 }

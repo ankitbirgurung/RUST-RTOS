@@ -1,10 +1,10 @@
-# NANO-RX Architecture (v0.1.0)
+# NANO-RX Architecture (v0.2.0)
 
 ## Purpose and scope
 
 NANO-RX is a minimal `#![no_std]` RTOS. The repository contains one firmware
 target built for the QEMU **MPS2 AN386** machine (an Arm Cortex-M4 board model,
-not an x86 386), with eleven images from the `firmware` package:
+not an x86 386), with twelve images from the `firmware` package:
 `nano-rx` (product image: interrupt-driven UART shell, task/CPU diagnostics,
 producer/consumer demo, reboot, and shutdown),
 `qemu-preempt-priority` (fixed-priority preemption test),
@@ -15,19 +15,22 @@ producer/consumer demo, reboot, and shutdown),
 `qemu-preempt-slice` (SysTick time-slicing test), `qemu-preempt-yield`
 (preemptive yield/register test), `qemu-preempt-overflow` (stack-overflow
 canary-detection test), `qemu-capi` (C ABI tasks using every `nano_rx_*`
-function), and the cooperative compatibility image `qemu-m3`.
+function), `qemu-irq-priority` (urgent vs kernel-aware interrupt priority
+behavior), and the cooperative compatibility image `qemu-m3`.
 The earlier STM32F446RE examples, hardware crate, and auxiliary test images
 were removed.
 
-The kernel, UART shell, C ABI, and v0.1.0 product stages provide:
+The kernel, UART shell, C ABI, and v0.2.0 product stages provide:
 
 1. A hardware-independent `kernel` crate with no `unsafe`, no heap, and no
    MCU/PAC dependencies.
 2. A separate `cortex-m-arch` crate (`arch/cortex-m`) that owns all Cortex-M
-   architecture code: VTOR setup, critical sections, `WFI`, fault capture,
-   panic handling, trampolines, and `PendSV`/`SVCall` context switching.
+   architecture code: VTOR setup, `BASEPRI` critical sections, priority and
+   urgent-context detection, `WFI`, fault capture, panic handling, trampolines,
+   and `PendSV`/`SVCall` context switching.
 3. A separate `platforms/mps2-an386` crate with its own linker map, vector
-   table, UART0, SysTick, Timer0, semihosting exit, and platform self-tests.
+   table, UART0, SysTick, Timer0/Timer1, explicit external interrupt priority
+   configuration, semihosting exit, and platform self-tests.
 4. A preemptive task API as the **main scheduling API**: `PreemptScheduler`
    with fixed task priorities, `cortex_m_arch::preempt` task registration and
    runtime, and an initial stack-frame builder (`kernel::context`). The
@@ -45,10 +48,11 @@ The kernel, UART shell, C ABI, and v0.1.0 product stages provide:
    prevent overflow.
 6. A blocking preemptive mutex with priority inheritance: owner-only unlock,
    highest-priority waiter handoff, and errors for recursive locking, nested
-   locking, non-owner unlock, and interrupt-context use.
+   locking, non-owner unlock, interrupt-context use, and urgent-context use.
 7. A fixed-capacity preemptive message queue with blocking send/receive and a
-   non-blocking send that is safe from an interrupt; all scheduler access
-   (thread, interrupt, and PendSV) is serialized with PRIMASK.
+   non-blocking send that is safe from a kernel-aware interrupt; all scheduler
+   access (thread, kernel-aware interrupt, and PendSV) is serialized with a
+   kernel-aware `BASEPRI` critical section that never masks urgent interrupts.
 8. Structured diagnostics, a non-destructive self-test framework with 12
    kernel/platform cases, and structured `[FAULT]`/`[STACK OVERFLOW]`/`[PANIC]`
    reporting with semihosting exit.
@@ -72,23 +76,32 @@ The kernel, UART shell, C ABI, and v0.1.0 product stages provide:
     image prints a compact boot banner, runs the 12 boot self-tests silently,
     and prints one summary line before `NANO-RX READY` and the prompt.
 11. A versioned C ABI (`capi` crate, library `nano_rx_capi`, public header
-    `include/nano_rx.h`): `extern "C"` task creation/start, sleep, yield,
-    mutex, and queue functions that return `int32_t` status codes, validate
-    NULL/misaligned pointers and stack/entry arguments, reject disallowed
-    interrupt-context calls, and never let a Rust panic cross into C. A C11
-    `_Static_assert` probe checks C object layouts against Rust at build time.
-    `qemu-capi` runs three tasks (including one on the 80-word minimum stack)
-    and a Timer0 hook written in C that call every ABI function, and checks
-    that yield and sleep are rejected before the scheduler starts.
+    `include/nano_rx.h`, `NANO_RX_ABI_VERSION = 2`): `extern "C"` task
+    creation/start, sleep, yield, mutex, and queue functions that return
+    `int32_t` status codes, validate NULL/misaligned pointers and stack/entry
+    arguments, reject disallowed interrupt-context calls (distinguishing
+    kernel-aware `NANO_RX_ERR_INTERRUPT_CONTEXT` from urgent
+    `NANO_RX_ERR_URGENT_CONTEXT`), and never let a Rust panic cross into C. A
+    C11 `_Static_assert` probe checks C object layouts against Rust at build
+    time. `qemu-capi` runs three tasks (including one on the 80-word minimum
+    stack) plus kernel-aware Timer0 and urgent Timer1 hooks written in C that
+    call every ABI function, and checks that yield and sleep are rejected
+    before the scheduler starts.
+12. Explicit interrupt priority levels: `urgent` (priority `0x40` on MPS2,
+    Timer1) is never masked by kernel critical sections and must not call
+    kernel functions; `kernel-aware` (`0x80`, SysTick/UART0/Timer0) is masked
+    by `BASEPRI` and may call non-blocking `*_from_isr` APIs. Core faults and
+    `SVCall` run at `0x00`, `PendSV` at `0xFF`. Kernel calls from urgent
+    context return errors in Rust and C.
 
-v0.1.0 does **not** include priority aging, recursive or nested mutex
+v0.2.0 does **not** include priority aging, recursive or nested mutex
 ownership, notification-based preemptive blocking, SMP, dynamic allocation,
 stack guards or MPU protection (overflow is only detected after the fact),
 filesystems, networking, a bootloader, or motor control.
 
 **Verification status:** host tests (107: 71 kernel unit + 36 integration),
 formatting, host clippy, target clippy, target compilation, host-side image
-verification, the C ABI layout checks, and packaging checks pass. The v0.1.0
+verification, the C ABI layout checks, and packaging checks pass. The v0.2.0
 images have **not** been executed in QEMU in this environment because
 `qemu-system-arm` is not installed. Separately, the user reported that an
 external QEMU 8.2.2 run on the prior stage (commit `d4fe6db`) passed all ten
@@ -96,18 +109,19 @@ exit-based images then present (`qemu-m3`, `qemu-preempt-yield`,
 `qemu-preempt-slice`, `qemu-preempt-sleep`, `qemu-preempt-overflow`,
 `qemu-preempt-priority`, `qemu-preempt-mutex`, `qemu-preempt-queue`,
 `qemu-preempt-isr-sleep`, and `qemu-capi`) three runs each. That run predates
-the v0.1.0 product shell, CPU accounting, demo, reboot, and shutdown changes;
-the current v0.1.0 images are **NOT RUN** here or externally.
+v0.1.0 and v0.2.0, including the BASEPRI priority model, ABI v2, and
+`qemu-irq-priority`; the current v0.2.0 images are **NOT RUN** here or
+externally.
 
 ## Layers
 
 | Layer | Crate / module | Hardware-independent? | Responsibility |
 | --- | --- | --- | --- |
-| Kernel core | `kernel::{preempt, mutex, queue, stack, shell, context, task, time, platform, notification, scheduler, executor, diag, selftest}` | Yes | Main preemptive scheduler state (`PreemptScheduler`) with fixed priorities, blocking mutex handoff/priority inheritance, and fixed-size queue blocking/wakeups; read-only task snapshots with per-task CPU ticks and fill-pattern stack high-water marks; stack bounds/canary checks and initial frame layout; fixed-buffer shell line editor/parser for all product commands; compatibility cooperative executor with round-robin scheduling, notifications, sleep/wake; diagnostics; self-tests. |
-| Cortex-M architecture | `cortex_m_arch::{boot, interrupt, idle, context, preempt, fault}` in `arch/cortex-m` | No (bare-metal ARM only) | VTOR setup, PRIMASK critical sections, `WFI`, `PendSV`/`SVCall` switching, main preemptive task runtime (`spawn`/`start`/`sleep`/`yield_now`/`on_tick`, `Mutex`, `Queue`, task snapshots, per-task/idle CPU tick accounting, idle task, stack checks), system reset, fault/panic capture, panic handler, trampolines. |
-| MPS2 platform | `mps2_an386::{uart, timer, timer0, semihosting, selftest, ...}` in `platforms/mps2-an386` | No | Linker map, vector table, UART0 (polled TX plus RX interrupt primitives, including interrupt-masked console), SysTick (whose `init` also resets the preemptive kernel tick baseline), Timer0, semihosting, platform self-tests. |
-| C ABI | `capi` (`nano_rx_capi`; `src/lib.rs`, `src/layout.rs`, `build.rs`), public header `include/nano_rx.h` | No (bare-metal ARM only) | `extern "C"` task create/start, sleep, yield, mutex, and queue functions with status codes, pointer/stack/entry validation, interrupt-context rejection, compile-time layout asserts, and a build-time Arm GCC C11 layout probe. |
-| Firmware | `firmware/` (`qemu_m3`; binaries `nano-rx`, `qemu-preempt-priority`, `qemu-preempt-mutex`, `qemu-preempt-queue`, `qemu-preempt-isr-sleep`, `qemu-preempt-sleep`, `qemu-preempt-slice`, `qemu-preempt-yield`, `qemu-preempt-overflow`, `qemu-capi`, and compatibility image `qemu-m3`) | No | Boot preparation, compact product boot and silent self-test path, full self-test reporting for regression images, interrupt-driven UART0 RX queue and counters, product shell with CPU accounting, producer/consumer queue+mutex demo, reboot, and shutdown, preemptive fixed-priority/mutex/queue/ISR-sleep/sleep/time-slice/yield/overflow scenarios, C ABI demo tasks and Timer0 hook in `firmware/csrc/qemu_capi_demo.c`, register probes, final checks and exit; cooperative compatibility scenario in `qemu-m3`. |
+| Kernel core | `kernel::{preempt, mutex, queue, stack, shell, context, task, time, platform, notification, scheduler, executor, diag, selftest}` | Yes | Main preemptive scheduler state (`PreemptScheduler`) with fixed priorities, blocking mutex handoff/priority inheritance, and fixed-size queue blocking/wakeups; `ExecutionContext::Urgent` rejection for mutex/queue operations; read-only task snapshots with per-task CPU ticks and fill-pattern stack high-water marks; stack bounds/canary checks and initial frame layout; fixed-buffer shell line editor/parser for all product commands; compatibility cooperative executor with round-robin scheduling, notifications, sleep/wake; diagnostics; self-tests. |
+| Cortex-M architecture | `cortex_m_arch::{boot, interrupt, idle, context, preempt, fault}` in `arch/cortex-m` | No (bare-metal ARM only) | VTOR setup, explicit core exception priorities, kernel-aware `BASEPRI` critical sections (`0x80`), urgent-context detection via IPSR and active exception priority, `WFI`, `PendSV`/`SVCall` switching, main preemptive task runtime (`spawn`/`start`/`sleep`/`yield_now`/`on_tick`, `Mutex`, `Queue`, task snapshots, per-task/idle CPU tick accounting, idle task, stack checks), urgent-context errors and neutral read-only accessors, system reset, fault/panic capture, panic handler, trampolines. |
+| MPS2 platform | `mps2_an386::{uart, timer, timer0, timer1, semihosting, selftest, ...}` in `platforms/mps2-an386` | No | Linker map, vector table, explicit external interrupt priorities (`UART0RX`/`UART0TX`/`Timer0` `0x80`, `Timer1` `0x40`), UART0 (polled TX plus RX interrupt primitives, kernel-aware console masking), SysTick (whose `init` also resets the preemptive kernel tick baseline), Timer0 and Timer1 drivers, semihosting, platform self-tests. |
+| C ABI | `capi` (`nano_rx_capi`; `src/lib.rs`, `src/layout.rs`, `build.rs`), public header `include/nano_rx.h` | No (bare-metal ARM only) | `extern "C"` task create/start, sleep, yield, mutex, and queue functions with status codes, pointer/stack/entry validation, kernel-aware and urgent interrupt-context rejection, compile-time layout asserts, and a build-time Arm GCC C11 layout probe. ABI version 2 adds `NANO_RX_ERR_URGENT_CONTEXT` (`-14`). |
+| Firmware | `firmware/` (`qemu_m3`; binaries `nano-rx`, `qemu-preempt-priority`, `qemu-preempt-mutex`, `qemu-preempt-queue`, `qemu-preempt-isr-sleep`, `qemu-preempt-sleep`, `qemu-preempt-slice`, `qemu-preempt-yield`, `qemu-preempt-overflow`, `qemu-capi`, `qemu-irq-priority`, and compatibility image `qemu-m3`) | No | Boot preparation, compact product boot and silent self-test path, full self-test reporting for regression images, interrupt-driven UART0 RX queue and counters, product shell with CPU accounting, producer/consumer queue+mutex demo, reboot, and shutdown, preemptive fixed-priority/mutex/queue/ISR-sleep/sleep/time-slice/yield/overflow scenarios, C ABI demo tasks with kernel-aware Timer0 and urgent Timer1 hooks in `firmware/csrc/qemu_capi_demo.c`, urgent/kernel-aware Timer1/Timer0 priority scenario, register probes, final checks and exit; cooperative compatibility scenario in `qemu-m3`. |
 
 Separation rules:
 
@@ -117,14 +131,14 @@ Separation rules:
 - `cortex-m-arch` is compiled only for `target_arch = "arm"` and
   `target_os = "none"`. It contains no board peripheral addresses.
 - `mps2-an386` is compiled only for bare-metal ARM. It defines the MPS2 memory
-  map, 48-entry vector table, CMSDK UART0/Timer0, SysTick timebase, and
-  semihosting exit.
+  map, 48-entry vector table, CMSDK UART0/Timer0/Timer1, SysTick timebase,
+  explicit external interrupt priorities, and semihosting exit.
 - `capi` is compiled only for bare-metal ARM; on the host it is an empty crate.
   It depends on `cortex-m-arch` and `kernel` but contains no board peripheral
   addresses. `kernel` remains `#![forbid(unsafe_code)]`; all `unsafe` in the ABI
   boundary is in `capi` and is confined to validated pointer conversions and
   `extern "C"` calls.
-- `firmware` contains only the eleven QEMU images described here. There are no
+- `firmware` contains only the twelve QEMU images described here. There are no
   other firmware binaries. `firmware/build.rs` compiles `csrc/
   qemu_capi_demo.c` with the Arm GNU Toolchain using the same Cortex-M4
   hard-float ABI as Rust and archives it; without `--whole-archive` the linker
@@ -158,41 +172,74 @@ preempt::start();
 
 | API | Purpose |
 | --- | --- |
-| `preempt::spawn(stack, entry, arg, priority)` | Fill the stack with `STACK_FILL_PATTERN`, write the canary and initial frame, and register a task on a `&'static mut [u32]` stack (at least 80 words, base 8-byte aligned) with a fixed `u8` priority; the stack top is rounded down to 8 bytes before the frame is written, so odd-word stacks leave at most one alignment word unused at the top. Larger priorities run first, equal priorities rotate round-robin, priority 0 still runs ahead of idle. |
-| `preempt::start()` / `preempt::try_start()` | Initialize the idle stack, select the highest-priority ready task, and enter it through `SVCall`; `start` panics on failure, while `try_start` returns `StartError::NoReadyTask` or `StartError::InvalidIdleStack` without entering a task. `try_start` sets the started state and selects the first task under the runtime critical section with interrupts still masked, then calls the start-first-task assembly while PRIMASK remains set (restoring the original PRIMASK on failure). |
-| `preempt::yield_now()` / `preempt::sleep(ticks)` | Return `Result<(), TaskContextError>`. With a running task, pend `PendSV` to yield or sleep for `ticks` (clamped to `MAX_SLEEP_TICKS`; zero acts as yield). Before the scheduler has selected a task (including all calls before `start`/`try_start`), return `Err(TaskContextError::NoRunningTask)` without pending `PendSV` or changing the pending action. |
-| `preempt::on_tick(now)` | Single SysTick hook: record the tick for deadlines/`preempt::now()` and pend `PendSV`; ticks before the first task starts only record the tick. |
-| `preempt::reset_tick()` | Reset the recorded kernel tick and CPU-accounting baseline to zero; called by platform timer initialization before the scheduler starts so restarted timer ticks and kernel ticks stay synchronized. |
-| `preempt::Mutex` | Blocking mutex with priority inheritance and owner-only unlock; recursive/nested lock, non-owner unlock, and interrupt-context operations return `MutexError` values. |
-| `preempt::Queue<CAP>` | Fixed-capacity `u32` message queue: blocking `send`/`receive`, non-blocking ISR-safe `send_from_isr`/`try_send` (`QueueError::Full` when full); blocking calls from interrupt context return `QueueError::InterruptContext`. |
-| `preempt::now()`, `preempt::idle_switches()` | Latest recorded tick and count of entries into the built-in idle `WFI` task. |
-| `preempt::task_count()`, `preempt::task_info(TaskId)` | Safe read-only task snapshots: ID, state, base/effective priority, and peak stack words/bytes scanned from the fill pattern; never mutates the scheduler or task stack. |
+| `preempt::spawn(stack, entry, arg, priority)` | Fill the stack with `STACK_FILL_PATTERN`, write the canary and initial frame, and register a task on a `&'static mut [u32]` stack (at least 80 words, base 8-byte aligned) with a fixed `u8` priority; the stack top is rounded down to 8 bytes before the frame is written, so odd-word stacks leave at most one alignment word unused at the top. Larger priorities run first, equal priorities rotate round-robin, priority 0 still runs ahead of idle. Returns `SpawnError::UrgentContext` from an urgent handler before touching the stack. |
+| `preempt::start()` / `preempt::try_start()` | Initialize the idle stack, select the highest-priority ready task, and enter it through `SVCall`; `start` panics on failure, while `try_start` returns `StartError::NoReadyTask`, `StartError::InvalidIdleStack`, or `StartError::UrgentContext` without entering a task. `try_start` holds the kernel-aware `BASEPRI` critical section (`0x80`, or a stronger pre-existing mask) across selection and the start-first-task assembly; the assembly never raises `PRIMASK`, ensures `BASEPRI >= 0x80`, clears `PRIMASK` with `cpsie i` (required because `svc 0` with `PRIMASK` set escalates to `HardFault`), and executes `svc 0`. `SVCall` clears `BASEPRI` before returning to the first task, while urgent interrupts remain enabled throughout. |
+| `preempt::yield_now()` / `preempt::sleep(ticks)` | Return `Result<(), TaskContextError>`. With a running task, pend `PendSV` to yield or sleep for `ticks` (clamped to `MAX_SLEEP_TICKS`; zero acts as yield). Before the scheduler has selected a task (including all calls before `start`/`try_start`), return `Err(TaskContextError::NoRunningTask)` without pending `PendSV` or changing the pending action. From urgent context return `Err(TaskContextError::UrgentContext)` without touching kernel state. |
+| `preempt::on_tick(now)` | Single SysTick hook: record the tick for deadlines/`preempt::now()` and pend `PendSV`; ticks before the first task starts only record the tick. Returns `Result<(), TaskContextError>`; from urgent context returns `Err(TaskContextError::UrgentContext)` without recording the tick or pending `PendSV`. |
+| `preempt::reset_tick()` | Reset the recorded kernel tick and CPU-accounting baseline to zero; called by platform timer initialization before the scheduler starts so restarted timer ticks and kernel ticks stay synchronized. Returns `Result<(), TaskContextError>`; from urgent context returns `Err(TaskContextError::UrgentContext)` without touching state. |
+| `preempt::Mutex` | Blocking mutex with priority inheritance and owner-only unlock; recursive/nested lock, non-owner unlock, and kernel-aware interrupt-context operations return `MutexError` values; urgent context returns `MutexError::UrgentContext` without changing state. |
+| `preempt::Queue<CAP>` | Fixed-capacity `u32` message queue: blocking `send`/`receive`, non-blocking ISR-safe `send_from_isr`/`try_send` (`QueueError::Full` when full); blocking calls from kernel-aware interrupt context return `QueueError::InterruptContext`, and all queue calls from urgent context return `QueueError::UrgentContext`. |
+| `preempt::now()`, `preempt::idle_switches()` | Latest recorded tick and count of entries into the built-in idle `WFI` task; `idle_switches`/`idle_cpu_ticks` return `0` from urgent context without borrowing the runtime. |
+| `preempt::task_count()`, `preempt::task_info(TaskId)` | Safe read-only task snapshots: ID, state, base/effective priority, and peak stack words/bytes scanned from the fill pattern; never mutates the scheduler or task stack. In urgent context they return neutral values (`0`/`None`) without borrowing the runtime. |
+| `preempt::in_interrupt()`, `preempt::in_urgent_interrupt()` | Read IPSR to report Handler mode and whether the active exception's priority is numerically lower (higher urgency) than `BASEPRI_THRESHOLD` (`0x80`). |
 | `kernel::shell::{LineEditor, parse_command}` | Hardware-independent, no-heap line editor (echo, backspace, CR/LF/CRLF, 64-byte limit) and parser for `help`, `uptime`, `tasks`, `errors`. |
 
-All scheduler access — thread context, interrupt-context queue sends, and
-`PendSV` — goes through the runtime PRIMASK critical section, and `PendSV`
-reads the tick inside that section. The cooperative `Executor` below is kept
-working as a compatibility path and is not the main API.
+### Interrupt priority levels and critical sections
+
+Every interrupt priority in use is set explicitly at boot:
+
+| Interrupt / exception | Priority | Class | Rules |
+| --- | ---: | --- | --- |
+| Configurable faults, `DebugMonitor` | `0x00` (`PRIORITY_FAULT`) | Higher than urgent | Fatal reporting paths. |
+| `SVCall` | `0x00` (`PRIORITY_SVCALL`) | Higher than urgent | Only performs the start transition; clears `BASEPRI` on return to the first task. |
+| `Timer1` | `0x40` (`PRIORITY_URGENT`) | **Urgent** | Never masked by the preemptive kernel's `BASEPRI` critical sections. Must not call kernel functions, touch scheduler state, or write to the console; must do its own urgent work only. Kernel entry points reject urgent context with `UrgentContext`/`NANO_RX_ERR_URGENT_CONTEXT`. |
+| `SysTick`, `UART0RX`, `UART0TX`, `Timer0` | `0x80` (`PRIORITY_KERNEL_AWARE`) | **Kernel-aware** | Masked by `BASEPRI = 0x80` critical sections. May call only non-blocking `*_from_isr` kernel APIs (and `on_tick` from SysTick); blocking calls return `InterruptContext`. |
+| `PendSV` | `0xFF` (`PRIORITY_PENDSV`) | Lowest | Context switches run after all interrupt work; masked by `BASEPRI` during critical sections. |
+
+The preemptive runtime serializes all shared scheduler state (thread context,
+kernel-aware interrupt queue sends, `PendSV`, CPU accounting, and task
+snapshots) with `cortex_m_arch::interrupt::critical_section`, which raises
+`BASEPRI` to `BASEPRI_THRESHOLD = 0x80` and restores the previous value on
+drop. The guard is nested-safe: it never weakens an already stronger mask
+(`BASEPRI` nonzero and `<= 0x80`), and `KernelCriticalSection::keep_masked()`
+hands the mask to the start-first-task assembly. Because urgent interrupts
+(`0x40`) remain enabled during these sections, urgent handlers must not enter
+the runtime; every fallible entry point checks `in_urgent_interrupt()` before
+taking the runtime lock, and `with_runtime` has a debug assertion guarding the
+same invariant. `PendSV` reads the tick and consumes the pending action inside
+the same `BASEPRI` critical section.
+
+The built-in preemptive idle task executes `WFI` in Thread mode with `BASEPRI`
+restored to `0` (the `SVCall`/`PendSV` return path leaves no critical section
+held), so any enabled interrupt (SysTick, kernel-aware, or urgent) wakes it.
+The cooperative compatibility executor's `CortexMPlatform` intentionally keeps
+its original `PRIMASK` critical section and `WFI`-with-`PRIMASK` idle path
+unchanged; its platform self-tests still exercise `PRIMASK`. The preemptive
+kernel does not use `PRIMASK` for critical sections. `uart::with_console` uses
+the kernel-aware `BASEPRI` critical section so urgent interrupts are not
+delayed by console formatting while task output still cannot interleave.
 
 ## C ABI (`capi` and `include/nano_rx.h`)
 
-The `capi` crate exports a versioned (`NANO_RX_ABI_VERSION = 1`) C ABI with
+The `capi` crate exports a versioned (`NANO_RX_ABI_VERSION = 2`) C ABI with
 library name `nano_rx_capi`, compiled only for `target_arch = "arm"` and
 `target_os = "none"`. `include/nano_rx.h` is the public contract; it documents
-storage/lifetime rules, stack size/alignment, status codes, and which calls are
-allowed from interrupt handlers.
+storage/lifetime rules, stack size/alignment, status codes, the urgent and
+kernel-aware priority levels, and which calls are allowed from interrupt
+handlers. Version 2 adds `NANO_RX_ERR_URGENT_CONTEXT` (`-14`) so urgent calls
+are distinguishable from kernel-aware `NANO_RX_ERR_INTERRUPT_CONTEXT` (`-9`).
 
 | ABI symbol | Behavior |
 | --- | --- |
-| `uint32_t nano_rx_abi_version(void)` | Returns `NANO_RX_ABI_VERSION`; callable from Thread or Handler mode. |
-| `nano_rx_status_t nano_rx_task_create(entry, stack, stack_words, arg, priority, out_id)` | Thread mode only. Validates interrupt context, non-NULL entry/stack/out_id, 8-byte stack alignment, 4-byte `out_id` alignment, at least 80 stack words, byte count `<= INT32_MAX`, no address wrap, and an odd (Thumb) entry address; maps `SpawnError::Full`/`InvalidStack` to `NANO_RX_ERR_FULL`/`NANO_RX_ERR_INVALID_STACK`. |
-| `nano_rx_status_t nano_rx_start(void)` | Thread mode only. Calls `preempt::try_start()`; returns `NANO_RX_ERR_NO_READY_TASK` when no task exists, `NANO_RX_ERR_INTERNAL` for an invalid idle stack, and does not return on success. |
-| `nano_rx_status_t nano_rx_sleep(uint32_t ticks)` | Thread mode only; returns `NANO_RX_ERR_INTERRUPT_CONTEXT` from Handler mode, and `NANO_RX_ERR_INVALID_TASK` before the scheduler has selected a running task (without pending PendSV). Otherwise records the sleep and pends `PendSV`, returning `NANO_RX_OK`. |
-| `nano_rx_status_t nano_rx_yield(void)` | Thread mode only; returns `NANO_RX_ERR_INTERRUPT_CONTEXT` from Handler mode, and `NANO_RX_ERR_INVALID_TASK` before the scheduler has selected a running task (without pending PendSV). Otherwise pends `PendSV` and returns `NANO_RX_OK`. |
-| `nano_rx_status_t nano_rx_mutex_init(mutex)` / `nano_rx_queue_init(queue)` | Thread mode only. Validates NULL/alignment and initializes caller-owned opaque storage with `ptr::write`. Returns `NANO_RX_ERR_INTERRUPT_CONTEXT`, `NULL`, or `MISALIGNED` on rejection. |
-| `nano_rx_status_t nano_rx_mutex_lock(mutex)` / `nano_rx_mutex_unlock(mutex)` | Validate NULL/alignment, then call `Mutex::lock`/`unlock`. Map `NotOwner`, `RecursiveLock`, `NestedLock`, `InterruptContext`, and `InvalidTask` to the matching `NANO_RX_ERR_*` status. |
-| `nano_rx_status_t nano_rx_queue_send(queue, value)` / `nano_rx_queue_receive(queue, out_value)` | Validate queue/out-pointer NULL and alignment, then call blocking `Queue::send`/`receive`. Map `Full`, `Empty`, `InterruptContext`, and `InvalidTask`. |
-| `nano_rx_status_t nano_rx_queue_send_from_isr(queue, value)` | Validate NULL/alignment, then call non-blocking `Queue::send_from_isr`; safe from Thread or Handler mode; returns `NANO_RX_ERR_FULL` when full. |
+| `uint32_t nano_rx_abi_version(void)` | Returns `NANO_RX_ABI_VERSION`; callable from Thread or Handler mode, including urgent interrupts. |
+| `nano_rx_status_t nano_rx_task_create(entry, stack, stack_words, arg, priority, out_id)` | Thread mode only. Rejects urgent context with `NANO_RX_ERR_URGENT_CONTEXT` and kernel-aware Handler mode with `NANO_RX_ERR_INTERRUPT_CONTEXT`. Validates non-NULL entry/stack/out_id, 8-byte stack alignment, 4-byte `out_id` alignment, at least 80 stack words, byte count `<= INT32_MAX`, no address wrap, and an odd (Thumb) entry address; maps `SpawnError::Full`/`InvalidStack`/`UrgentContext` to `NANO_RX_ERR_FULL`/`NANO_RX_ERR_INVALID_STACK`/`NANO_RX_ERR_URGENT_CONTEXT`. |
+| `nano_rx_status_t nano_rx_start(void)` | Thread mode only. Rejects urgent/kernel-aware interrupt context as above. Calls `preempt::try_start()`; returns `NANO_RX_ERR_NO_READY_TASK` when no task exists, `NANO_RX_ERR_INTERNAL` for an invalid idle stack, and does not return on success. |
+| `nano_rx_status_t nano_rx_sleep(uint32_t ticks)` | Thread mode only; returns `NANO_RX_ERR_URGENT_CONTEXT` from an urgent handler, `NANO_RX_ERR_INTERRUPT_CONTEXT` from a kernel-aware handler, and `NANO_RX_ERR_INVALID_TASK` before the scheduler has selected a running task (without pending PendSV). Otherwise records the sleep and pends `PendSV`, returning `NANO_RX_OK`. |
+| `nano_rx_status_t nano_rx_yield(void)` | Thread mode only; returns `NANO_RX_ERR_URGENT_CONTEXT` from an urgent handler, `NANO_RX_ERR_INTERRUPT_CONTEXT` from a kernel-aware handler, and `NANO_RX_ERR_INVALID_TASK` before the scheduler has selected a running task (without pending PendSV). Otherwise pends `PendSV` and returns `NANO_RX_OK`. |
+| `nano_rx_status_t nano_rx_mutex_init(mutex)` / `nano_rx_queue_init(queue)` | Thread mode only. Rejects urgent/kernel-aware interrupt context, validates NULL/alignment, and initializes caller-owned opaque storage with `ptr::write`. Returns `NANO_RX_ERR_URGENT_CONTEXT`, `NANO_RX_ERR_INTERRUPT_CONTEXT`, `NULL`, or `MISALIGNED` on rejection. |
+| `nano_rx_status_t nano_rx_mutex_lock(mutex)` / `nano_rx_mutex_unlock(mutex)` | Reject urgent/kernel-aware interrupt context, validate NULL/alignment, then call `Mutex::lock`/`unlock`. Map `NotOwner`, `RecursiveLock`, `NestedLock`, `InterruptContext`, `UrgentContext`, and `InvalidTask` to the matching `NANO_RX_ERR_*` status. |
+| `nano_rx_status_t nano_rx_queue_send(queue, value)` / `nano_rx_queue_receive(queue, out_value)` | Reject urgent/kernel-aware interrupt context, validate queue/out-pointer NULL and alignment, then call blocking `Queue::send`/`receive`. Map `Full`, `Empty`, `InterruptContext`, `UrgentContext`, and `InvalidTask`. |
+| `nano_rx_status_t nano_rx_queue_send_from_isr(queue, value)` | Returns `NANO_RX_ERR_URGENT_CONTEXT` from an urgent handler without touching state. Otherwise validates NULL/alignment and calls non-blocking `Queue::send_from_isr`; safe from Thread or kernel-aware Handler mode; returns `NANO_RX_ERR_FULL` when full. |
 
 Storage and layout:
 
@@ -218,17 +265,19 @@ Storage and layout:
   -fdata-sections -ffunction-sections -Os -Wall -Wextra -Werror`) and archives
   it as `libnano_rx_capi_demo.a`. The archive is linked without
   `--whole-archive`, so only `qemu-capi` (which references
-  `qemu_capi_demo_run`/`qemu_capi_timer0_isr`) pulls in the C object; the other
-  ten images contain no `qemu_capi_*` or `nano_rx_*` C ABI symbols.
+  `qemu_capi_demo_run`/`qemu_capi_timer0_isr`/`qemu_capi_timer1_isr`) pulls in
+  the C object; the other eleven images contain no `qemu_capi_*` or `nano_rx_*`
+  C ABI symbols.
 
 ### `qemu-capi` scenario
 
 `qemu-capi` boots through the shared preparation and 12 self-tests, then calls
 the C entry point `qemu_capi_demo_run()` after checking the ABI version from
 Rust (which also forces the `nano_rx_capi` rlib to link before the C archive).
-The Rust harness owns SysTick/watchdog, Timer0/NVIC setup, and the final
-PASS/FAIL report; the Timer0 handler clears the timer and calls the C hook
-`qemu_capi_timer0_isr()` while the scenario is active.
+The Rust harness owns SysTick/watchdog, Timer0/Timer1/NVIC setup, and the
+final PASS/FAIL report; the Timer0 handler clears the timer and calls the C
+hook `qemu_capi_timer0_isr()`, and the urgent Timer1 handler clears the timer
+and calls `qemu_capi_timer1_isr()` while the scenario is active.
 
 The C demo (`firmware/csrc/qemu_capi_demo.c`) does all scenario work through
 the public ABI:
@@ -252,18 +301,22 @@ the public ABI:
   capacity with `20..90` (queue full), arms Timer0 phase 1, and pends it. The
   Timer0 hook checks that `queue_send`, `queue_receive`, `mutex_lock`,
   `mutex_unlock`, `sleep`, `yield`, `start`, `task_create`, `mutex_init`, and
-  `queue_init` all return `NANO_RX_ERR_INTERRUPT_CONTEXT` from Handler mode,
-  and that `nano_rx_queue_send_from_isr` returns `NANO_RX_ERR_FULL` on the full
-  queue. LOW then blocks in `nano_rx_queue_send(100)`.
+  `queue_init` all return `NANO_RX_ERR_INTERRUPT_CONTEXT` from kernel-aware
+  Handler mode, and that `nano_rx_queue_send_from_isr` returns
+  `NANO_RX_ERR_FULL` on the full queue. LOW then pends urgent Timer1, whose C
+  hook checks that every ABI kernel call (including `queue_send_from_isr`)
+  returns `NANO_RX_ERR_URGENT_CONTEXT` while `nano_rx_abi_version()` still
+  returns the ABI version. LOW then blocks in `nano_rx_queue_send(100)`.
 - HIGH wakes, drains `20..90`, blocks on the empty queue; LOW's blocked send
   completes with `100`, HIGH receives it and blocks again. LOW arms Timer0
   phase 2; the interrupt's `send_from_isr(0x5A)` enqueues the final message and
   wakes HIGH, which receives it and finishes.
 - `finish_and_exit()` requires `mutex_ok`, `yield_ok`, the 11 received values
-  `10, 20, ..., 100, 0x5A`, the three Timer0 check flags, and `isr_phase == 0`,
-  then calls `qemu_capi_finish(1)`. The Rust side additionally requires the 12
-  boot self-tests and zero kernel errors, prints `QEMU-CAPI RESULT: PASS`, and
-  exits 0; any failed C check calls `qemu_capi_fail(stage)`, prints
+  `10, 20, ..., 100, 0x5A`, the three Timer0 check flags, `isr_phase == 0`,
+  the urgent Timer1 check flag, and `urgent_phase == 0`, then calls
+  `qemu_capi_finish(1)`. The Rust side additionally requires the 12 boot
+  self-tests and zero kernel errors, prints `QEMU-CAPI RESULT: PASS`, and exits
+  0; any failed C check calls `qemu_capi_fail(stage)`, prints
   `QEMU-CAPI RESULT: FAIL (stage 0x...)`, and exits 1. A 300-tick SysTick
   watchdog fails a hang.
 
@@ -311,34 +364,42 @@ frame whose start would fall below the canary plus one full PendSV save.
 `try_start` (used by `start` and the C ABI) initializes the built-in idle
 stack's canary, bounds, and initial frame before checking for a ready task; it
 returns `StartError::NoReadyTask` if none exists without entering any task, and
-a later call reuses the initialized idle stack. On success it disables
-interrupts, selects the highest-priority ready task (round-robin among equal
-priorities) and sets the started state inside the runtime critical section,
-releases the runtime borrow, and enters the first task through `SVCall` while
-PRIMASK remains set; if the start assembly returns, it restores the original
-PRIMASK. This prevents a tick arriving between selection and first-task entry
-from pending `PendSV` before a task stack exists. `yield_now` and `sleep(ticks)`
-return `Result<(), TaskContextError>`; they pend `PendSV` only when the
-scheduler has a running task, and otherwise return `NoRunningTask` without
-pending `PendSV` or changing the pending action. The single SysTick hook
-`on_tick(now)` stores the platform's real tick count and pends `PendSV` so
-sleepers and time-sliced tasks are rescheduled. `now()` returns that value.
-`reset_tick()` clears both the recorded tick and the runtime's CPU-accounting
-baseline; the MPS2 `timer::init` calls it on every timer restart, so every
-image that reinitializes SysTick before starting the scheduler resets the
-kernel tick automatically. `sleep` records a pending `Sleep` action before pending `PendSV`; `PendSV`
-consumes the action inside the runtime critical section, reads the tick there,
-and passes it to `PreemptScheduler::switch`, which applies the action, calls
-`wake_expired` with that tick rather than zero, and selects the
-highest-priority ready task.
+a later call reuses the initialized idle stack. From urgent context it returns
+`StartError::UrgentContext` without touching state. On success it selects the
+highest-priority ready task (round-robin among equal priorities) and sets the
+started state inside the kernel-aware `BASEPRI` critical section, keeps that
+mask held across the start-first-task assembly, and enters the first task
+through `SVCall`; if the assembly somehow returned it would halt, and on
+failure the `BASEPRI` guard is restored by its `Drop`. This prevents a tick
+arriving between selection and first-task entry from pending `PendSV` before a
+task stack exists while leaving urgent interrupts unmasked. `yield_now` and
+`sleep(ticks)` return `Result<(), TaskContextError>`; they pend `PendSV` only
+when the scheduler has a running task, otherwise return `NoRunningTask` without
+pending `PendSV` or changing the pending action, and return `UrgentContext`
+from urgent handlers. The single SysTick hook `on_tick(now)` returns
+`Result<(), TaskContextError>`, stores the platform's real tick count, and
+pends `PendSV` so sleepers and time-sliced tasks are rescheduled; urgent
+callers get `UrgentContext` without recording the tick. `now()` returns that
+value. `reset_tick()` returns `Result<(), TaskContextError>`, clears both the
+recorded tick and the runtime's CPU-accounting baseline, and rejects urgent
+context without touching state; the MPS2 `timer::init` calls it on every timer
+restart, so every image that reinitializes SysTick before starting the
+scheduler resets the kernel tick automatically. `sleep` records a pending
+`Sleep` action before pending `PendSV`; `PendSV` consumes the action inside the
+kernel-aware `BASEPRI` critical section, reads the tick there, and passes it to
+`PreemptScheduler::switch`, which applies the action, calls `wake_expired` with
+that tick rather than zero, and selects the highest-priority ready task.
 
 When `PreemptScheduler::switch` finds no ready task it returns `None` and
 clears the current task; `nano_rx_pendsv_switch` then switches to the built-in
-idle task, whose entry loops on `WFI` on its own 1 KiB static stack. Each tick
-SysTick updates the tick and pends `PendSV`; when `PendSV` runs from idle,
-`switch_from_idle(now)` wakes expired sleepers and selects the highest-priority
-ready task if one exists (round-robin among equal priorities), otherwise idle
-resumes. `idle_switches()` reports how many times the runtime entered idle.
+idle task, whose entry loops on `WFI` on its own 1 KiB static stack. The idle
+task runs in Thread mode with `BASEPRI == 0` (the context return path holds no
+critical section), so SysTick and any enabled interrupt wake it; it does not
+rely on `PRIMASK`. Each tick SysTick updates the tick and pends `PendSV`; when
+`PendSV` runs from idle, `switch_from_idle(now)` wakes expired sleepers and
+selects the highest-priority ready task if one exists (round-robin among equal
+priorities), otherwise idle resumes. `idle_switches()` reports how many times
+the runtime entered idle.
 
 On every `PendSV` switch, before any scheduling state is changed,
 `nano_rx_pendsv_switch` checks the outgoing context's stack. For a task it uses
@@ -367,8 +428,9 @@ and reports the fault.
 - `lock_mutex` succeeds immediately when unlocked, recording the caller as
   owner and holder. Locking the mutex already owned by the caller returns
   `MutexError::RecursiveLock`; locking any other mutex while already holding one
-  returns `MutexError::NestedLock`; lock/unlock from interrupt context returns
-  `MutexError::InterruptContext`. All error paths leave mutex and scheduler
+  returns `MutexError::NestedLock`; lock/unlock from kernel-aware interrupt
+  context returns `MutexError::InterruptContext`; from urgent context they
+  return `MutexError::UrgentContext`. All error paths leave mutex and scheduler
   state unchanged.
 - When the mutex is held, the caller is moved to `Waiting`, recorded as a
   waiter, and the owner's effective priority is raised to the highest waiter's
@@ -380,8 +442,9 @@ and reports the fault.
   ties), making that waiter `Ready` and removing it from the wait list. The new
   owner inherits priority from any remaining waiters.
 - `cortex_m_arch::preempt::Mutex` is a static-safe handle around `MutexState`.
-  Its `lock`/`unlock` methods read xPSR to detect interrupt context, run the
-  scheduler operation under `interrupt::free`, and pend `PendSV` with a
+  Its `lock`/`unlock` methods check `in_urgent_interrupt()` and `in_interrupt()`
+  to distinguish urgent from kernel-aware context, run the scheduler operation
+  under the kernel-aware `BASEPRI` critical section, and pend `PendSV` with a
   `PendingAction::Block` (for a blocked lock) or `PendingAction::Task(Yield)`
   (for a handoff so the new owner runs next). `PendSV` dispatches to
   `PreemptScheduler::switch_blocked` for the former, which saves the outgoing
@@ -400,46 +463,59 @@ runtime critical section.
   the highest-priority blocked receiver, and otherwise moves the calling task
   to `Waiting` on the send wait list. `queue_receive` pops immediately when a
   message is available, wakes the highest-priority blocked sender, and
-  otherwise blocks on the receive wait list. Blocking send/receive in interrupt
-  context return `QueueError::InterruptContext`.
+  otherwise blocks on the receive wait list. Blocking send/receive in
+  kernel-aware interrupt context return `QueueError::InterruptContext`; every
+  queue call from urgent context returns `QueueError::UrgentContext`.
 - `PreemptScheduler::queue_try_send` is non-blocking: it pushes or returns
   `QueueError::Full`, and on success wakes the highest-priority blocked
-  receiver. The arch `Queue::send_from_isr`/`try_send` wrappers call it under
-  the same PRIMASK critical section as thread operations and `PendSV`, and when
-  a receiver was woken they only set the `PendSV` pending bit; they never write
-  `pending_action`. A send from an interrupt can therefore wake a receiver
-  without overwriting a `Sleep` or `Yield` action that the interrupted task
-  already recorded before `PendSV` ran. The only other interrupt-context
-  scheduler hook, `on_tick`, also only sets the `PendSV` pending bit; mutex and
-  blocking queue operations reject interrupt context before touching
+  receiver. The arch `Queue::send_from_isr`/`try_send` wrappers reject urgent
+  context first and otherwise call it under the same kernel-aware `BASEPRI`
+  critical section as thread operations and `PendSV`; when a receiver was woken
+  they only set the `PendSV` pending bit and never write `pending_action`. A
+  send from a kernel-aware interrupt can therefore wake a receiver without
+  overwriting a `Sleep` or `Yield` action that the interrupted task already
+  recorded before `PendSV` ran. The only other interrupt-context scheduler hook,
+  `on_tick`, also only sets the `PendSV` pending bit; mutex and blocking queue
+  operations reject interrupt and urgent context before touching
   `pending_action`.
 - `cortex_m_arch::preempt::Queue<CAP>` wraps `MessageQueue<CAP>`. Blocking
-  `send`/`receive` loop: each iteration runs the scheduler operation under
-  `interrupt::free`; a blocked attempt pends `PendSV` with
+  `send`/`receive` loop: each iteration runs the scheduler operation under the
+  kernel-aware `BASEPRI` critical section; a blocked attempt pends `PendSV` with
   `PendingAction::Block`, and when the task is later woken it retries. A
   successful operation that wakes a waiter pends `PendingAction::Task(Yield)`
   so the higher-priority waiter can run next.
-- Every runtime access — thread context, interrupt-context send, and `PendSV`
-  — goes through `with_runtime`, which masks interrupts with PRIMASK. A send
-  from an interrupt therefore cannot observe or modify scheduler state in the
-  middle of a thread-side or `PendSV` access.
+- Every runtime access — thread context, kernel-aware interrupt-context send,
+  and `PendSV` — goes through `with_runtime`, which masks kernel-aware
+  interrupts and `PendSV` with `BASEPRI` while leaving urgent interrupts
+  enabled. Urgent handlers never borrow the runtime: fallible entry points
+  reject them before `with_runtime`, and read-only accessors return neutral
+  values. A kernel-aware interrupt send therefore cannot observe or modify
+  scheduler state in the middle of a thread-side or `PendSV` access.
 
-`nano_rx_start_first_task` masks interrupts, writes the initial PSP, raises
-`BASEPRI` to `0x80` (masking `PendSV` at priority `0xFF`), clears `PRIMASK`,
-and executes `svc 0` while Thread mode still uses MSP. This rules out a pending
-`PendSV` running between enabling interrupts and `svc 0` against the
-not-yet-started first task, while avoiding `svc` with `PRIMASK` set (which
-would escalate to `HardFault`). `SVCall` (priority 0) then loads the task frame
-from PSP, clears `BASEPRI`, and returns with the task's saved `EXC_RETURN`,
-which switches Thread mode to PSP and restores the extended frame.
+`nano_rx_start_first_task` writes the initial PSP, ensures `BASEPRI` is at
+least `0x80` without weakening a stronger pre-existing mask (masking kernel-aware
+interrupts at `0x80` and `PendSV` at `0xFF`), clears `PRIMASK` with `cpsie i`,
+and executes `svc 0` while Thread mode still uses MSP. It never sets `PRIMASK`,
+so urgent interrupts (`0x40`) can still run during the transition. This rules
+out a pending `PendSV` or kernel-aware interrupt running between enabling
+interrupts and `svc 0` against the not-yet-started first task, while avoiding
+`svc` with `PRIMASK` set (which would escalate to `HardFault`). `SVCall`
+(priority `0x00`, higher urgency than `BASEPRI_THRESHOLD`) then loads the task
+frame from PSP, clears `BASEPRI`, and returns with the task's saved
+`EXC_RETURN`, which switches Thread mode to PSP and restores the extended
+frame.
 
 Cortex-M context switching lives in `arch/cortex-m/src/context.rs`:
 
 - Tasks execute in Thread mode on **PSP**; interrupts and `PendSV` execute in
   Handler mode on **MSP**.
-- `boot::init` sets `PendSV` to priority `0xFF` (lowest configurable priority)
-  and configures `FPCCR` with `ASPEN = 1`, `LSPEN = 0` so exception entry
-  always stacks an extended FP frame when FP context is active.
+- `boot::init` sets every configurable core exception priority explicitly:
+  configurable faults and `DebugMonitor` `0x00`, `SVCall` `0x00`, `SysTick`
+  `0x80` (kernel-aware), and `PendSV` `0xFF` (lowest); it also configures
+  `FPCCR` with `ASPEN = 1`, `LSPEN = 0` so exception entry always stacks an
+  extended FP frame when FP context is active. Firmware preparation sets MPS2
+  external interrupt priorities explicitly: `UART0RX`, `UART0TX`, and `Timer0`
+  at `0x80`, `Timer1` at `0x40`.
 - `PendSV` saves `r4`..`r11` on the outgoing PSP, saves `s16`..`s31` when
   `EXC_RETURN` bit 4 is clear, stores `EXC_RETURN` plus alignment padding on
   the task stack, calls `nano_rx_pendsv_switch` (which selects the next task
@@ -462,14 +538,14 @@ verifies:
 - the 12 self-tests passed.
 
 Console output from tasks uses `mps2_an386::uart::with_console`, which masks
-interrupts around a formatted write so preemptive output cannot interleave.
+kernel-aware interrupts with `BASEPRI` around a formatted write so preemptive
+output cannot interleave while urgent interrupts stay enabled.
 The image prints `QEMU-PREEMPT-YIELD RESULT: PASS` or `FAIL` and exits 0/1.
 
-**QEMU execution status: NOT RUN for the v0.1.0 stage in this environment
+**QEMU execution status: NOT RUN for the v0.2.0 stage in this environment
 (`qemu-system-arm` is not installed).** The user-reported external QEMU 8.2.2
-run on the prior stage (commit `d4fe6db`) predates the v0.1.0 kernel CPU
-accounting and product-shell changes; this image has not been run here or
-externally.
+run on the prior stage (commit `d4fe6db`) predates v0.1.0 and v0.2.0; this
+image has not been run here or externally.
 
 ## Preemptive QEMU image: `qemu-preempt-slice` (Stage 4)
 
@@ -497,14 +573,14 @@ tasks never call yield:
   exits 0/1.
 
 Console writes from tasks and finish paths use `mps2_an386::uart::with_console`,
-which masks interrupts around the whole formatted write so preemptive output
-cannot interleave.
+which masks kernel-aware interrupts with `BASEPRI` around the whole formatted
+write so preemptive output cannot interleave while urgent interrupts stay
+enabled.
 
-**QEMU execution status: NOT RUN for the v0.1.0 stage in this environment
+**QEMU execution status: NOT RUN for the v0.2.0 stage in this environment
 (`qemu-system-arm` is not installed).** The user-reported external QEMU 8.2.2
-run on the prior stage (commit `d4fe6db`) predates the v0.1.0 kernel CPU
-accounting and product-shell changes; this image has not been run here or
-externally.
+run on the prior stage (commit `d4fe6db`) predates v0.1.0 and v0.2.0; this
+image has not been run here or externally.
 
 ## Preemptive QEMU image: `qemu-preempt-sleep`
 
@@ -515,9 +591,10 @@ pends `PendSV` so expired sleepers wake and idle can leave `WFI`.
 
 - Task A sleeps for 5 ticks and then 3 ticks; task B sleeps for 9 ticks and
   then 2 ticks. For each sleep the task reads `preempt::now()` and calls
-  `preempt::sleep(ticks)` in one PRIMASK critical section (so a SysTick
-  preemption cannot slip between reading the start tick and arming the sleep),
-  then reads `preempt::now()` after waking and records the wake tick and delta.
+  `preempt::sleep(ticks)` in one kernel-aware `BASEPRI` critical section (so a
+  SysTick preemption cannot slip between reading the start tick and arming the
+  sleep), then reads `preempt::now()` after waking and records the wake tick
+  and delta.
 - Each delta must be at least the requested duration and at most
   `requested + 3` ticks, allowing for the sleep deadline being armed on the
   next tick boundary.
@@ -529,11 +606,10 @@ pends `PendSV` so expired sleepers wake and idle can leave `WFI`.
 - The last task verifies wake timing, wake order, idle entry, and the 12
   self-tests, prints `QEMU-PREEMPT-SLEEP RESULT: PASS` or `FAIL`, and exits 0/1.
 
-**QEMU execution status: NOT RUN for the v0.1.0 stage in this environment
+**QEMU execution status: NOT RUN for the v0.2.0 stage in this environment
 (`qemu-system-arm` is not installed).** The user-reported external QEMU 8.2.2
-run on the prior stage (commit `d4fe6db`) predates the v0.1.0 kernel CPU
-accounting and product-shell changes; this image has not been run here or
-externally.
+run on the prior stage (commit `d4fe6db`) predates v0.1.0 and v0.2.0; this
+image has not been run here or externally.
 
 ## Preemptive QEMU image: `qemu-preempt-overflow`
 
@@ -566,11 +642,10 @@ Because the task deliberately damages its own canary, this image proves that
 the scheduler notices and reports a corrupted stack; it does not prove that
 overflow is prevented. There is no guard page or MPU protection.
 
-**QEMU execution status: NOT RUN for the v0.1.0 stage in this environment
+**QEMU execution status: NOT RUN for the v0.2.0 stage in this environment
 (`qemu-system-arm` is not installed).** The user-reported external QEMU 8.2.2
-run on the prior stage (commit `d4fe6db`) predates the v0.1.0 kernel CPU
-accounting and product-shell changes; this image has not been run here or
-externally.
+run on the prior stage (commit `d4fe6db`) predates v0.1.0 and v0.2.0; this
+image has not been run here or externally.
 
 ## Preemptive QEMU image: `qemu-preempt-priority`
 
@@ -583,7 +658,8 @@ priorities:
   (`LOWEST_PRIORITY`) and is registered third. `HIGH` starting first proves
   selection uses priority rather than registration order.
 - `HIGH` records an event, then reads the start tick and arms a 4-tick sleep in
-  one PRIMASK critical section. While `HIGH` sleeps, `MID_A` and `MID_B`
+  one kernel-aware `BASEPRI` critical section. While `HIGH` sleeps, `MID_A` and
+  `MID_B`
   alternate on explicit yields, each recording twice, then sleep for 100 ticks.
   `LOW` runs next, records an event, enables tick-driven switching, and
   busy-loops without yielding so idle cannot run while priority 0 is ready.
@@ -604,11 +680,10 @@ priorities:
   `QEMU-PREEMPT-PRIORITY RESULT: PASS`/`FAIL`, then exits 0/1. A 300-tick
   watchdog in `SysTick` fails the run on a hang.
 
-**QEMU execution status: NOT RUN for the v0.1.0 stage in this environment
+**QEMU execution status: NOT RUN for the v0.2.0 stage in this environment
 (`qemu-system-arm` is not installed).** The user-reported external QEMU 8.2.2
-run on the prior stage (commit `d4fe6db`) predates the v0.1.0 kernel CPU
-accounting and product-shell changes; this image has not been run here or
-externally.
+run on the prior stage (commit `d4fe6db`) predates v0.1.0 and v0.2.0; this
+image has not been run here or externally.
 
 ## Preemptive QEMU image: `qemu-preempt-mutex`
 
@@ -640,11 +715,10 @@ priorities:
   self-tests. Without priority inheritance `MID` would keep running after
   `HIGH` blocked and starve `LOW` until the 300-tick watchdog fails the image.
 
-**QEMU execution status: NOT RUN for the v0.1.0 stage in this environment
+**QEMU execution status: NOT RUN for the v0.2.0 stage in this environment
 (`qemu-system-arm` is not installed).** The user-reported external QEMU 8.2.2
-run on the prior stage (commit `d4fe6db`) predates the v0.1.0 kernel CPU
-accounting and product-shell changes; this image has not been run here or
-externally.
+run on the prior stage (commit `d4fe6db`) predates v0.1.0 and v0.2.0; this
+image has not been run here or externally.
 
 ## Preemptive QEMU image: `qemu-preempt-queue`
 
@@ -673,11 +747,10 @@ then spawns two tasks on static 4 KiB stacks sharing a fixed-capacity
   self-tests), the Timer0 handler calls `mps2_an386::selftest::timer0_isr()`
   and returns so `interrupt.timer0_nvic` passes.
 
-**QEMU execution status: NOT RUN for the v0.1.0 stage in this environment
+**QEMU execution status: NOT RUN for the v0.2.0 stage in this environment
 (`qemu-system-arm` is not installed).** The user-reported external QEMU 8.2.2
-run on the prior stage (commit `d4fe6db`) predates the v0.1.0 kernel CPU
-accounting and product-shell changes; this image has not been run here or
-externally.
+run on the prior stage (commit `d4fe6db`) predates v0.1.0 and v0.2.0; this
+image has not been run here or externally.
 
 ## Preemptive QEMU image: `qemu-preempt-isr-sleep`
 
@@ -687,11 +760,11 @@ stacks sharing a 1-message queue (`preempt::Queue<1>`):
 
 - `HIGH` runs first, sets the scenario active, and blocks receiving from the
   empty queue.
-- `LOW` runs inside one `interrupt::free` critical section: it records the
+- `LOW` runs inside one kernel-aware `BASEPRI` critical section: it records the
   current tick, arms the Timer0 handler, pends Timer0 through the NVIC, and
-  calls `preempt::sleep(50)`. Because interrupts are masked, the Timer0
-  handler cannot run until the `Sleep` action has been recorded and `PendSV`
-  has been pended.
+  calls `preempt::sleep(50)`. Because kernel-aware interrupts are masked, the
+  Timer0 handler cannot run until the `Sleep` action has been recorded and
+  `PendSV` has been pended; urgent interrupts would still be able to run.
 - After the critical section, Timer0 has higher priority than `PendSV`, so the
   Timer0 handler runs first. It calls `send_from_isr`, which enqueues the
   message and wakes blocked `HIGH`. The interrupt path only sets the `PendSV`
@@ -706,17 +779,16 @@ stacks sharing a 1-message queue (`preempt::Queue<1>`):
   `Yield`, so `LOW` resumed immediately and the sleep check failed. After the
   fix the image passes.
 
-**QEMU execution status: NOT RUN for the v0.1.0 stage in this environment
+**QEMU execution status: NOT RUN for the v0.2.0 stage in this environment
 (`qemu-system-arm` is not installed).** The user-reported external QEMU 8.2.2
-run on the prior stage (commit `d4fe6db`) predates the v0.1.0 kernel CPU
-accounting and product-shell changes; this image has not been run here or
-externally.
+run on the prior stage (commit `d4fe6db`) predates v0.1.0 and v0.2.0; this
+image has not been run here or externally.
 
 ## Product QEMU image: `nano-rx`
 
-`nano-rx` is the v0.1.0 product image. Unlike the regression images, it uses
+`nano-rx` is the v0.2.0 product image. Unlike the regression images, it uses
 `firmware::boot::prepare_product()` and `run_selftests_quiet()`: it prints a
-compact two-line identification (`NANO-RX 0.1.0 (2026) - Ankit Bir Gurung` and
+compact two-line identification (`NANO-RX 0.2.0 (2026) - Ankit Bir Gurung` and
 the platform line), runs the same 12 required self-tests through a silent
 `fmt::Write` sink, and prints one summary line
 (`Boot self-tests: 12 passed, 0 failed (6 kernel + 6 platform)`). A failed
@@ -801,44 +873,89 @@ finally sends `shutdown` and requires QEMU to exit with status 0. Windows QEMU
 stdio strips CR from redirected stdin, so the test feeds LF-terminated lines;
 CR and CRLF handling are covered by host tests.
 
-**QEMU execution status: NOT RUN for the v0.1.0 stage in this environment
+**QEMU execution status: NOT RUN for the v0.2.0 stage in this environment
 (`qemu-system-arm` is not installed).** The user-reported external QEMU 8.2.2
 run on the prior stage (commit `d4fe6db`) predates the product shell, CPU
-accounting, demo, reboot, and shutdown changes; the current image has not been
-run here or externally.
+accounting, demo, reboot, shutdown, and BASEPRI priority changes; the current
+image has not been run here or externally.
 
 ## C ABI QEMU image: `qemu-capi`
 
 `qemu-capi` boots through the shared preparation and 12 self-tests. Rust
-initializes SysTick, checks the ABI version from Rust, stops/clears Timer0, and
-unmasks the Timer0 NVIC line after the platform self-test masked it. It then
-calls the C entry point `qemu_capi_demo_run()` on the main stack. The C demo
-runs all scenario logic through `include/nano_rx.h` as described in the
+initializes SysTick, checks the ABI version from Rust, stops/clears Timer0 and
+Timer1, and unmasks both NVIC lines after the platform self-test masked Timer0
+and no earlier code enabled Timer1. It then calls the C entry point
+`qemu_capi_demo_run()` on the main stack. The C demo runs all scenario logic
+through `include/nano_rx.h` (ABI version 2) as described in the
 [C ABI section](#c-abi-capi-and-includenano_rxh): pointer and argument
 validation, an empty `nano_rx_start` check, pre-start yield/sleep rejection
 (`NANO_RX_ERR_INVALID_TASK` without pending PendSV, both before any task exists
 and after tasks are created), two C tasks on static 8-byte-aligned 1024-word
 stacks plus a third C task on the 80-word minimum stack, mutex
 priority-inheritance and error checks, a blocking 8-entry queue, and two Timer0
-phases that check interrupt-context rejection, full-queue `send_from_isr`, and
-wakeup of a blocked receiver. The minimum-stack task stores a volatile flag and
-spins; its disassembly in `qemu-capi.elf` is a load, store, and branch loop
-with no stack frame, so periodic SysTick/PendSV switches exercise the full
-context save/restore on the 80-word stack without touching the canary. The Rust
-`TIMER0` handler clears the timer and calls the C hook `qemu_capi_timer0_isr()`;
-the C hook uses only the interrupt-safe ABI and writes volatile flags. The C
-`qemu_capi_finish` and `qemu_capi_fail` calls return to Rust, which prints the
-check summary and `QEMU-CAPI RESULT: PASS`/`FAIL (stage 0x...)` and exits 0/1.
-The finish check also requires the minimum-stack task's flag. A 300-tick
-SysTick watchdog fails a hang. `capi/build.rs` and `firmware/build.rs` check
-the C layout at build time (including the 80-word minimum) and compile the C
-demo with the Arm GNU Toolchain for the same Cortex-M4 hard-float ABI as Rust;
-only `qemu-capi` pulls in the C object.
+phases that check kernel-aware interrupt-context rejection, full-queue
+`send_from_isr`, and wakeup of a blocked receiver. LOW also pends urgent Timer1;
+the C Timer1 hook checks that every ABI kernel call except
+`nano_rx_abi_version()` returns `NANO_RX_ERR_URGENT_CONTEXT`. The
+minimum-stack task stores a volatile flag and spins; its disassembly in
+`qemu-capi.elf` is a load, store, and branch loop with no stack frame, so
+periodic SysTick/PendSV switches exercise the full context save/restore on the
+80-word stack without touching the canary. The Rust `TIMER0` and `TIMER1`
+handlers clear their timers and call the C hooks `qemu_capi_timer0_isr()` and
+`qemu_capi_timer1_isr()`; the hooks use only the allowed ABI for their context
+and write volatile flags. The C `qemu_capi_finish` and `qemu_capi_fail` calls
+return to Rust, which prints the check summary and `QEMU-CAPI RESULT: PASS`/
+`FAIL (stage 0x...)` and exits 0/1. The finish check also requires the
+minimum-stack task's flag, the urgent-context check flag, and `urgent_phase ==
+0`. A 300-tick SysTick watchdog fails a hang. `capi/build.rs` and
+`firmware/build.rs` check the C layout at build time (including the 80-word
+minimum) and compile the C demo with the Arm GNU Toolchain for the same
+Cortex-M4 hard-float ABI as Rust; only `qemu-capi` pulls in the C object.
 
-**QEMU execution status: NOT RUN for the v0.1.0 stage in this environment
+**QEMU execution status: NOT RUN for the v0.2.0 stage in this environment
 (`qemu-system-arm` is not installed).** The user-reported external QEMU 8.2.2
-run on the prior stage (commit `d4fe6db`) predates the v0.1.0 kernel CPU
-accounting and product-shell changes; this image has not been run here or
+run on the prior stage (commit `d4fe6db`) predates v0.1.0 and v0.2.0; this
+image has not been run here or externally.
+
+## Interrupt priority QEMU image: `qemu-irq-priority`
+
+`qemu-irq-priority` boots through the shared preparation and 12 self-tests. The
+platform configuration assigns Timer1 the urgent priority `0x40` and Timer0 the
+kernel-aware priority `0x80`. `main` stops/clears both timers, unmasks their
+NVIC lines, and spawns one task on a static 4 KiB stack (a second 4 KiB stack
+is reserved for the urgent spawn-rejection check).
+
+The task sets the scenario active, enters the preemptive kernel's
+`arch_interrupt::critical_section` (`BASEPRI = 0x80`), pends Timer1 and Timer0,
+and spins until the urgent handler runs. While the critical section is still
+held:
+
+- Urgent Timer1 (priority `0x40`) preempts the task immediately even though
+  `BASEPRI` is `0x80`. Its handler records `BASEPRI`, verifies urgent context
+  (`in_interrupt`, `in_urgent_interrupt`, and the raw arch helper), checks that
+  Timer0 has not run, and calls every fallible kernel entry point: queue
+  send/receive/send_from_isr/try_send, mutex lock/unlock, sleep, yield,
+  `on_tick`, `reset_tick`, `try_start`, and `spawn`. Each must return its
+  `UrgentContext` error without touching state; read-only accessors
+  (`task_count`, `task_info`, `idle_switches`, `idle_cpu_ticks`) must return
+  neutral values (`0`/`None`) without borrowing the runtime. The handler records
+  its checks and returns.
+- Kernel-aware Timer0 (priority `0x80`) is masked by `BASEPRI` and must remain
+  pending until the critical section ends. The task verifies inside the section
+  that Timer0 has not run; after the section drops `BASEPRI` to `0`, Timer0
+  runs, records `BASEPRI == 0` and kernel-aware context, rejects blocking
+  queue/mutex calls with `InterruptContext`, and successfully calls
+  `send_from_isr(KERNEL_MESSAGE)`.
+
+The task waits for Timer0, receives the message, verifies it is back in Thread
+mode, and prints the urgent/kernel counts, priorities, ordering, context, and
+queue checks followed by `QEMU-IRQ-PRIORITY RESULT: PASS` (exit 0) or `FAIL`
+(exit 1). A 300-tick SysTick watchdog fails a hang. The image proves the
+priority/masking contract on the emulated core; it is not a latency benchmark
+and no real-time timing is claimed from it.
+
+**QEMU execution status: NOT RUN for the v0.2.0 stage in this environment
+(`qemu-system-arm` is not installed).** This new image has not been run here or
 externally.
 
 ## Cooperative executor (compatibility path)
@@ -1014,12 +1131,13 @@ running the suite does not touch the application scheduler.
 | `timer.systick` | SysTick ENABLE/TICKINT/CLKSOURCE are set, reload matches, and a real SysTick interrupt advances time by at least 3 ticks. |
 | `interrupt.timer0_nvic` | Timer0 IRQ 8 stays pending while PRIMASK is set, is delivered exactly once after unmasking, and the handler clears the source. |
 
-All eleven images (`qemu-m3`, `qemu-preempt-yield`, `qemu-preempt-slice`,
+All twelve images (`qemu-m3`, `qemu-preempt-yield`, `qemu-preempt-slice`,
 `qemu-preempt-sleep`, `qemu-preempt-overflow`, `qemu-preempt-priority`,
 `qemu-preempt-mutex`, `qemu-preempt-queue`, `qemu-preempt-isr-sleep`,
-`nano-rx`, and `qemu-capi`) run all 12 cases (6 kernel + 6 MPS2) at boot
-and require 12 passed, 0 failed, 0 skipped before starting their scenario. The
-ten regression images print the full banner, per-case lines, and final report;
+`nano-rx`, `qemu-capi`, and `qemu-irq-priority`) run all 12 cases (6 kernel + 6
+MPS2) at boot and require 12 passed, 0 failed, 0 skipped before starting their
+scenario. The eleven regression images print the full banner, per-case lines,
+and final report;
 `nano-rx` runs the same cases through a silent writer and prints only the
 compact identification and `Boot self-tests: 12 passed, 0 failed` summary.
 
@@ -1180,18 +1298,19 @@ safety comment.
 | Location | Unsafe operation | Why it is sound / boundary |
 | --- | --- | --- |
 | `arch/cortex-m/src/lib.rs` | `unsafe fn set_vector_table` writing `SCB.VTOR` | Single architecture boundary for VTOR. Caller passes a valid, 128-byte-aligned, persistent vector table before interrupts are enabled. |
-| `arch/cortex-m/src/boot.rs` | `Peripherals::steal()`; calling `set_vector_table` with `&__vector_table`; `FPCCR` read-modify-write; `SCB::set_priority(PendSV, 0xFF)` | `boot::init` runs once at startup before any other code takes core peripherals; `__vector_table` is supplied by `link.x` at the platform code base, aligned, and persistent. `FPCCR` write changes only ASPEN/LSPEN; PendSV priority write changes only the PendSV field. |
-| `arch/cortex-m/src/context.rs` | `global_asm!` PendSV/SVCall/start-first-task context switch | Assembly only saves/restores the documented task frame on PSP/MSP, reads/writes PSP, and calls the Rust scheduler with a saved PSP; `PendSV` has lowest priority. |
-| `arch/cortex-m/src/preempt.rs` | `UnsafeCell` runtime cell with `unsafe impl Sync`; static scheduler/pending-action/idle-context access; calling `nano_rx_start_first_task`; volatile canary read at the low word of a recorded stack; inline `mrs xpsr` to detect interrupt context | Single-core Cortex-M: every runtime access goes through `with_runtime`, which masks interrupts with PRIMASK, including PendSV and interrupt-context queue sends; the non-reentrant PendSV handler also enters through that critical section. The idle frame is built by `kernel::context` on the runtime's 8-byte-aligned static 1 KiB stack. The start assembly is called once with a frame built on a persistent task stack. Stack bounds come from a `&'static mut [u32]` moved into `spawn` or the runtime's static idle stack, so the 4-byte-aligned canary word remains valid and owned for the life of the program. `mrs xpsr` only reads the status register to inspect IPSR. |
+| `arch/cortex-m/src/boot.rs` | `Peripherals::steal()`; calling `set_vector_table` with `&__vector_table`; `FPCCR` read-modify-write; `SCB::set_priority` for configurable faults/DebugMonitor/SVCall (`0x00`), SysTick (`0x80`), and PendSV (`0xFF`) | `boot::init` runs once at startup before any other code takes core peripherals; `__vector_table` is supplied by `link.x` at the platform code base, aligned, and persistent. `FPCCR` write changes only ASPEN/LSPEN; each priority write changes only that exception's priority field. |
+| `arch/cortex-m/src/context.rs` | `global_asm!` PendSV/SVCall/start-first-task context switch and BASEPRI/PRIMASK register writes | Assembly only saves/restores the documented task frame on PSP/MSP, reads/writes PSP/BASEPRI/PRIMASK, and calls the Rust scheduler with a saved PSP; `PendSV` has lowest priority, `SVCall` clears `BASEPRI`, and the start transition never raises `PRIMASK`. |
+| `arch/cortex-m/src/preempt.rs` | `UnsafeCell` runtime cell with `unsafe impl Sync`; static scheduler/pending-action/idle-context access; calling `nano_rx_start_first_task`; volatile canary read at the low word of a recorded stack; inline `mrs xpsr`/`mrs basepri` in `interrupt.rs` helpers | Single-core Cortex-M: every runtime access goes through `with_runtime`, which holds a kernel-aware `BASEPRI` critical section (`0x80`), including PendSV and kernel-aware interrupt-context queue sends; the non-reentrant PendSV handler also enters through that critical section. Urgent handlers are rejected before borrowing the runtime or receive neutral read-only values. The idle frame is built by `kernel::context` on the runtime's 8-byte-aligned static 1 KiB stack. The start assembly is called once with a frame built on a persistent task stack. Stack bounds come from a `&'static mut [u32]` moved into `spawn` or the runtime's static idle stack, so the 4-byte-aligned canary word remains valid and owned for the life of the program. `mrs xpsr`/`mrs basepri` only read status registers to inspect IPSR and the active mask. |
 | `firmware/src/preempt_test.rs` | `global_asm!` register probes and calls into them | Assembly loads/checks `r4`..`r11` and `s16`..`s31`, reads 16 words from the static `FP_PATTERN`, preserves all callee-saved registers it uses, keeps the stack 8-byte aligned, and calls only `nano_rx_yield_now` (or spins while preemptible). |
-| `firmware/src/bin/qemu-preempt-yield.rs`, `qemu-preempt-slice.rs`, `qemu-preempt-sleep.rs`, `qemu-preempt-overflow.rs`, `qemu-preempt-priority.rs`, `qemu-preempt-mutex.rs`, `qemu-preempt-queue.rs`, `qemu-preempt-isr-sleep.rs`, `nano-rx.rs` | `static mut` task stacks borrowed with `addr_of_mut!` as `&'static mut [u32]`; in the overflow image, a raw pointer to the low word of `STACK_A` is written once by task A; the queue and ISR-sleep images call `NVIC::unmask` for Timer0 after the platform self-test masked it; `nano-rx` calls `NVIC::unmask` for UART0RX (IRQ 0) | Each image runs once; each static 8-byte-aligned 4 KiB stack is borrowed exactly once in `main` and moved into `preempt::spawn`, which requires a `'static` borrow and owns it for the rest of the program. The overflow image's pointer is recorded before the move and is used only by task A to overwrite its own canary deliberately after `spawn` has returned. The queue and ISR-sleep images' `NVIC::unmask` enables only the Timer0 line (IRQ 8) it owns, and the handler clears the timer and never unmasks other interrupts. `nano-rx` defines the `UART0RX` handler, owns IRQ 0, and enables `CTRL.RX_INTEN` only after boot self-tests; the handler only drains UART0 into the static RX queue and counts loss. |
+| `firmware/src/bin/qemu-preempt-yield.rs`, `qemu-preempt-slice.rs`, `qemu-preempt-sleep.rs`, `qemu-preempt-overflow.rs`, `qemu-preempt-priority.rs`, `qemu-preempt-mutex.rs`, `qemu-preempt-queue.rs`, `qemu-preempt-isr-sleep.rs`, `nano-rx.rs`, `qemu-irq-priority.rs` | `static mut` task stacks borrowed with `addr_of_mut!` as `&'static mut [u32]`; in the overflow image, a raw pointer to the low word of `STACK_A` is written once by task A; the queue, ISR-sleep, and IRQ-priority images call `NVIC::unmask` for Timer0 after the platform self-test masked it; `qemu-irq-priority` also unmasks urgent Timer1; `nano-rx` calls `NVIC::unmask` for UART0RX (IRQ 0) | Each image runs once; each static 8-byte-aligned 4 KiB stack is borrowed exactly once in `main` and moved into `preempt::spawn`, which requires a `'static` borrow and owns it for the rest of the program. The overflow image's pointer is recorded before the move and is used only by task A to overwrite its own canary deliberately after `spawn` has returned. The queue, ISR-sleep, and IRQ-priority images' `NVIC::unmask` enables only the Timer0/Timer1 lines each owns, and the handlers clear their timers and never unmask other interrupts. `qemu-irq-priority`'s second 4 KiB static stack is passed only to `spawn` from the urgent Timer1 handler to verify `SpawnError::UrgentContext` before any stack access. `nano-rx` defines the `UART0RX` handler, owns IRQ 0, and enables `CTRL.RX_INTEN` only after boot self-tests; the handler only drains UART0 into the static RX queue and counts loss. |
 | `capi/src/lib.rs` | Raw-pointer validation and conversion to references/slices for C-owned mutex, queue, stack, and out-parameter storage; `ptr::write` into C storage; transmute of a validated odd Thumb entry address to `extern "C" fn(u32) -> !` | C callers cannot use Rust's `unsafe` marker, so exported functions validate NULL, alignment, minimum stack size, `INT32_MAX` byte bound, address wrap, and Thumb bit before any dereference. The header requires C objects and stacks to be valid, writable, exclusively owned, and permanent for the program lifetime; Rust const asserts verify C storage size/alignment matches `Mutex`/`Queue<8>`. No reference outlives one ABI call, no mutable reference to the C object is created, and every failure returns a status before touching memory. |
-| `firmware/src/bin/qemu-capi.rs` | `NVIC::unmask(Interrupt::Timer0)`; calls to C functions `qemu_capi_demo_run` and `qemu_capi_timer0_isr` | The platform self-test masked Timer0 before returning; this image owns the Timer0 line, pends it only synchronously from C tasks, and its handler clears the timer and calls the C hook, which uses only the interrupt-safe ABI and writes volatile flags. The C functions are linked from the C demo object compiled for the same Cortex-M4 hard-float ABI; `qemu_capi_demo_run` never returns and `qemu_capi_timer0_isr` does not panic or re-enter the Rust handler. |
+| `firmware/src/bin/qemu-capi.rs` | `NVIC::unmask` for `Interrupt::Timer0` and `Interrupt::Timer1`; calls to C functions `qemu_capi_demo_run`, `qemu_capi_timer0_isr`, and `qemu_capi_timer1_isr` | The platform self-test masked Timer0 before returning and no earlier code enabled Timer1; this image owns both lines, pends them only synchronously from C tasks, and its handlers clear their timers and call the C hooks. The Timer0 hook uses only kernel-aware interrupt-safe ABI; the urgent Timer1 hook checks urgent-context rejection and writes volatile flags. The C functions are linked from the C demo object compiled for the same Cortex-M4 hard-float ABI; `qemu_capi_demo_run` never returns and the hooks do not panic or re-enter the Rust handlers. |
 | `arch/cortex-m/src/fault.rs` | `SHCSR` write in `enable_configurable_faults`; `transmute` of stored reporter/exit hook pointers; `&*SCB::PTR` reads; `HardFault` `unsafe fn`; `global_asm!` trampolines | Called once at boot before interrupts; only the three enable bits are set. Hooks are stored only as valid function pointers and read with acquire ordering. SCB is a fixed core peripheral and only status registers are read. Trampolines only pass the stacked frame to Rust. |
-| `platforms/mps2-an386/src/lib.rs` | `unsafe impl InterruptNumber for Interrupt` | `Interrupt` is a fieldless enum of distinct MPS2 external interrupt numbers; `UART0RX = 0`, `UART0TX = 1`, and `Timer0 = 8` match QEMU's wiring. |
+| `platforms/mps2-an386/src/lib.rs` | `unsafe impl InterruptNumber for Interrupt` | `Interrupt` is a fieldless enum of distinct MPS2 external interrupt numbers; `UART0RX = 0`, `UART0TX = 1`, `Timer0 = 8`, and `Timer1 = 9` match QEMU's wiring. |
 | `platforms/mps2-an386/src/uart.rs` | Volatile MMIO reads/writes to UART0 (TX, RX, control, interrupt status, overrun clear) | Fixed MPS2 AN386 peripheral at documented offsets; TX writes only after `TXFULL` clears; RX reads only drain `DATA`/`STATE`/`INTSTATUS`, and W1C writes clear only the selected interrupt/overrun bits. |
 | `platforms/mps2-an386/src/timer.rs` | Volatile reads of `SYST_CSR`/`SYST_RVR`/`SYST_CVR` for self-tests | Fixed core peripheral registers, read-only. |
 | `platforms/mps2-an386/src/timer0.rs` | Volatile MMIO reads/writes to Timer0 | Fixed MPS2 AN386 peripheral at documented offsets; control/clear registers only. |
+| `platforms/mps2-an386/src/timer1.rs` | Volatile MMIO reads/writes to Timer1 | Fixed MPS2 AN386 peripheral at documented offsets (`0x4000_1000`); control/clear registers only. |
 | `platforms/mps2-an386/src/semihosting.rs` | `bkpt 0xAB` semihosting call with `SYS_EXIT`/`SYS_EXIT_EXTENDED` | Documented 32-bit Cortex-M semihosting ABI; parameter block is valid for the call; used only by the QEMU firmware. |
 | `platforms/mps2-an386/src/selftest.rs` | `&*SCB::PTR` reads; `interrupt::free`/`disable`/`enable`; volatile vector-table reads; `NVIC::unmask` | Self-tests own the tested state and restore `PRIMASK`/NVIC mask before returning; SCB and vector table are fixed readable core/memory locations. |
 | `platforms/mps2-an386/src/vectors.rs` | `unsafe extern "C" fn()` in the `Vector` union | Standard Cortex-M vector table representation; handlers are provided by `device.x` aliases or firmware overrides. |
@@ -1204,9 +1323,9 @@ safety comment.
 | `cortex-m-arch` | local | Cortex-M architecture support, compiled only for bare-metal ARM. Depends on `kernel`, `cortex-m`, and `cortex-m-rt`; `kernel` does not. |
 | `mps2-an386` | local | MPS2 AN386 platform drivers and self-tests, compiled only for bare-metal ARM. Depends on `kernel`, `cortex-m`, and `cortex-m-arch` (the timer driver resets the kernel tick baseline through `cortex_m_arch::preempt::reset_tick`). |
 | `capi` | local | C ABI (`nano_rx_capi`) over the Cortex-M preemptive runtime, compiled only for bare-metal ARM; header in `include/nano_rx.h`, build-time C11 layout probe via `arm-none-eabi-gcc`. |
-| `qemu-m3` | local | The single firmware package in `firmware/`; binaries `qemu-m3`, `qemu-preempt-yield`, `qemu-preempt-slice`, `qemu-preempt-sleep`, `qemu-preempt-overflow`, `qemu-preempt-priority`, `qemu-preempt-mutex`, `qemu-preempt-queue`, `qemu-preempt-isr-sleep`, `nano-rx`, and `qemu-capi`. |
+| `qemu-m3` | local | The single firmware package in `firmware/`; binaries `qemu-m3`, `qemu-preempt-yield`, `qemu-preempt-slice`, `qemu-preempt-sleep`, `qemu-preempt-overflow`, `qemu-preempt-priority`, `qemu-preempt-mutex`, `qemu-preempt-queue`, `qemu-preempt-isr-sleep`, `nano-rx`, `qemu-capi`, and `qemu-irq-priority`. |
 | Arm GNU Toolchain | 16.2.Rel1 (`arm-none-eabi-gcc 16.2.1`) | Build-time C compiler/archiver for the C ABI layout probe and `firmware/csrc/qemu_capi_demo.c`; located by `tools/build.ps1` or `ARM_NONE_EABI_GCC`/`ARM_NONE_EABI_AR`. |
-| `cortex-m` | 0.7.10 | Core peripherals (`SCB`, `SYST`), barriers, `interrupt::free`, `WFI`. |
+| `cortex-m` | 0.7.10 | Core peripherals (`SCB`, `SYST`, `NVIC`), barriers, `interrupt::free`, `WFI`. |
 | `cortex-m-rt` | 0.7.7 | Vector table, reset handler, `.data`/`.bss` initialization, FPU enable, `#[entry]`, `#[exception]`, `link.x`. The `device` feature includes `device.x`. |
 
 - **No allocator, HAL, Embassy, RTIC, logging crate, or STM32 PAC.**
@@ -1221,8 +1340,9 @@ safety comment.
   (`u32::MAX` task sentinels and `u8::MAX` task-state slots), so it is placed in
   `.data` (108 bytes, plus 4 bytes each in `qemu-preempt-overflow` and
   `qemu-preempt-priority`, and 16 bytes in `qemu-preempt-mutex`, for their
-  nonzero-initialized atomics) with a load image in the code region that
-  `cortex-m-rt` copies to RAM before `main`.
+  nonzero-initialized atomics; `nano-rx` adds the 8-byte `DEMO_LOCK` and
+  `qemu-irq-priority` adds its 8-byte `MUTEX`, both 116 bytes total) with a
+  load image in the code region that `cortex-m-rt` copies to RAM before `main`.
 - **No heap:** tasks, executors, diagnostics, and self-test reports are
   fixed-size values.
 - **Abort on panic:** release profile uses `panic = "abort"`, `opt-level = "z"`,
@@ -1250,6 +1370,15 @@ safety comment.
   use is available through `preempt::task_info` and shown by `nano-rx`
   `tasks`, but cross-image runtime stack measurements have not been collected.
   Cooperative tasks share the main stack.
+- Urgent interrupts (`0x40`) are never masked by kernel critical sections, so
+  urgent handlers must be short and self-contained: no kernel calls, no
+  scheduler or console access, and no reliance on kernel state. The kernel
+  detects urgent context and returns errors/neutral values, but this is a
+  programming-discipline boundary, not memory protection; an urgent handler
+  that writes shared memory directly is not prevented by the kernel.
+- No interrupt-latency or real-time guarantee is claimed. Priority ordering and
+  masking behavior are structural properties of the `BASEPRI`/NVIC
+  configuration, not measured worst-case latency bounds.
 - Completed task slots are not reclaimed; capacity is fixed at compile time
   (`PreemptScheduler` supports up to 8 tasks in the architecture runtime). The
   C ABI uses the same static model: C mutex/queue objects and task stacks must

@@ -23,13 +23,16 @@
 //! the task frame from PSP and returns with the task's saved `EXC_RETURN`,
 //! which switches Thread mode to PSP and restores the extended frame.
 //!
-//! Before re-enabling interrupts, `nano_rx_start_first_task` raises `BASEPRI`
-//! to `0x80`. `PendSV` (priority `0xFF`) is then masked during the window
-//! between `cpsie i` and `svc 0`, while `SVCall` (priority 0) still executes
-//! with `PRIMASK` clear. This prevents a pending `PendSV` from running against
-//! the not-yet-started first task and avoids executing `svc` with `PRIMASK`
-//! set, which would escalate to `HardFault`. `SVCall` clears `BASEPRI` before
-//! returning to the first task.
+//! The start transition never raises `PRIMASK`: urgent interrupts (priority
+//! `0x40`) must remain unmasked even while the kernel starts the first task.
+//! `try_start` enters with a `BASEPRI` critical section held (`0x80`, or a
+//! stronger mask that was already active), and `nano_rx_start_first_task`
+//! ensures `BASEPRI` is at least `0x80` without weakening a stronger mask.
+//! `PendSV` (priority `0xFF`) and kernel-aware interrupts (`0x80`) are then
+//! masked during the window between clearing `PRIMASK` (`cpsie i`, needed
+//! because `svc 0` with `PRIMASK` set escalates to `HardFault`) and `svc 0`,
+//! while urgent interrupts and `SVCall` (priority `0x00`) can still run.
+//! `SVCall` clears `BASEPRI` before returning to the first task.
 
 core::arch::global_asm!(
     r#"
@@ -83,12 +86,17 @@ PendSV:
     .global nano_rx_start_first_task
     .type nano_rx_start_first_task,%function
 nano_rx_start_first_task:
-    cpsid i
     msr psp, r0
     isb
+    mrs r1, basepri
+    cbz r1, .Lstart_set_mask
+    cmp r1, #0x80
+    bls .Lstart_mask_ready
+.Lstart_set_mask:
     movs r1, #0x80
     msr basepri, r1
     isb
+.Lstart_mask_ready:
     cpsie i
     svc 0
 .Lstart_halt:

@@ -65,7 +65,7 @@ fn fail_timeout() -> ! {
 #[exception]
 fn SysTick() {
     let now = timer::on_systick();
-    preempt::on_tick(now);
+    let _ = preempt::on_tick(now);
     if !SCENARIO_ACTIVE.load(Ordering::Relaxed) {
         return;
     }
@@ -148,9 +148,10 @@ extern "C" fn task_high(_arg: u32) -> ! {
 
 extern "C" fn task_low(_arg: u32) -> ! {
     // HIGH is already blocked receiving on the empty queue. Pending Timer0
-    // and recording sleep in one critical section guarantees the interrupt
-    // cannot run before the Sleep action has been recorded.
-    let start = cortex_m::interrupt::free(|_| {
+    // and recording sleep in one kernel-aware BASEPRI critical section
+    // guarantees the kernel-aware Timer0 interrupt cannot run before the Sleep
+    // action has been recorded; urgent interrupts remain enabled.
+    let start = cortex_m_arch::interrupt::critical_section(|| {
         let start = preempt::now();
         ISR_ARMED.store(true, Ordering::SeqCst);
         NVIC::pend(Interrupt::Timer0);
@@ -177,7 +178,7 @@ fn fail(stage: u32) -> ! {
 #[entry]
 fn main() -> ! {
     let mut core = cortex_m_arch::boot::init();
-    let mut console = qemu_m3::boot::prepare();
+    let mut console = qemu_m3::boot::prepare(&mut core.NVIC);
 
     timer::init(&mut core.SYST);
     let report = qemu_m3::boot::run_selftests(&mut console);

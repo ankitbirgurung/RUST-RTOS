@@ -6,6 +6,7 @@
 use cortex_m::peripheral::scb::SystemHandler;
 use cortex_m::peripheral::{Peripherals, FPU, SCB};
 
+use super::interrupt::{PRIORITY_FAULT, PRIORITY_KERNEL_AWARE, PRIORITY_PENDSV, PRIORITY_SVCALL};
 use super::{fault, set_vector_table};
 
 extern "C" {
@@ -20,9 +21,10 @@ extern "C" {
 /// The `cortex-m-rt` reset handler has already initialized `.data`/`.bss` and
 /// enabled the FPU for the hard-float target; this function makes the kernel's
 /// vector-table location explicit, enables the configurable fault handlers,
-/// and hands out the core peripheral handles. The returned handles must not be
-/// duplicated by calling this function more than once or by calling
-/// `Peripherals::steal` separately.
+/// sets every configurable core exception priority explicitly, and hands out
+/// the core peripheral handles. The returned handles must not be duplicated by
+/// calling this function more than once or by calling `Peripherals::steal`
+/// separately.
 pub fn init() -> Peripherals {
     // SAFETY: `boot::init` is called once at the start of `main`, before any
     // other code takes or steals core peripherals. The handles are returned to
@@ -38,7 +40,7 @@ pub fn init() -> Peripherals {
     }
     fault::enable_configurable_faults(&mut core.SCB);
     configure_fpu_stacking(&mut core.FPU);
-    configure_pendsv_priority(&mut core.SCB);
+    configure_core_priorities(&mut core.SCB);
 
     core
 }
@@ -77,13 +79,29 @@ pub fn system_reset() -> ! {
     SCB::sys_reset()
 }
 
-/// Gives PendSV the lowest configurable exception priority.
-fn configure_pendsv_priority(scb: &mut SCB) {
-    // SAFETY: SHPR3 is the writable system-handler priority register. This
-    // runs once at boot before interrupts are enabled and writes only the
-    // PendSV priority field. 0xFF sets every implemented priority bit, the
-    // lowest possible priority.
+/// Sets every configurable core exception priority explicitly.
+///
+/// - Configurable faults and `SVCall` run at priority `0x00`, higher urgency
+///   than urgent interrupts, so `SVCall` can enter the first task while
+///   `BASEPRI` masks kernel-aware interrupts and faults preempt urgent
+///   handlers.
+/// - `SysTick` is kernel-aware (`0x80`) because its handler calls the kernel
+///   tick hook and must be masked by `BASEPRI` critical sections.
+/// - `PendSV` is lowest (`0xFF`) so context switches run after all interrupt
+///   work, including urgent and kernel-aware handlers.
+fn configure_core_priorities(scb: &mut SCB) {
+    // SAFETY: SHPR2/SHPR3 are the writable system-handler priority registers.
+    // This runs once at boot before interrupts are enabled. The constants use
+    // the top implemented priority bits, so every value is representable on
+    // Cortex-M4 implementations with three or more priority bits. No handler
+    // is active yet, so no priority-based critical section is weakened.
     unsafe {
-        scb.set_priority(SystemHandler::PendSV, 0xFF);
+        scb.set_priority(SystemHandler::MemoryManagement, PRIORITY_FAULT);
+        scb.set_priority(SystemHandler::BusFault, PRIORITY_FAULT);
+        scb.set_priority(SystemHandler::UsageFault, PRIORITY_FAULT);
+        scb.set_priority(SystemHandler::DebugMonitor, PRIORITY_FAULT);
+        scb.set_priority(SystemHandler::SVCall, PRIORITY_SVCALL);
+        scb.set_priority(SystemHandler::SysTick, PRIORITY_KERNEL_AWARE);
+        scb.set_priority(SystemHandler::PendSV, PRIORITY_PENDSV);
     }
 }

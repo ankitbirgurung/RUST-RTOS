@@ -184,14 +184,15 @@ impl Write for Uart0 {
     }
 }
 
-/// Runs `f` with UART0 while interrupts are masked.
+/// Runs `f` with UART0 while kernel-aware interrupts are masked via `BASEPRI`.
 ///
-/// This is the shared console lock for preemptive tasks: masking interrupts
-/// keeps a task from being preempted in the middle of a formatted report, so
-/// output from different tasks cannot interleave. It is intended for short
-/// console writes only.
+/// This is the shared console lock for preemptive tasks: masking kernel-aware
+/// interrupts (including SysTick) and `PendSV` keeps a task from being
+/// preempted in the middle of a formatted report, so output from different
+/// tasks cannot interleave. Urgent interrupts remain enabled and must not use
+/// the console. It is intended for short console writes only.
 pub fn with_console<R>(f: impl FnOnce(&mut Uart0) -> R) -> R {
-    cortex_m::interrupt::free(|_| {
+    cortex_m_arch::interrupt::critical_section(|| {
         let mut console = Uart0::new();
         f(&mut console)
     })

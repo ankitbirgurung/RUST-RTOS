@@ -5,10 +5,11 @@ complete runnable product image for QEMU's `mps2-an386` machine. It is built
 around a preemptive fixed-priority scheduler, has no heap, and keeps the
 hardware-independent kernel free of `unsafe` code.
 
-The v0.1.0 product image is **`nano-rx.elf`**. It boots to a short banner and
+The v0.2.0 product image is **`nano-rx.elf`**. It boots to a short banner and
 the `nano-rx> ` prompt, then stays running until you type `shutdown` or stop
-QEMU. The same firmware package also builds ten regression images that test
-the scheduler, mutex, queue, interrupt paths, stack protection, and C ABI.
+QEMU. The same firmware package also builds eleven regression images that test
+the scheduler, mutex, queue, interrupt priorities and paths, stack protection,
+and C ABI.
 
 ## Features
 
@@ -18,12 +19,20 @@ the scheduler, mutex, queue, interrupt paths, stack protection, and C ABI.
 - **Synchronization:** blocking mutex with priority inheritance and a
   fixed-capacity message queue with blocking task calls plus interrupt-safe
   `send_from_isr`.
+- **Interrupt priority levels:** kernel-aware interrupts (SysTick, UART0,
+  Timer0, priority `0x80`) are masked by the preemptive kernel's `BASEPRI`
+  critical sections and may call non-blocking `*_from_isr` APIs; urgent
+  interrupts (Timer1, priority `0x40`) are never masked by the kernel and must
+  not call kernel functions. Kernel calls from urgent context return an error
+  in both Rust and C.
 - **CPU accounting:** per-task and idle CPU ticks are attributed at context
   switches and shown as ticks and percentages by the shell `tasks` command.
 - **Product shell:** interrupt-driven UART0 receive, no-heap 64-byte line
   editor, diagnostics, producer/consumer demo, `reboot`, and `shutdown`.
-- **C ABI:** a versioned C interface in [`include/nano_rx.h`](include/nano_rx.h)
-  implemented by the [`capi`](capi/) crate and exercised by `qemu-capi`.
+- **C ABI:** a versioned (ABI v2) C interface in
+  [`include/nano_rx.h`](include/nano_rx.h) implemented by the [`capi`](capi/)
+  crate and exercised by `qemu-capi`. Kernel calls from urgent context return
+  `NANO_RX_ERR_URGENT_CONTEXT`.
 - **Compatibility path:** the original cooperative executor remains available
   and is exercised by `qemu-m3`.
 - **Self-tests and diagnostics:** required kernel/platform self-tests run at
@@ -79,7 +88,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\tools\package.ps1
 
 This builds the product ELF with `--remap-path-prefix`, strips debug
 information, verifies the ELF contains no local `C:\Users` or repository path,
-and writes `target\dist\nano-rx-v0.1.0.zip` containing:
+and writes `target\dist\nano-rx-v0.2.0.zip` containing:
 
 - `nano-rx.elf`
 - `LICENSE-MIT`
@@ -101,6 +110,7 @@ and writes `target\dist\nano-rx-v0.1.0.zip` containing:
 | `qemu-preempt-queue.elf` | Blocking queue and interrupt-safe send |
 | `qemu-preempt-isr-sleep.elf` | ISR queue send preserves a recorded sleep |
 | `qemu-capi.elf` | C tasks using every `nano_rx_*` ABI function |
+| `qemu-irq-priority.elf` | Urgent vs kernel-aware interrupt priority behavior |
 | `qemu-m3.elf` | Cooperative executor compatibility scenario |
 
 The automated QEMU harness runs those images and drives `nano-rx.elf` through
@@ -140,7 +150,7 @@ the prompt. `tasks` reports CPU usage from context-switch tick accounting at
 ```text
 kernel/                 Hardware-independent, zero-unsafe kernel
 arch/cortex-m/          Cortex-M boot, PendSV/SVCall context switch, preempt runtime
-platforms/mps2-an386/   UART0, SysTick, Timer0, semihosting, platform self-tests
+platforms/mps2-an386/   UART0, SysTick, Timer0/Timer1, semihosting, platform self-tests
 firmware/               Firmware package; product bin nano-rx and regression bins
 capi/                   C ABI crate (nano_rx_capi)
 include/nano_rx.h       Public C ABI header
@@ -156,7 +166,11 @@ tools/                  Build, run, QEMU harness, and release packaging scripts
 - **No real-time guarantees.** Scheduling is tick-based and best-effort.
   CPU percentages are derived from context-switch tick accounting, not a
   high-resolution profiler, and QEMU virtual time is not a wall-clock
-  measurement.
+  measurement. No interrupt-latency figure is claimed from QEMU.
+- **Urgent interrupt rules.** Urgent handlers (priority `0x40` on MPS2) are
+  never masked by kernel critical sections, so they must not call kernel
+  functions, touch kernel state, or print to the console. Kernel-aware
+  handlers (priority `0x80`) may call only the non-blocking `*_from_isr` APIs.
 - **Small fixed-footprint system.** There is no heap, filesystem, networking,
   or dynamic module loading. The shell has a fixed 64-byte line buffer and a
   64-byte UART receive queue.

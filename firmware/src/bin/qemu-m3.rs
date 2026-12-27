@@ -205,7 +205,7 @@ fn fail(console: &mut Uart0, stage: u32) -> ! {
 #[entry]
 fn main() -> ! {
     let mut core = cortex_m_arch::boot::init();
-    let mut console = qemu_m3::boot::prepare();
+    let mut console = qemu_m3::boot::prepare(&mut core.NVIC);
     let _ = writeln!(
         console,
         "Boot stage     : architecture and platform initialized"

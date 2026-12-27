@@ -45,7 +45,7 @@ static EXPECTED_TASK_ID: AtomicU32 = AtomicU32::new(u32::MAX);
 #[exception]
 fn SysTick() {
     let now = timer::on_systick();
-    preempt::on_tick(now);
+    let _ = preempt::on_tick(now);
 }
 
 #[cortex_m_rt::interrupt]
@@ -130,7 +130,7 @@ extern "C" fn task_b(_arg: u32) -> ! {
 #[entry]
 fn main() -> ! {
     let mut core = cortex_m_arch::boot::init();
-    let mut console = qemu_m3::boot::prepare();
+    let mut console = qemu_m3::boot::prepare(&mut core.NVIC);
 
     timer::init(&mut core.SYST);
     let report = qemu_m3::boot::run_selftests(&mut console);

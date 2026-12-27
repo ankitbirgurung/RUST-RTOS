@@ -65,6 +65,7 @@ _Static_assert(NANO_RX_ERR_INVALID_TASK == {err_invalid_task}, "status INVALID_T
 _Static_assert(NANO_RX_ERR_NO_READY_TASK == {err_no_ready_task}, "status NO_READY_TASK mismatch");
 _Static_assert(NANO_RX_ERR_INVALID_STACK == {err_invalid_stack}, "status INVALID_STACK mismatch");
 _Static_assert(NANO_RX_ERR_INTERNAL == {err_internal}, "status INTERNAL mismatch");
+_Static_assert(NANO_RX_ERR_URGENT_CONTEXT == {err_urgent_context}, "status URGENT_CONTEXT mismatch");
 "#,
         abi_version = layout::ABI_VERSION,
         max_tasks = layout::MAX_TASKS,
@@ -98,6 +99,7 @@ _Static_assert(NANO_RX_ERR_INTERNAL == {err_internal}, "status INTERNAL mismatch
         err_no_ready_task = layout::ERR_NO_READY_TASK,
         err_invalid_stack = layout::ERR_INVALID_STACK,
         err_internal = layout::ERR_INTERNAL,
+        err_urgent_context = layout::ERR_URGENT_CONTEXT,
     );
 
     let probe_path = out_dir.join("capi_layout_check.c");

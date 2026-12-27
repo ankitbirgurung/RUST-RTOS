@@ -333,16 +333,20 @@ impl<const N: usize> PreemptScheduler<N> {
 
     /// Attempts to lock `mutex` in an explicit execution context.
     ///
-    /// Interrupt context always returns [`MutexError::InterruptContext`]
-    /// without changing the mutex or scheduler. Recursive locking and nested
-    /// locking return their respective errors without changing state.
+    /// Urgent interrupt context always returns
+    /// [`MutexError::UrgentContext`], and kernel-aware interrupt context
+    /// returns [`MutexError::InterruptContext`], both without changing the
+    /// mutex or scheduler. Recursive locking and nested locking return their
+    /// respective errors without changing state.
     pub fn lock_mutex_in(
         &mut self,
         mutex: &MutexState,
         context: ExecutionContext,
     ) -> Result<LockOutcome, MutexError> {
-        if context == ExecutionContext::Interrupt {
-            return Err(MutexError::InterruptContext);
+        match context {
+            ExecutionContext::Urgent => return Err(MutexError::UrgentContext),
+            ExecutionContext::Interrupt => return Err(MutexError::InterruptContext),
+            ExecutionContext::Thread => {}
         }
         let current = self.current.ok_or(MutexError::InvalidTask)?;
         let index = current.index();
@@ -387,15 +391,17 @@ impl<const N: usize> PreemptScheduler<N> {
 
     /// Unlocks `mutex` in an explicit execution context.
     ///
-    /// Interrupt context and non-owner unlocks return errors without changing
-    /// state.
+    /// Urgent and kernel-aware interrupt contexts and non-owner unlocks return
+    /// errors without changing state.
     pub fn unlock_mutex_in(
         &mut self,
         mutex: &MutexState,
         context: ExecutionContext,
     ) -> Result<UnlockOutcome, MutexError> {
-        if context == ExecutionContext::Interrupt {
-            return Err(MutexError::InterruptContext);
+        match context {
+            ExecutionContext::Urgent => return Err(MutexError::UrgentContext),
+            ExecutionContext::Interrupt => return Err(MutexError::InterruptContext),
+            ExecutionContext::Thread => {}
         }
         let current = self.current.ok_or(MutexError::InvalidTask)?;
         let index = current.index();
@@ -482,16 +488,19 @@ impl<const N: usize> PreemptScheduler<N> {
     /// If the queue has space, the message is queued and any blocked receiver
     /// is woken. If the queue is full, the caller is moved to `Waiting` and
     /// recorded on the queue's send wait list; the caller must switch out and
-    /// retry the send when it is woken. Interrupt context returns
-    /// [`QueueError::InterruptContext`] without changing state.
+    /// retry the send when it is woken. Urgent interrupt context returns
+    /// [`QueueError::UrgentContext`], and kernel-aware interrupt context
+    /// returns [`QueueError::InterruptContext`], without changing state.
     pub fn queue_send<const CAP: usize>(
         &mut self,
         queue: &MessageQueue<CAP>,
         value: u32,
         context: ExecutionContext,
     ) -> Result<SendOutcome, QueueError> {
-        if context == ExecutionContext::Interrupt {
-            return Err(QueueError::InterruptContext);
+        match context {
+            ExecutionContext::Urgent => return Err(QueueError::UrgentContext),
+            ExecutionContext::Interrupt => return Err(QueueError::InterruptContext),
+            ExecutionContext::Thread => {}
         }
         let (current, index) = self.validate_running()?;
         if queue.try_push(value) {
@@ -518,15 +527,18 @@ impl<const N: usize> PreemptScheduler<N> {
     /// If a message is available it is dequeued and any blocked sender is
     /// woken. If the queue is empty, the caller is moved to `Waiting` and
     /// recorded on the queue's receive wait list; the caller must switch out
-    /// and retry the receive when it is woken. Interrupt context returns
-    /// [`QueueError::InterruptContext`] without changing state.
+    /// and retry the receive when it is woken. Urgent interrupt context returns
+    /// [`QueueError::UrgentContext`], and kernel-aware interrupt context
+    /// returns [`QueueError::InterruptContext`], without changing state.
     pub fn queue_receive<const CAP: usize>(
         &mut self,
         queue: &MessageQueue<CAP>,
         context: ExecutionContext,
     ) -> Result<ReceiveOutcome, QueueError> {
-        if context == ExecutionContext::Interrupt {
-            return Err(QueueError::InterruptContext);
+        match context {
+            ExecutionContext::Urgent => return Err(QueueError::UrgentContext),
+            ExecutionContext::Interrupt => return Err(QueueError::InterruptContext),
+            ExecutionContext::Thread => {}
         }
         let (current, index) = self.validate_running()?;
         if let Some(value) = queue.try_pop() {
@@ -986,6 +998,16 @@ mod tests {
             scheduler.unlock_mutex_in(&mutex, ExecutionContext::Interrupt),
             Err(MutexError::InterruptContext)
         );
+        // Urgent interrupt context reports a distinct error and also leaves
+        // the mutex and scheduler unchanged.
+        assert_eq!(
+            scheduler.lock_mutex_in(&other, ExecutionContext::Urgent),
+            Err(MutexError::UrgentContext)
+        );
+        assert_eq!(
+            scheduler.unlock_mutex_in(&mutex, ExecutionContext::Urgent),
+            Err(MutexError::UrgentContext)
+        );
         assert_eq!(mutex.owner(), Some(first));
         assert!(!other.is_locked());
 
@@ -1268,6 +1290,16 @@ mod tests {
         assert_eq!(
             scheduler.queue_receive(&queue, ExecutionContext::Interrupt),
             Err(QueueError::InterruptContext)
+        );
+        // Urgent context has its own error and must not alter queue or task
+        // state either.
+        assert_eq!(
+            scheduler.queue_send(&queue, 5, ExecutionContext::Urgent),
+            Err(QueueError::UrgentContext)
+        );
+        assert_eq!(
+            scheduler.queue_receive(&queue, ExecutionContext::Urgent),
+            Err(QueueError::UrgentContext)
         );
         assert!(queue.is_empty());
         assert_eq!(scheduler.state(task), Some(TaskState::Running));

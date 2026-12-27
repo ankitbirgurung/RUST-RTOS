@@ -1,5 +1,5 @@
 /*
- * NANO-RX C ABI (version 1)
+ * NANO-RX C ABI (version 2)
  *
  * This header is the public C interface to the NANO-RX Cortex-M preemptive
  * runtime: static task creation and start, sleep/yield, a blocking mutex with
@@ -35,26 +35,46 @@
  *     Rust panic is allowed to cross into C; valid and invalid calls return a
  *     status instead.
  *
- * Interrupt context
- * -----------------
- * Only the following functions may be called from an interrupt or exception
- * handler (Handler mode):
+ * Interrupt context and priority levels
+ * -------------------------------------
+ * Cortex-M interrupts have one of two NANO-RX priority levels:
  *
- *   - nano_rx_abi_version()  (read-only, callable anywhere)
- *   - nano_rx_queue_send_from_isr()  (non-blocking; returns NANO_RX_ERR_FULL
- *     when the queue is full, and otherwise may wake a blocked receiver)
+ *   - Kernel-aware interrupts (priority 0x80 on MPS2 AN386: SysTick, Timer0,
+ *     UART0RX, UART0TX) are masked by the kernel's BASEPRI critical sections.
+ *     Their handlers may call nano_rx_abi_version() and the non-blocking
+ *     nano_rx_queue_send_from_isr().
+ *   - Urgent interrupts (priority 0x40 on MPS2 AN386: Timer1) are never masked
+ *     by the kernel, even while it holds a critical section. Urgent handlers
+ *     must not call kernel functions; they must not touch kernel state or
+ *     print to the console. Only nano_rx_abi_version() may be called from an
+ *     urgent handler. Every other function, including
+ *     nano_rx_queue_send_from_isr(), returns NANO_RX_ERR_URGENT_CONTEXT
+ *     without changing any state.
+ *
+ * Functions callable from Handler mode:
+ *
+ *   - nano_rx_abi_version()  (read-only, callable from any context,
+ *     including urgent interrupts)
+ *   - nano_rx_queue_send_from_isr()  (non-blocking; kernel-aware interrupts
+ *     and Thread mode only. Returns NANO_RX_ERR_FULL when the queue is full,
+ *     NANO_RX_ERR_URGENT_CONTEXT from an urgent interrupt, and otherwise may
+ *     wake a blocked receiver)
  *
  * All other functions are for Thread mode (boot code or tasks):
  *
  *   - nano_rx_task_create(), nano_rx_start(), nano_rx_mutex_init(),
- *     nano_rx_queue_init() return NANO_RX_ERR_INTERRUPT_CONTEXT from an
- *     interrupt handler.
+ *     nano_rx_queue_init() return NANO_RX_ERR_INTERRUPT_CONTEXT from a
+ *     kernel-aware interrupt handler and NANO_RX_ERR_URGENT_CONTEXT from an
+ *     urgent interrupt handler.
  *   - nano_rx_sleep() and nano_rx_yield() return
- *     NANO_RX_ERR_INTERRUPT_CONTEXT from an interrupt handler, and
+ *     NANO_RX_ERR_INTERRUPT_CONTEXT from a kernel-aware interrupt handler,
+ *     NANO_RX_ERR_URGENT_CONTEXT from an urgent interrupt handler, and
  *     NANO_RX_ERR_INVALID_TASK in Thread mode before nano_rx_start() has
  *     selected the first task (no PendSV is pended in that state).
  *   - nano_rx_mutex_lock()/unlock() and nano_rx_queue_send()/receive()
- *     return NANO_RX_ERR_INTERRUPT_CONTEXT from an interrupt handler.
+ *     return NANO_RX_ERR_INTERRUPT_CONTEXT from a kernel-aware interrupt
+ *     handler and NANO_RX_ERR_URGENT_CONTEXT from an urgent interrupt
+ *     handler.
  *
  * nano_rx_queue_send() and nano_rx_queue_receive() block the calling task
  * when the queue is full or empty. nano_rx_mutex_lock() blocks when the mutex
@@ -82,7 +102,7 @@ extern "C" {
 /* Compile-time ABI constants                                                */
 /* ------------------------------------------------------------------------- */
 
-#define NANO_RX_ABI_VERSION 1u
+#define NANO_RX_ABI_VERSION 2u
 #define NANO_RX_MAX_TASKS 8u
 #define NANO_RX_MIN_STACK_WORDS 80u
 #define NANO_RX_STACK_ALIGNMENT 8u
@@ -115,7 +135,7 @@ typedef int32_t nano_rx_status_t;
 #define NANO_RX_ERR_RECURSIVE_LOCK ((nano_rx_status_t)-7)
 /* The calling task already holds a different mutex. */
 #define NANO_RX_ERR_NESTED_LOCK ((nano_rx_status_t)-8)
-/* The operation is not allowed from interrupt context. */
+/* The operation is not allowed from kernel-aware interrupt context. */
 #define NANO_RX_ERR_INTERRUPT_CONTEXT ((nano_rx_status_t)-9)
 /* There is no valid running task for the operation. */
 #define NANO_RX_ERR_INVALID_TASK ((nano_rx_status_t)-10)
@@ -125,6 +145,8 @@ typedef int32_t nano_rx_status_t;
 #define NANO_RX_ERR_INVALID_STACK ((nano_rx_status_t)-12)
 /* An internal runtime invariant failed; should not occur for valid usage. */
 #define NANO_RX_ERR_INTERNAL ((nano_rx_status_t)-13)
+/* The operation is not allowed from urgent interrupt context. */
+#define NANO_RX_ERR_URGENT_CONTEXT ((nano_rx_status_t)-14)
 
 /* Stable task identifier (registration slot, 0 .. NANO_RX_MAX_TASKS-1). */
 typedef uint32_t nano_rx_task_id_t;
@@ -201,9 +223,10 @@ uint32_t nano_rx_abi_version(void);
  * new task's ID.
  *
  * Must be called from Thread mode before nano_rx_start(). Returns
- * NANO_RX_ERR_INTERRUPT_CONTEXT, NANO_RX_ERR_NULL, NANO_RX_ERR_MISALIGNED,
- * NANO_RX_ERR_INVALID_ARGUMENT, NANO_RX_ERR_INVALID_STACK, NANO_RX_ERR_FULL,
- * or NANO_RX_OK.
+ * NANO_RX_ERR_INTERRUPT_CONTEXT from a kernel-aware interrupt handler,
+ * NANO_RX_ERR_URGENT_CONTEXT from an urgent interrupt handler,
+ * NANO_RX_ERR_NULL, NANO_RX_ERR_MISALIGNED, NANO_RX_ERR_INVALID_ARGUMENT,
+ * NANO_RX_ERR_INVALID_STACK, NANO_RX_ERR_FULL, or NANO_RX_OK.
  */
 nano_rx_status_t nano_rx_task_create(nano_rx_task_entry_t entry,
                                      void *stack,
@@ -215,8 +238,9 @@ nano_rx_status_t nano_rx_task_create(nano_rx_task_entry_t entry,
 /*
  * Starts the highest-priority ready task. On success this function does not
  * return to the caller; execution continues in the first task. It returns
- * only on failure: NANO_RX_ERR_INTERRUPT_CONTEXT if called from Handler mode,
- * NANO_RX_ERR_NO_READY_TASK if no task has been created, or
+ * only on failure: NANO_RX_ERR_INTERRUPT_CONTEXT if called from a kernel-aware
+ * interrupt handler, NANO_RX_ERR_URGENT_CONTEXT if called from an urgent
+ * interrupt handler, NANO_RX_ERR_NO_READY_TASK if no task has been created, or
  * NANO_RX_ERR_INTERNAL if the built-in idle stack is invalid.
  *
  * Must be called once from Thread mode after all tasks have been created.
@@ -226,17 +250,19 @@ nano_rx_status_t nano_rx_start(void);
 /*
  * Puts the calling task to sleep for `ticks` kernel ticks (1 tick = 1 ms on
  * the MPS2 target). `ticks` is clamped by the kernel; zero behaves as yield.
- * Task context only: returns NANO_RX_ERR_INTERRUPT_CONTEXT from Handler mode,
- * returns NANO_RX_ERR_INVALID_TASK before nano_rx_start() has selected a
- * running task (without pending PendSV), otherwise NANO_RX_OK.
+ * Task context only: returns NANO_RX_ERR_INTERRUPT_CONTEXT from a kernel-aware
+ * interrupt handler, NANO_RX_ERR_URGENT_CONTEXT from an urgent interrupt
+ * handler, returns NANO_RX_ERR_INVALID_TASK before nano_rx_start() has
+ * selected a running task (without pending PendSV), otherwise NANO_RX_OK.
  */
 nano_rx_status_t nano_rx_sleep(uint32_t ticks);
 
 /*
  * Requests a reschedule so equal-priority ready tasks can rotate. Task
- * context only: returns NANO_RX_ERR_INTERRUPT_CONTEXT from Handler mode,
- * returns NANO_RX_ERR_INVALID_TASK before nano_rx_start() has selected a
- * running task (without pending PendSV), otherwise NANO_RX_OK.
+ * context only: returns NANO_RX_ERR_INTERRUPT_CONTEXT from a kernel-aware
+ * interrupt handler, NANO_RX_ERR_URGENT_CONTEXT from an urgent interrupt
+ * handler, returns NANO_RX_ERR_INVALID_TASK before nano_rx_start() has
+ * selected a running task (without pending PendSV), otherwise NANO_RX_OK.
  */
 nano_rx_status_t nano_rx_yield(void);
 
@@ -248,15 +274,17 @@ nano_rx_status_t nano_rx_yield(void);
  * Initializes `mutex` to the unlocked state. Must be called from Thread mode
  * before the mutex is used by any task or interrupt, and must not be called
  * again while the mutex is in use. Returns NANO_RX_ERR_INTERRUPT_CONTEXT,
- * NANO_RX_ERR_NULL, NANO_RX_ERR_MISALIGNED, or NANO_RX_OK.
+ * NANO_RX_ERR_URGENT_CONTEXT, NANO_RX_ERR_NULL, NANO_RX_ERR_MISALIGNED, or
+ * NANO_RX_OK.
  */
 nano_rx_status_t nano_rx_mutex_init(nano_rx_mutex_t *mutex);
 
 /*
  * Locks `mutex`, blocking the calling task until it owns the mutex. Task
  * context only. Returns NANO_RX_ERR_NULL, NANO_RX_ERR_MISALIGNED,
- * NANO_RX_ERR_INTERRUPT_CONTEXT, NANO_RX_ERR_RECURSIVE_LOCK,
- * NANO_RX_ERR_NESTED_LOCK, NANO_RX_ERR_INVALID_TASK, or NANO_RX_OK.
+ * NANO_RX_ERR_INTERRUPT_CONTEXT, NANO_RX_ERR_URGENT_CONTEXT,
+ * NANO_RX_ERR_RECURSIVE_LOCK, NANO_RX_ERR_NESTED_LOCK,
+ * NANO_RX_ERR_INVALID_TASK, or NANO_RX_OK.
  */
 nano_rx_status_t nano_rx_mutex_lock(nano_rx_mutex_t *mutex);
 
@@ -264,7 +292,8 @@ nano_rx_status_t nano_rx_mutex_lock(nano_rx_mutex_t *mutex);
  * Unlocks `mutex` and hands ownership to the highest-priority waiter, if any.
  * Task context only; only the owning task may unlock. Returns
  * NANO_RX_ERR_NULL, NANO_RX_ERR_MISALIGNED, NANO_RX_ERR_INTERRUPT_CONTEXT,
- * NANO_RX_ERR_NOT_OWNER, NANO_RX_ERR_INVALID_TASK, or NANO_RX_OK.
+ * NANO_RX_ERR_URGENT_CONTEXT, NANO_RX_ERR_NOT_OWNER, NANO_RX_ERR_INVALID_TASK,
+ * or NANO_RX_OK.
  */
 nano_rx_status_t nano_rx_mutex_unlock(nano_rx_mutex_t *mutex);
 
@@ -276,15 +305,16 @@ nano_rx_status_t nano_rx_mutex_unlock(nano_rx_mutex_t *mutex);
  * Initializes `queue` to the empty state (capacity NANO_RX_QUEUE_CAPACITY).
  * Must be called from Thread mode before the queue is used by any task or
  * interrupt, and must not be called again while the queue is in use. Returns
- * NANO_RX_ERR_INTERRUPT_CONTEXT, NANO_RX_ERR_NULL, NANO_RX_ERR_MISALIGNED,
- * or NANO_RX_OK.
+ * NANO_RX_ERR_INTERRUPT_CONTEXT, NANO_RX_ERR_URGENT_CONTEXT, NANO_RX_ERR_NULL,
+ * NANO_RX_ERR_MISALIGNED, or NANO_RX_OK.
  */
 nano_rx_status_t nano_rx_queue_init(nano_rx_queue_t *queue);
 
 /*
  * Sends `value`, blocking the calling task while the queue is full. Task
  * context only. Returns NANO_RX_ERR_NULL, NANO_RX_ERR_MISALIGNED,
- * NANO_RX_ERR_INTERRUPT_CONTEXT, NANO_RX_ERR_INVALID_TASK, or NANO_RX_OK.
+ * NANO_RX_ERR_INTERRUPT_CONTEXT, NANO_RX_ERR_URGENT_CONTEXT,
+ * NANO_RX_ERR_INVALID_TASK, or NANO_RX_OK.
  */
 nano_rx_status_t nano_rx_queue_send(nano_rx_queue_t *queue, uint32_t value);
 
@@ -293,17 +323,19 @@ nano_rx_status_t nano_rx_queue_send(nano_rx_queue_t *queue, uint32_t value);
  * success writes the message to `*out_value`; on error leaves it unchanged.
  * `out_value` must be non-NULL and 4-byte aligned. Task context only. Returns
  * NANO_RX_ERR_NULL, NANO_RX_ERR_MISALIGNED, NANO_RX_ERR_INTERRUPT_CONTEXT,
- * NANO_RX_ERR_INVALID_TASK, or NANO_RX_OK.
+ * NANO_RX_ERR_URGENT_CONTEXT, NANO_RX_ERR_INVALID_TASK, or NANO_RX_OK.
  */
 nano_rx_status_t nano_rx_queue_receive(nano_rx_queue_t *queue,
                                        uint32_t *out_value);
 
 /*
- * Non-blocking send that is safe from Thread or Handler mode (including
- * interrupt handlers). Returns NANO_RX_ERR_NULL, NANO_RX_ERR_MISALIGNED,
- * NANO_RX_ERR_FULL (queue full, no state changed), NANO_RX_ERR_INVALID_TASK,
- * or NANO_RX_OK. On success a blocked receiver is made ready; only PendSV is
- * pended, so an action already recorded by an interrupted task is preserved.
+ * Non-blocking send that is safe from Thread mode or a kernel-aware interrupt
+ * handler. Returns NANO_RX_ERR_NULL, NANO_RX_ERR_MISALIGNED,
+ * NANO_RX_ERR_FULL (queue full, no state changed),
+ * NANO_RX_ERR_URGENT_CONTEXT (called from an urgent interrupt; no state
+ * changed), NANO_RX_ERR_INVALID_TASK, or NANO_RX_OK. On success a blocked
+ * receiver is made ready; only PendSV is pended, so an action already recorded
+ * by an interrupted task is preserved.
  */
 nano_rx_status_t nano_rx_queue_send_from_isr(nano_rx_queue_t *queue,
                                              uint32_t value);

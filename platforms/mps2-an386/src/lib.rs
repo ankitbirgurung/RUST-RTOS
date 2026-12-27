@@ -17,10 +17,14 @@ pub mod selftest;
 pub mod semihosting;
 pub mod timer;
 pub mod timer0;
+pub mod timer1;
 pub mod uart;
 pub mod vectors;
 
 pub use vectors::__INTERRUPTS;
+
+use cortex_m::peripheral::NVIC;
+use cortex_m_arch::interrupt::{PRIORITY_KERNEL_AWARE, PRIORITY_URGENT};
 
 /// System clock of the QEMU MPS2 AN386 model, in hertz (QEMU `SYSCLK_FRQ`).
 pub const SYSCLK_HZ: u32 = 25_000_000;
@@ -52,13 +56,39 @@ pub enum Interrupt {
     UART0TX = 1,
     /// CMSDK APB Timer0, wired to external interrupt 8 on MPS2 AN386.
     Timer0 = 8,
+    /// CMSDK APB Timer1, wired to external interrupt 9 on MPS2 AN386.
+    Timer1 = 9,
 }
 
 // SAFETY: `Interrupt` is a fieldless enum of distinct MPS2 AN386 external
-// interrupt numbers; UART0RX is IRQ 0, UART0TX is IRQ 1, and Timer0 is IRQ 8
-// as wired by QEMU's hw/arm/mps2.c.
+// interrupt numbers; UART0RX is IRQ 0, UART0TX is IRQ 1, Timer0 is IRQ 8, and
+// Timer1 is IRQ 9 as wired by QEMU's hw/arm/mps2.c.
 unsafe impl cortex_m::interrupt::InterruptNumber for Interrupt {
     fn number(self) -> u16 {
         self as u16
+    }
+}
+
+/// Sets the NVIC priority of every MPS2 external interrupt used by NANO-RX.
+///
+/// Timer1 is the urgent interrupt level (`PRIORITY_URGENT`, `0x40`): the
+/// preemptive kernel's `BASEPRI` critical sections never mask it. Timer0,
+/// UART0RX, and UART0TX are kernel-aware (`PRIORITY_KERNEL_AWARE`, `0x80`):
+/// their handlers may call the non-blocking `*_from_isr` kernel APIs, and the
+/// kernel masks them while it holds shared state. Firmware calls this once
+/// during boot preparation, before any of these interrupts is unmasked or
+/// pended.
+pub fn configure_interrupt_priorities(nvic: &mut NVIC) {
+    // SAFETY: `nvic` is the unique Cortex-M NVIC handle returned by
+    // `cortex_m_arch::boot::init`, and this runs once during boot before the
+    // affected interrupts are unmasked. Every `Interrupt` variant is a distinct
+    // MPS2 AN386 external IRQ with an explicit priority; no active
+    // priority-based critical section exists at boot, so changing these
+    // priorities cannot weaken one.
+    unsafe {
+        nvic.set_priority(Interrupt::UART0RX, PRIORITY_KERNEL_AWARE);
+        nvic.set_priority(Interrupt::UART0TX, PRIORITY_KERNEL_AWARE);
+        nvic.set_priority(Interrupt::Timer0, PRIORITY_KERNEL_AWARE);
+        nvic.set_priority(Interrupt::Timer1, PRIORITY_URGENT);
     }
 }

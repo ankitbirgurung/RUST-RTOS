@@ -7,6 +7,7 @@
 use core::fmt::Write;
 use core::panic::PanicInfo;
 
+use cortex_m::peripheral::NVIC;
 use cortex_m_arch::fault::{self, FaultInfo, StackOverflowInfo};
 use kernel::diag::{write_boot_banner, BootIdentity, AUTHOR, KERNEL_VERSION, RELEASE_YEAR};
 use kernel::selftest::{self, SelfTestCase, SelfTestReport};
@@ -29,10 +30,12 @@ fn report_panic(info: &PanicInfo<'_>) {
     let _ = fault::write_panic_report(info, &mut console);
 }
 
-/// Initializes UART0 and installs the fatal-report hooks shared by all images.
-fn init_console() -> Uart0 {
+/// Initializes UART0, sets every MPS2 external interrupt priority explicitly,
+/// and installs the fatal-report hooks shared by all images.
+fn init_console(nvic: &mut NVIC) -> Uart0 {
     let console = Uart0::new();
     console.init();
+    mps2_an386::configure_interrupt_priorities(nvic);
 
     fault::set_fault_reporter(report_fault);
     fault::set_stack_overflow_reporter(report_stack_overflow);
@@ -49,8 +52,8 @@ fn init_console() -> Uart0 {
 /// still prints `[PANIC]` and exits QEMU with a nonzero status. This is used by
 /// the regression images; the product image uses [`prepare_product`] for a
 /// compact banner.
-pub fn prepare() -> Uart0 {
-    let console = init_console();
+pub fn prepare(nvic: &mut NVIC) -> Uart0 {
+    let console = init_console(nvic);
 
     let identity = BootIdentity::new(ARCHITECTURE_NAME, PLATFORM_NAME);
     let mut output = Uart0::new();
@@ -62,8 +65,8 @@ pub fn prepare() -> Uart0 {
 /// compact two-line boot identification.
 ///
 /// Must be called once at the start of `main`, after `cortex_m_arch::boot::init`.
-pub fn prepare_product() -> Uart0 {
-    let console = init_console();
+pub fn prepare_product(nvic: &mut NVIC) -> Uart0 {
+    let console = init_console(nvic);
     let mut output = Uart0::new();
     let _ = writeln!(
         output,

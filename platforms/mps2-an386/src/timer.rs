@@ -73,7 +73,7 @@ pub fn init(syst: &mut SYST) {
     syst.disable_counter();
     syst.disable_interrupt();
     TICKS.store(0, Ordering::Relaxed);
-    cortex_m_arch::preempt::reset_tick();
+    let _ = cortex_m_arch::preempt::reset_tick();
 
     syst.set_clock_source(SystClkSource::Core);
     syst.set_reload(SYSTICK_RELOAD);

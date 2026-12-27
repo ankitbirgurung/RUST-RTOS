@@ -83,7 +83,7 @@ fn SysTick() {
     let now = timer::on_systick();
     // Each tick wakes expired sleepers and selects the highest-priority ready
     // task.
-    preempt::on_tick(now);
+    let _ = preempt::on_tick(now);
     if !SCENARIO_ACTIVE.load(Ordering::Relaxed) {
         return;
     }
@@ -178,8 +178,10 @@ extern "C" fn task_high(_arg: u32) -> ! {
     SCENARIO_ACTIVE.store(true, Ordering::SeqCst);
     record(EVENT_HIGH);
     // Anchor the start tick and the sleep deadline together so the measured
-    // wake delta is not inflated by a SysTick between the two calls.
-    let start = cortex_m::interrupt::free(|_| {
+    // wake delta is not inflated by a SysTick between the two calls. The
+    // kernel-aware BASEPRI critical section masks SysTick/PendSV while leaving
+    // urgent interrupts enabled.
+    let start = cortex_m_arch::interrupt::critical_section(|| {
         let start = preempt::now();
         let _ = preempt::sleep(HIGH_SLEEP_TICKS);
         start
@@ -242,7 +244,7 @@ fn fail(stage: u32) -> ! {
 #[entry]
 fn main() -> ! {
     let mut core = cortex_m_arch::boot::init();
-    let mut console = qemu_m3::boot::prepare();
+    let mut console = qemu_m3::boot::prepare(&mut core.NVIC);
 
     timer::init(&mut core.SYST);
     let report = qemu_m3::boot::run_selftests(&mut console);

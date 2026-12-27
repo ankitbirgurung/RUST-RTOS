@@ -10,8 +10,9 @@
 //! one on the minimum 80-word stack), run by `nano_rx_start`, and exercise
 //! pre-start yield/sleep rejection, sleep, yield, mutex lock/unlock (including
 //! recursive, nested, and non-owner errors), blocking queue send/receive,
-//! pointer/stack validation, and `nano_rx_queue_send_from_isr` from the Timer0
-//! interrupt.
+//! pointer/stack validation, `nano_rx_queue_send_from_isr` from the
+//! kernel-aware Timer0 interrupt, and urgent-context rejection from the
+//! urgent Timer1 interrupt.
 
 use core::fmt::Write;
 use core::sync::atomic::{AtomicBool, Ordering};
@@ -26,6 +27,7 @@ use mps2_an386::selftest::CASES as PLATFORM_CASES;
 use mps2_an386::semihosting;
 use mps2_an386::timer;
 use mps2_an386::timer0;
+use mps2_an386::timer1;
 use mps2_an386::uart::with_console;
 use mps2_an386::Interrupt;
 
@@ -42,6 +44,10 @@ extern "C" {
     /// is active. It uses `nano_rx_queue_send_from_isr` and checks interrupt
     /// context rejection.
     fn qemu_capi_timer0_isr();
+    /// C Timer1 hook invoked from the urgent Rust interrupt handler while the
+    /// demo is active. It checks urgent-context rejection for every C ABI
+    /// kernel call except `nano_rx_abi_version`.
+    fn qemu_capi_timer1_isr();
 }
 
 fn fail_timeout() -> ! {
@@ -56,7 +62,7 @@ fn fail_timeout() -> ! {
 #[exception]
 fn SysTick() {
     let now = timer::on_systick();
-    preempt::on_tick(now);
+    let _ = preempt::on_tick(now);
     if SCENARIO_ACTIVE.load(Ordering::Relaxed)
         && now >= WATCHDOG_TICKS
         && !FINISHED.load(Ordering::Relaxed)
@@ -83,10 +89,32 @@ fn TIMER0() {
     }
 }
 
+#[cortex_m_rt::interrupt]
+fn TIMER1() {
+    if !SCENARIO_ACTIVE.load(Ordering::Relaxed) {
+        timer1::stop_and_clear();
+        return;
+    }
+    timer1::stop_and_clear();
+    // SAFETY: `qemu_capi_timer1_isr` is defined by the C demo object linked
+    // into this image. It runs at urgent priority and only calls the C ABI
+    // (checking that kernel calls return the urgent-context error) and writes
+    // volatile scenario flags; it does not panic or re-enter the Rust handler.
+    unsafe {
+        qemu_capi_timer1_isr();
+    }
+}
+
 /// Pends Timer0 from C tasks so the C ABI interrupt path runs synchronously.
 #[no_mangle]
 pub extern "C" fn qemu_capi_pend_timer0() {
     NVIC::pend(Interrupt::Timer0);
+}
+
+/// Pends Timer1 from C tasks so the urgent C ABI interrupt path runs.
+#[no_mangle]
+pub extern "C" fn qemu_capi_pend_timer1() {
+    NVIC::pend(Interrupt::Timer1);
 }
 
 /// Reports the final result from the C demo and exits QEMU with status 0/1.
@@ -137,7 +165,7 @@ pub extern "C" fn qemu_capi_fail(stage: u32) -> ! {
 #[entry]
 fn main() -> ! {
     let mut core = cortex_m_arch::boot::init();
-    let mut console = qemu_m3::boot::prepare();
+    let mut console = qemu_m3::boot::prepare(&mut core.NVIC);
 
     timer::init(&mut core.SYST);
     let report = qemu_m3::boot::run_selftests(&mut console);
@@ -169,11 +197,16 @@ fn main() -> ! {
     }
 
     timer0::stop_and_clear();
-    // SAFETY: the platform self-test masked Timer0 before returning; the C
-    // demo now owns the NVIC line and only pends it synchronously from its
-    // tasks, while the Rust handler clears the timer and calls the C hook.
+    timer1::stop_and_clear();
+    NVIC::unpend(Interrupt::Timer0);
+    NVIC::unpend(Interrupt::Timer1);
+    // SAFETY: the platform self-test masked Timer0 before returning and no
+    // earlier code enabled Timer1; the C demo now owns both NVIC lines and only
+    // pends them synchronously from its tasks, while the Rust handlers clear
+    // the timer sources and call the C hooks.
     unsafe {
         NVIC::unmask(Interrupt::Timer0);
+        NVIC::unmask(Interrupt::Timer1);
     }
 
     let _ = writeln!(

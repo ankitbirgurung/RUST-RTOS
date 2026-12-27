@@ -3,10 +3,11 @@
 //! Cortex-M4F architecture support for NANO-RX.
 //!
 //! This crate is the only place in the workspace that owns architecture
-//! intrinsics, VTOR setup, PRIMASK critical sections, `WFI` idle, configurable
-//! fault handlers, and the bare-metal panic handler. It has no STM32 or MPS2
-//! peripheral addresses. The `kernel` crate stays hardware-independent and
-//! free of `unsafe`.
+//! intrinsics, VTOR setup, interrupt priorities, `BASEPRI` kernel critical
+//! sections, the cooperative executor's `PRIMASK` critical section, `WFI`
+//! idle, configurable fault handlers, and the bare-metal panic handler. It has
+//! no STM32 or MPS2 peripheral addresses. The `kernel` crate stays
+//! hardware-independent and free of `unsafe`.
 //!
 //! The crate is compiled only for bare-metal ARM targets; host builds see an
 //! empty crate so `cargo test --workspace` does not link Cortex-M register code.

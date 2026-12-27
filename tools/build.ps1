@@ -29,7 +29,8 @@ $images = @(
     'qemu-preempt-queue',
     'qemu-preempt-isr-sleep',
     'nano-rx',
-    'qemu-capi'
+    'qemu-capi',
+    'qemu-irq-priority'
 )
 
 Push-Location $repoRoot

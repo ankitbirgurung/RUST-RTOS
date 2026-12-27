@@ -104,12 +104,27 @@ fn queue_from_ptr<'a>(ptr: *mut NanoRxQueue) -> Result<&'a Queue<QUEUE_CAPACITY>
     Ok(unsafe { &*(ptr as *const Queue<QUEUE_CAPACITY>) })
 }
 
+/// Returns the rejection status for the current interrupt context, if any.
+///
+/// Urgent interrupts are never masked by the kernel and must not call kernel
+/// functions, so they take precedence over the kernel-aware interrupt check.
+fn interrupt_context_status() -> Option<NanoRxStatus> {
+    if preempt::in_urgent_interrupt() {
+        Some(ERR_URGENT_CONTEXT)
+    } else if preempt::in_interrupt() {
+        Some(ERR_INTERRUPT_CONTEXT)
+    } else {
+        None
+    }
+}
+
 fn mutex_error_status(error: MutexError) -> NanoRxStatus {
     match error {
         MutexError::NotOwner => ERR_NOT_OWNER,
         MutexError::RecursiveLock => ERR_RECURSIVE_LOCK,
         MutexError::NestedLock => ERR_NESTED_LOCK,
         MutexError::InterruptContext => ERR_INTERRUPT_CONTEXT,
+        MutexError::UrgentContext => ERR_URGENT_CONTEXT,
         MutexError::InvalidTask => ERR_INVALID_TASK,
     }
 }
@@ -119,6 +134,7 @@ fn queue_error_status(error: QueueError) -> NanoRxStatus {
         QueueError::Full => ERR_FULL,
         QueueError::Empty => ERR_EMPTY,
         QueueError::InterruptContext => ERR_INTERRUPT_CONTEXT,
+        QueueError::UrgentContext => ERR_URGENT_CONTEXT,
         QueueError::InvalidTask => ERR_INVALID_TASK,
     }
 }
@@ -139,8 +155,8 @@ pub extern "C" fn nano_rx_task_create(
     priority: NanoRxPriority,
     out_id: *mut NanoRxTaskId,
 ) -> NanoRxStatus {
-    if preempt::in_interrupt() {
-        return ERR_INTERRUPT_CONTEXT;
+    if let Some(status) = interrupt_context_status() {
+        return status;
     }
     let Some(entry) = entry else {
         return ERR_NULL;
@@ -192,14 +208,15 @@ pub extern "C" fn nano_rx_task_create(
         }
         Err(SpawnError::Full) => ERR_FULL,
         Err(SpawnError::InvalidStack) => ERR_INVALID_STACK,
+        Err(SpawnError::UrgentContext) => ERR_URGENT_CONTEXT,
     }
 }
 
 /// Starts the first ready task; on success this never returns.
 #[no_mangle]
 pub extern "C" fn nano_rx_start() -> NanoRxStatus {
-    if preempt::in_interrupt() {
-        return ERR_INTERRUPT_CONTEXT;
+    if let Some(status) = interrupt_context_status() {
+        return status;
     }
     match preempt::try_start() {
         // `try_start` only returns on failure; this arm keeps the function
@@ -207,38 +224,41 @@ pub extern "C" fn nano_rx_start() -> NanoRxStatus {
         Ok(()) => ERR_INTERNAL,
         Err(StartError::NoReadyTask) => ERR_NO_READY_TASK,
         Err(StartError::InvalidIdleStack) => ERR_INTERNAL,
+        Err(StartError::UrgentContext) => ERR_URGENT_CONTEXT,
     }
 }
 
 /// Puts the calling task to sleep for `ticks` kernel ticks.
 #[no_mangle]
 pub extern "C" fn nano_rx_sleep(ticks: u32) -> NanoRxStatus {
-    if preempt::in_interrupt() {
-        return ERR_INTERRUPT_CONTEXT;
+    if let Some(status) = interrupt_context_status() {
+        return status;
     }
     match preempt::sleep(ticks) {
         Ok(()) => OK,
         Err(TaskContextError::NoRunningTask) => ERR_INVALID_TASK,
+        Err(TaskContextError::UrgentContext) => ERR_URGENT_CONTEXT,
     }
 }
 
 /// Requests a reschedule from the calling task.
 #[no_mangle]
 pub extern "C" fn nano_rx_yield() -> NanoRxStatus {
-    if preempt::in_interrupt() {
-        return ERR_INTERRUPT_CONTEXT;
+    if let Some(status) = interrupt_context_status() {
+        return status;
     }
     match preempt::yield_now() {
         Ok(()) => OK,
         Err(TaskContextError::NoRunningTask) => ERR_INVALID_TASK,
+        Err(TaskContextError::UrgentContext) => ERR_URGENT_CONTEXT,
     }
 }
 
 /// Initializes a C mutex object to the unlocked state.
 #[no_mangle]
 pub extern "C" fn nano_rx_mutex_init(mutex: *mut NanoRxMutex) -> NanoRxStatus {
-    if preempt::in_interrupt() {
-        return ERR_INTERRUPT_CONTEXT;
+    if let Some(status) = interrupt_context_status() {
+        return status;
     }
     if let Err(error) = check_aligned(mutex) {
         return error;
@@ -255,6 +275,9 @@ pub extern "C" fn nano_rx_mutex_init(mutex: *mut NanoRxMutex) -> NanoRxStatus {
 /// Locks a mutex, blocking the calling task until it owns the mutex.
 #[no_mangle]
 pub extern "C" fn nano_rx_mutex_lock(mutex: *mut NanoRxMutex) -> NanoRxStatus {
+    if let Some(status) = interrupt_context_status() {
+        return status;
+    }
     let mutex = match mutex_from_ptr(mutex) {
         Ok(mutex) => mutex,
         Err(error) => return error,
@@ -268,6 +291,9 @@ pub extern "C" fn nano_rx_mutex_lock(mutex: *mut NanoRxMutex) -> NanoRxStatus {
 /// Unlocks a mutex and hands ownership to the highest-priority waiter.
 #[no_mangle]
 pub extern "C" fn nano_rx_mutex_unlock(mutex: *mut NanoRxMutex) -> NanoRxStatus {
+    if let Some(status) = interrupt_context_status() {
+        return status;
+    }
     let mutex = match mutex_from_ptr(mutex) {
         Ok(mutex) => mutex,
         Err(error) => return error,
@@ -281,8 +307,8 @@ pub extern "C" fn nano_rx_mutex_unlock(mutex: *mut NanoRxMutex) -> NanoRxStatus 
 /// Initializes a C queue object to the empty state.
 #[no_mangle]
 pub extern "C" fn nano_rx_queue_init(queue: *mut NanoRxQueue) -> NanoRxStatus {
-    if preempt::in_interrupt() {
-        return ERR_INTERRUPT_CONTEXT;
+    if let Some(status) = interrupt_context_status() {
+        return status;
     }
     if let Err(error) = check_aligned(queue) {
         return error;
@@ -299,6 +325,9 @@ pub extern "C" fn nano_rx_queue_init(queue: *mut NanoRxQueue) -> NanoRxStatus {
 /// Sends a message, blocking while the queue is full.
 #[no_mangle]
 pub extern "C" fn nano_rx_queue_send(queue: *mut NanoRxQueue, value: u32) -> NanoRxStatus {
+    if let Some(status) = interrupt_context_status() {
+        return status;
+    }
     let queue = match queue_from_ptr(queue) {
         Ok(queue) => queue,
         Err(error) => return error,
@@ -315,6 +344,9 @@ pub extern "C" fn nano_rx_queue_receive(
     queue: *mut NanoRxQueue,
     out_value: *mut u32,
 ) -> NanoRxStatus {
+    if let Some(status) = interrupt_context_status() {
+        return status;
+    }
     let queue = match queue_from_ptr(queue) {
         Ok(queue) => queue,
         Err(error) => return error,
@@ -336,6 +368,9 @@ pub extern "C" fn nano_rx_queue_receive(
 /// Non-blocking queue send that is safe from interrupt context.
 #[no_mangle]
 pub extern "C" fn nano_rx_queue_send_from_isr(queue: *mut NanoRxQueue, value: u32) -> NanoRxStatus {
+    if preempt::in_urgent_interrupt() {
+        return ERR_URGENT_CONTEXT;
+    }
     let queue = match queue_from_ptr(queue) {
         Ok(queue) => queue,
         Err(error) => return error,

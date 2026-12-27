@@ -3,8 +3,8 @@
 //! [`MessageQueue`] is a ring buffer of `u32` messages with a compile-time
 //! capacity. It uses no heap and no `unsafe`; all fields are atomics so the
 //! queue can live in a `static`. Compound ring-buffer updates must be
-//! serialized by the caller (the Cortex-M runtime masks interrupts with
-//! PRIMASK); host tests are single-threaded.
+//! serialized by the caller (the Cortex-M runtime masks kernel-aware
+//! interrupts with `BASEPRI`); host tests are single-threaded.
 //!
 //! Blocking send/receive and waiter selection are implemented by
 //! [`crate::preempt::PreemptScheduler`], which combines the queue's waiter
@@ -25,8 +25,12 @@ pub enum QueueError {
     Full,
     /// The queue is empty and the receive was non-blocking.
     Empty,
-    /// A blocking queue operation is not allowed from interrupt context.
+    /// A blocking queue operation is not allowed from kernel-aware interrupt
+    /// context.
     InterruptContext,
+    /// Queue operations, including `send_from_isr`/`try_send`, are not allowed
+    /// from urgent interrupt context.
+    UrgentContext,
     /// The scheduler has no running task, or the task ID is out of range.
     InvalidTask,
 }

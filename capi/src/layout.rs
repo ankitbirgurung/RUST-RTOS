@@ -6,7 +6,7 @@
 //! `include/nano_rx.h` against the same numbers Rust asserts at compile time.
 
 /// Version of the C ABI described by `include/nano_rx.h`.
-pub const ABI_VERSION: u32 = 1;
+pub const ABI_VERSION: u32 = 2;
 
 /// Maximum number of preemptive tasks; matches `cortex_m_arch::preempt::MAX_TASKS`.
 pub const MAX_TASKS: usize = 8;
@@ -72,7 +72,7 @@ pub const ERR_NOT_OWNER: i32 = -6;
 pub const ERR_RECURSIVE_LOCK: i32 = -7;
 /// The calling task already holds a different mutex.
 pub const ERR_NESTED_LOCK: i32 = -8;
-/// The operation is not allowed from interrupt context.
+/// The operation is not allowed from kernel-aware interrupt context.
 pub const ERR_INTERRUPT_CONTEXT: i32 = -9;
 /// There is no valid running task for the operation.
 pub const ERR_INVALID_TASK: i32 = -10;
@@ -82,3 +82,5 @@ pub const ERR_NO_READY_TASK: i32 = -11;
 pub const ERR_INVALID_STACK: i32 = -12;
 /// An internal invariant failed; this should not occur for valid usage.
 pub const ERR_INTERNAL: i32 = -13;
+/// The operation is not allowed from urgent interrupt context.
+pub const ERR_URGENT_CONTEXT: i32 = -14;

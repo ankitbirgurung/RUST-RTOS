@@ -6,7 +6,9 @@
  * only performs boot self-tests, timer/NVIC setup, and the final PASS/FAIL
  * report. The Timer0 interrupt handler in Rust calls qemu_capi_timer0_isr()
  * below, which uses nano_rx_queue_send_from_isr() and checks that blocking
- * calls are rejected in interrupt context.
+ * calls are rejected in kernel-aware interrupt context. The urgent Timer1
+ * handler calls qemu_capi_timer1_isr(), which checks that every kernel call
+ * except nano_rx_abi_version() returns NANO_RX_ERR_URGENT_CONTEXT.
  */
 
 #include "nano_rx.h"
@@ -20,6 +22,7 @@
 
 /* Rust-side support functions in firmware/src/bin/qemu-capi.rs. */
 extern void qemu_capi_pend_timer0(void);
+extern void qemu_capi_pend_timer1(void);
 _Noreturn void qemu_capi_finish(uint32_t pass);
 _Noreturn void qemu_capi_fail(uint32_t stage);
 
@@ -56,6 +59,8 @@ static volatile uint32_t g_isr_phase;
 static volatile uint32_t g_isr_full_ok;
 static volatile uint32_t g_isr_wake_ok;
 static volatile uint32_t g_isr_context_ok;
+static volatile uint32_t g_urgent_phase;
+static volatile uint32_t g_urgent_ok;
 
 static const uint32_t EXPECTED[QUEUE_EXPECTED_LEN] = {
     10u, 20u, 30u, 40u, 50u, 60u, 70u, 80u, 90u, 100u, ISR_MESSAGE,
@@ -233,6 +238,65 @@ void qemu_capi_timer0_isr(void) {
     }
 }
 
+/*
+ * Urgent Timer1 interrupt hook. Only nano_rx_abi_version() is allowed from an
+ * urgent handler; every other ABI function, including
+ * nano_rx_queue_send_from_isr(), must report NANO_RX_ERR_URGENT_CONTEXT
+ * without touching kernel state.
+ */
+void qemu_capi_timer1_isr(void) {
+    uint32_t phase = g_urgent_phase;
+    g_urgent_phase = 0u;
+    if (phase != 1u) {
+        return;
+    }
+
+    uint32_t value = 0u;
+    nano_rx_task_id_t id = 0u;
+    uint32_t ok = 1u;
+
+    if (nano_rx_abi_version() != NANO_RX_ABI_VERSION) {
+        ok = 0u;
+    }
+    if (nano_rx_queue_send_from_isr(&g_queue, 0u) !=
+        NANO_RX_ERR_URGENT_CONTEXT) {
+        ok = 0u;
+    }
+    if (nano_rx_queue_send(&g_queue, 0u) != NANO_RX_ERR_URGENT_CONTEXT) {
+        ok = 0u;
+    }
+    if (nano_rx_queue_receive(&g_queue, &value) != NANO_RX_ERR_URGENT_CONTEXT) {
+        ok = 0u;
+    }
+    if (nano_rx_mutex_lock(&g_mutex) != NANO_RX_ERR_URGENT_CONTEXT) {
+        ok = 0u;
+    }
+    if (nano_rx_mutex_unlock(&g_mutex) != NANO_RX_ERR_URGENT_CONTEXT) {
+        ok = 0u;
+    }
+    if (nano_rx_sleep(1u) != NANO_RX_ERR_URGENT_CONTEXT) {
+        ok = 0u;
+    }
+    if (nano_rx_yield() != NANO_RX_ERR_URGENT_CONTEXT) {
+        ok = 0u;
+    }
+    if (nano_rx_start() != NANO_RX_ERR_URGENT_CONTEXT) {
+        ok = 0u;
+    }
+    if (nano_rx_task_create(task_should_not_run, g_validation_stack,
+                            NANO_RX_MIN_STACK_WORDS, 0u, 0u, &id) !=
+        NANO_RX_ERR_URGENT_CONTEXT) {
+        ok = 0u;
+    }
+    if (nano_rx_mutex_init(&g_isr_dummy_mutex) != NANO_RX_ERR_URGENT_CONTEXT) {
+        ok = 0u;
+    }
+    if (nano_rx_queue_init(&g_isr_dummy_queue) != NANO_RX_ERR_URGENT_CONTEXT) {
+        ok = 0u;
+    }
+    g_urgent_ok = ok;
+}
+
 static _Noreturn void finish_and_exit(void) {
     if (g_mutex_ok != 1u) {
         qemu_capi_fail(0x300u);
@@ -262,6 +326,12 @@ static _Noreturn void finish_and_exit(void) {
     }
     if (g_isr_phase != 0u) {
         qemu_capi_fail(0x323u);
+    }
+    if (g_urgent_ok != 1u) {
+        qemu_capi_fail(0x330u);
+    }
+    if (g_urgent_phase != 0u) {
+        qemu_capi_fail(0x331u);
     }
     qemu_capi_finish(1u);
 }
@@ -324,6 +394,17 @@ static void task_low(uint32_t arg) {
     /* Queue is full: arm the ISR full-queue and interrupt-context checks. */
     g_isr_phase = 1u;
     qemu_capi_pend_timer0();
+
+    /* Urgent Timer1 must reject every kernel call except ABI version. */
+    g_urgent_phase = 1u;
+    qemu_capi_pend_timer1();
+    for (uint32_t spins = 0u; g_urgent_phase != 0u && spins < 1000000u;
+         ++spins) {
+        __asm__ volatile("nop");
+    }
+    if (g_urgent_phase != 0u) {
+        qemu_capi_fail(0x332u);
+    }
 
     /* This blocking send completes once HIGH wakes and drains the queue. */
     expect_status(nano_rx_queue_send(&g_queue, 100u), NANO_RX_OK, 0x509u);

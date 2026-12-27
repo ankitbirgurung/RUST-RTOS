@@ -1,7 +1,7 @@
 #![no_std]
 #![no_main]
 
-//! NANO-RX v0.1.0 product image for QEMU MPS2 AN386.
+//! NANO-RX v0.2.0 product image for QEMU MPS2 AN386.
 //!
 //! The product boots with a short identification line, runs the required
 //! kernel/platform self-tests silently, and starts a small interactive system:
@@ -64,7 +64,7 @@ static DEMO_CHECKSUM: AtomicU32 = AtomicU32::new(0);
 #[exception]
 fn SysTick() {
     let now = timer::on_systick();
-    preempt::on_tick(now);
+    let _ = preempt::on_tick(now);
 }
 
 #[cortex_m_rt::interrupt]
@@ -510,7 +510,7 @@ fn fail(stage: u32) -> ! {
 #[entry]
 fn main() -> ! {
     let mut core = cortex_m_arch::boot::init();
-    let mut console = qemu_m3::boot::prepare_product();
+    let mut console = qemu_m3::boot::prepare_product(&mut core.NVIC);
 
     timer::init(&mut core.SYST);
     let report = qemu_m3::boot::run_selftests_quiet();

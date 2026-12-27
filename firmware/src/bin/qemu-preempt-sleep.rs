@@ -54,7 +54,7 @@ fn SysTick() {
     let now = timer::on_systick();
     // Records the tick and pends PendSV, which wakes expired sleepers and
     // wakes the idle task from WFI when it is waiting for a deadline.
-    preempt::on_tick(now);
+    let _ = preempt::on_tick(now);
     if !SCENARIO_ACTIVE.load(Ordering::Relaxed) {
         return;
     }
@@ -135,10 +135,11 @@ fn finish() -> ! {
 }
 
 fn timed_sleep(requested: u32, slot: usize, errors: &mut u32) {
-    // Read the start tick and arm the sleep in one critical section so a
-    // SysTick preemption cannot slip between the two and inflate the measured
-    // delta. PendSV runs as soon as the outer critical section ends.
-    let start = cortex_m::interrupt::free(|_| {
+    // Read the start tick and arm the sleep in one kernel-aware BASEPRI
+    // critical section so a SysTick preemption cannot slip between the two and
+    // inflate the measured delta. Urgent interrupts remain enabled. PendSV runs
+    // as soon as the outer critical section ends.
+    let start = cortex_m_arch::interrupt::critical_section(|| {
         let start = preempt::now();
         let _ = preempt::sleep(requested);
         start
@@ -190,7 +191,7 @@ fn fail(stage: u32) -> ! {
 #[entry]
 fn main() -> ! {
     let mut core = cortex_m_arch::boot::init();
-    let mut console = qemu_m3::boot::prepare();
+    let mut console = qemu_m3::boot::prepare(&mut core.NVIC);
 
     timer::init(&mut core.SYST);
     let report = qemu_m3::boot::run_selftests(&mut console);

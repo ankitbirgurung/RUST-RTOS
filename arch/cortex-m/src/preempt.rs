@@ -7,6 +7,14 @@
 //! [`Schedule`]; this module stores the global runtime state, builds initial
 //! frames through `kernel::context`, bridges PendSV to the scheduler, and
 //! provides an idle context that executes `WFI` when no task is ready.
+//!
+//! Every shared-runtime access runs inside the kernel-aware `BASEPRI` critical
+//! section ([`crate::interrupt::critical_section`]), which masks kernel-aware
+//! interrupts (`0x80`) and `PendSV` while leaving urgent interrupts (`0x40`)
+//! enabled. Urgent handlers must not touch the runtime; fallible kernel calls
+//! from urgent context return an `UrgentContext` error before taking the
+//! runtime lock, and infallible read-only accessors return neutral values
+//! without borrowing the runtime.
 
 use core::cell::UnsafeCell;
 use core::sync::atomic::{AtomicBool, AtomicU32, Ordering};
@@ -24,6 +32,7 @@ use kernel::task::{TaskAction, TaskId};
 use kernel::time::Tick;
 
 use crate::fault;
+use crate::interrupt::{self, KernelCriticalSection};
 
 pub use kernel::mutex::MutexError;
 pub use kernel::preempt::{Priority, TaskInfo, DEFAULT_PRIORITY, LOWEST_PRIORITY};
@@ -52,6 +61,8 @@ pub enum SpawnError {
     /// The stack slice is too small, its base is not 8-byte aligned, or its
     /// initial frame would leave no room for the canary and a PendSV save.
     InvalidStack,
+    /// Spawning is not allowed from an urgent interrupt handler.
+    UrgentContext,
 }
 
 /// Error returned when the preemptive runtime cannot start.
@@ -61,6 +72,8 @@ pub enum StartError {
     NoReadyTask,
     /// The built-in idle stack could not be initialized.
     InvalidIdleStack,
+    /// Starting the scheduler is not allowed from an urgent interrupt handler.
+    UrgentContext,
 }
 
 /// Error returned when an operation requires a running task.
@@ -69,6 +82,8 @@ pub enum TaskContextError {
     /// No task is running: the scheduler has not been started yet, or the
     /// built-in idle context is running.
     NoRunningTask,
+    /// The operation is not allowed from an urgent interrupt handler.
+    UrgentContext,
 }
 
 #[repr(align(8))]
@@ -91,11 +106,16 @@ struct Runtime {
 struct RuntimeCell(UnsafeCell<Runtime>);
 
 // SAFETY: the Cortex-M target is single-core. Every access to the runtime cell
-// goes through `with_runtime`, which masks interrupts with PRIMASK while the
-// cell is borrowed. That includes thread-context entry points, PendSV, and
-// interrupt-context queue sends, so a higher-priority interrupt cannot observe
-// or modify scheduler state in the middle of another access. PendSV has the
-// lowest priority and cannot be re-entered.
+// goes through `with_runtime`, which enters a kernel-aware BASEPRI critical
+// section while the cell is borrowed. That masks kernel-aware interrupts
+// (priority 0x80, including SysTick, UART0RX, and Timer0) and PendSV (0xFF),
+// while urgent interrupts (0x40) remain enabled. Urgent handlers cannot access
+// the runtime: every entry point checks for urgent context before calling
+// `with_runtime`, and a debug assertion in `with_runtime` catches violations.
+// Configurable faults and SVCall run at higher urgency but either terminate
+// the system or only perform the start transition while the cell is not
+// borrowed. PendSV is non-reentrant. Therefore no two live borrows of the
+// runtime cell can overlap.
 unsafe impl Sync for RuntimeCell {}
 
 static RUNTIME: RuntimeCell = RuntimeCell(UnsafeCell::new(Runtime {
@@ -119,13 +139,19 @@ static TICK: AtomicU32 = AtomicU32::new(0);
 static STARTED: AtomicBool = AtomicBool::new(false);
 
 fn with_runtime<R>(f: impl FnOnce(&mut Runtime) -> R) -> R {
-    // PRIMASK serializes every runtime access, including PendSV and interrupt
-    // handlers that wake tasks through a queue.
-    cortex_m::interrupt::free(|_| {
-        // SAFETY: interrupts are masked, the target is single-core, and the
-        // only handler that runs while unmasked is the non-reentrant PendSV
-        // which also enters through this critical section. No two borrows of
-        // the runtime cell can overlap.
+    debug_assert!(
+        !interrupt::in_urgent_interrupt(),
+        "urgent interrupt handler must not access the kernel runtime"
+    );
+    // The kernel-aware BASEPRI critical section serializes every runtime
+    // access, including PendSV and kernel-aware interrupt handlers that wake
+    // tasks through a queue. Urgent interrupts can still preempt, but all
+    // entry points reject urgent context before reaching this function.
+    interrupt::critical_section(|| {
+        // SAFETY: kernel-aware interrupts and PendSV are masked by BASEPRI,
+        // the target is single-core, urgent handlers never borrow the runtime
+        // (see the module comment and the checks at each entry point), and
+        // PendSV is non-reentrant. No two borrows of the runtime cell overlap.
         let runtime = unsafe { &mut *RUNTIME.0.get() };
         f(runtime)
     })
@@ -161,10 +187,10 @@ fn account_elapsed_locked(runtime: &mut Runtime, now: Tick) {
 
 /// Pends PendSV without changing the recorded pending action.
 ///
-/// Must be called with interrupts masked (for example inside
-/// `interrupt::free` or `with_runtime`). Interrupt-context code that only
-/// wakes a task uses this instead of [`pend_action_locked`]: the interrupted
-/// task may already have recorded `Sleep` or `Yield` for the next PendSV, and
+/// Must be called inside a kernel-aware `BASEPRI` critical section (for example
+/// inside `with_runtime`). Kernel-aware interrupt code that only wakes a task
+/// uses this instead of [`pend_action_locked`]: the interrupted task may
+/// already have recorded `Sleep` or `Yield` for the next PendSV, and
 /// overwriting `pending_action` would lose that action.
 fn pend_pendsv_locked() {
     SCB::set_pendsv();
@@ -174,9 +200,10 @@ fn pend_pendsv_locked() {
 
 /// Records `action` as the next PendSV action and pends PendSV.
 ///
-/// Must be called with interrupts masked (for example inside
-/// `interrupt::free` or `with_runtime`), so the action and the pending
-/// exception become visible atomically with respect to interrupt handlers.
+/// Must be called inside a kernel-aware `BASEPRI` critical section (for
+/// example inside `with_runtime`), so the action and the pending exception
+/// become visible atomically with respect to kernel-aware interrupt handlers
+/// and PendSV.
 fn pend_action_locked(runtime: &mut Runtime, action: PendingAction) {
     runtime.pending_action = action;
     pend_pendsv_locked();
@@ -190,13 +217,21 @@ fn pend_action_locked(runtime: &mut Runtime, action: PendingAction) {
 /// time-sliced tasks are rescheduled. Ticks that arrive after the timer is
 /// initialized but before the first task starts only record the tick and do
 /// not pend `PendSV`.
-pub fn on_tick(now: Tick) {
+///
+/// Returns [`TaskContextError::UrgentContext`] without recording the tick or
+/// pending `PendSV` when called from an urgent interrupt handler. SysTick is
+/// configured as a kernel-aware interrupt, so its handler is allowed.
+pub fn on_tick(now: Tick) -> Result<(), TaskContextError> {
+    if interrupt::in_urgent_interrupt() {
+        return Err(TaskContextError::UrgentContext);
+    }
     TICK.store(now, Ordering::Relaxed);
     if STARTED.load(Ordering::SeqCst) {
         SCB::set_pendsv();
         asm::dsb();
         asm::isb();
     }
+    Ok(())
 }
 
 /// Returns the latest kernel tick recorded by [`on_tick`].
@@ -210,11 +245,18 @@ pub fn now() -> Tick {
 /// counter before the first task starts, so ticks from boot self-tests cannot
 /// become a stale CPU-accounting baseline for the first switch. It must not be
 /// called after [`start`]/[`try_start`] has begun.
-pub fn reset_tick() {
+///
+/// Returns [`TaskContextError::UrgentContext`] without touching kernel state
+/// when called from an urgent interrupt handler.
+pub fn reset_tick() -> Result<(), TaskContextError> {
+    if interrupt::in_urgent_interrupt() {
+        return Err(TaskContextError::UrgentContext);
+    }
     with_runtime(|runtime| {
         TICK.store(0, Ordering::Relaxed);
         runtime.last_cpu_tick = 0;
     });
+    Ok(())
 }
 
 /// Built-in idle task: runs `WFI` until an interrupt and a PendSV switch give
@@ -248,6 +290,9 @@ pub fn spawn(
     arg: u32,
     priority: Priority,
 ) -> Result<TaskId, SpawnError> {
+    if interrupt::in_urgent_interrupt() {
+        return Err(SpawnError::UrgentContext);
+    }
     if stack.len() < MIN_STACK_WORDS {
         return Err(SpawnError::InvalidStack);
     }
@@ -260,12 +305,10 @@ pub fn spawn(
     let sp = sp as u32;
     let stack_snapshot: &'static [u32] = stack;
 
-    let result = cortex_m::interrupt::free(|_| {
-        with_runtime(|runtime| {
-            runtime
-                .scheduler
-                .register_with_stack(sp, bounds, priority, stack_snapshot)
-        })
+    let result = with_runtime(|runtime| {
+        runtime
+            .scheduler
+            .register_with_stack(sp, bounds, priority, stack_snapshot)
     });
     result.map_err(|error| match error {
         RegisterError::Full => SpawnError::Full,
@@ -282,6 +325,7 @@ pub fn start() -> ! {
     match try_start() {
         Err(StartError::NoReadyTask) => panic!("preempt: no ready task to start"),
         Err(StartError::InvalidIdleStack) => panic!("preempt: idle stack invalid"),
+        Err(StartError::UrgentContext) => panic!("preempt: cannot start from urgent interrupt"),
         Ok(()) => loop {
             asm::wfi();
         },
@@ -296,14 +340,20 @@ pub fn start() -> ! {
 /// idle stack is initialized before the ready check, so a later successful call
 /// can reuse it.
 ///
-/// The whole transition runs with interrupts masked. `STARTED` becomes true
-/// and the first task context is entered before interrupts are unmasked, while
-/// the start assembly raises `BASEPRI` to keep `PendSV` masked until `SVCall`
-/// returns into the task. No tick or pre-start scheduling call can therefore
-/// pend `PendSV` while no task stack pointer exists.
+/// The whole transition runs in a kernel-aware `BASEPRI` critical section, so
+/// urgent interrupts remain enabled and can still preempt. `STARTED` becomes
+/// true and the first task context is entered before `BASEPRI` is released,
+/// while the start assembly keeps `BASEPRI` at least `0x80` so `PendSV` and
+/// kernel-aware interrupts stay masked until `SVCall` returns into the task.
+/// No kernel-aware interrupt or pre-start scheduling call can therefore pend
+/// `PendSV` while no task stack pointer exists. Returns
+/// [`StartError::UrgentContext`] without touching kernel state when called
+/// from an urgent interrupt handler.
 pub fn try_start() -> Result<(), StartError> {
-    let primask = cortex_m::register::primask::read_raw();
-    cortex_m::interrupt::disable();
+    if interrupt::in_urgent_interrupt() {
+        return Err(StartError::UrgentContext);
+    }
+    let guard = KernelCriticalSection::enter();
     let result = with_runtime(|runtime| {
         if runtime.idle_sp == 0 {
             let Some(idle_bounds) = StackBounds::from_slice(&runtime.idle_stack.0) else {
@@ -329,23 +379,21 @@ pub fn try_start() -> Result<(), StartError> {
 
     match result {
         Ok(sp) => {
+            // Keep the kernel-aware BASEPRI mask held across the assembly
+            // start transition; the assembly clears PRIMASK and leaves
+            // BASEPRI at 0x80 (or a stronger pre-existing mask), and SVCall
+            // clears BASEPRI before returning to the first task.
+            guard.keep_masked();
             // SAFETY: `sp` was built by `kernel::context::write_initial_frame`
             // for this architecture, points to a persistent static task stack,
             // and `scheduler.start()` has verified that a ready task exists.
-            // PRIMASK is still set from `disable()` above, and the runtime
-            // borrow has ended. The assembly sets PSP and BASEPRI so PendSV
-            // cannot run before the task starts, enables interrupts, and
-            // exception-returns into the task through SVCall using its saved
-            // EXC_RETURN.
+            // The runtime borrow has ended, BASEPRI masks kernel-aware
+            // interrupts and PendSV, and the assembly sets PSP, clears PRIMASK,
+            // and exception-returns into the task through SVCall using its
+            // saved EXC_RETURN.
             unsafe { cortex_m_arch_start_first_task(sp) }
         }
-        Err(error) => {
-            // SAFETY: `primask` was read before this function disabled
-            // interrupts, no critical section is active here, and this
-            // restores the exact interrupt state that existed on entry.
-            unsafe { cortex_m::register::primask::write_raw(primask) };
-            Err(error)
-        }
+        Err(error) => Err(error),
     }
 }
 
@@ -356,18 +404,21 @@ extern "C" {
 
 /// Stores `action` and pends PendSV from thread context.
 ///
-/// Returns [`TaskContextError::NoRunningTask`] without recording the action or
-/// pending PendSV when the scheduler has not selected a running task (before
-/// [`start`]/[`try_start`], or while the built-in idle context runs).
+/// Returns [`TaskContextError::UrgentContext`] from an urgent interrupt handler
+/// without touching kernel state. Returns [`TaskContextError::NoRunningTask`]
+/// without recording the action or pending PendSV when the scheduler has not
+/// selected a running task (before [`start`]/[`try_start`], or while the
+/// built-in idle context runs).
 fn pend_switch(action: TaskAction) -> Result<(), TaskContextError> {
-    cortex_m::interrupt::free(|_| {
-        with_runtime(|runtime| {
-            if !STARTED.load(Ordering::SeqCst) || runtime.scheduler.current().is_none() {
-                return Err(TaskContextError::NoRunningTask);
-            }
-            pend_action_locked(runtime, PendingAction::Task(action));
-            Ok(())
-        })
+    if interrupt::in_urgent_interrupt() {
+        return Err(TaskContextError::UrgentContext);
+    }
+    with_runtime(|runtime| {
+        if !STARTED.load(Ordering::SeqCst) || runtime.scheduler.current().is_none() {
+            return Err(TaskContextError::NoRunningTask);
+        }
+        pend_action_locked(runtime, PendingAction::Task(action));
+        Ok(())
     })
 }
 
@@ -377,7 +428,9 @@ fn pend_switch(action: TaskAction) -> Result<(), TaskContextError> {
 /// selected a task (or while the built-in idle context runs) this returns
 /// [`TaskContextError::NoRunningTask`] without modifying the pending action or
 /// pending PendSV, so calling it from boot code is safe and cannot cause a
-/// `PendSV` save without a task stack.
+/// `PendSV` save without a task stack. Returns
+/// [`TaskContextError::UrgentContext`] from an urgent interrupt handler without
+/// touching kernel state.
 pub fn yield_now() -> Result<(), TaskContextError> {
     pend_switch(TaskAction::Yield)
 }
@@ -391,13 +444,20 @@ pub fn yield_now() -> Result<(), TaskContextError> {
 /// `PendSV` save without a task stack. `ticks` is clamped by the kernel to
 /// `MAX_SLEEP_TICKS`; zero ticks behaves as [`yield_now`]. The deadline is
 /// armed when PendSV applies the action using the latest tick recorded by
-/// [`on_tick`].
+/// [`on_tick`]. Returns [`TaskContextError::UrgentContext`] from an urgent
+/// interrupt handler without touching kernel state.
 pub fn sleep(ticks: u32) -> Result<(), TaskContextError> {
     pend_switch(TaskAction::Sleep { ticks })
 }
 
 /// Returns how many times the runtime has switched from a task to idle.
+///
+/// In urgent interrupt context this returns `0` without borrowing the runtime,
+/// because urgent handlers must not call kernel functions.
 pub fn idle_switches() -> u32 {
+    if interrupt::in_urgent_interrupt() {
+        return 0;
+    }
     with_runtime(|runtime| runtime.idle_switches)
 }
 
@@ -406,8 +466,12 @@ pub fn idle_switches() -> u32 {
 ///
 /// Per-task CPU ticks are available from [`TaskInfo::cpu_ticks`] via
 /// [`task_info`]. Together with this value they account for the ticks elapsed
-/// since [`start`]/[`try_start`] at context-switch resolution.
+/// since [`start`]/[`try_start`] at context-switch resolution. In urgent
+/// interrupt context this returns `0` without borrowing the runtime.
 pub fn idle_cpu_ticks() -> u32 {
+    if interrupt::in_urgent_interrupt() {
+        return 0;
+    }
     with_runtime(|runtime| runtime.idle_cpu_ticks)
 }
 
@@ -415,7 +479,11 @@ pub fn idle_cpu_ticks() -> u32 {
 /// tasks.
 ///
 /// This is a read-only snapshot accessor; it does not change scheduler state.
+/// In urgent interrupt context this returns `0` without borrowing the runtime.
 pub fn task_count() -> usize {
+    if interrupt::in_urgent_interrupt() {
+        return 0;
+    }
     with_runtime(|runtime| runtime.scheduler.task_count())
 }
 
@@ -424,8 +492,12 @@ pub fn task_count() -> usize {
 /// The snapshot includes the task's ID, state, base and effective priority,
 /// and fill-pattern stack high-water mark. It never mutates the scheduler or
 /// the task's stack. The runtime critical section keeps the snapshot
-/// consistent with concurrent `PendSV` switches.
+/// consistent with concurrent `PendSV` switches. In urgent interrupt context
+/// this returns `None` without borrowing the runtime.
 pub fn task_info(id: TaskId) -> Option<TaskInfo> {
+    if interrupt::in_urgent_interrupt() {
+        return None;
+    }
     with_runtime(|runtime| runtime.scheduler.task_info(id))
 }
 
@@ -434,27 +506,25 @@ pub fn task_info(id: TaskId) -> Option<TaskInfo> {
 /// `false` means Thread mode (normal task or pre-scheduler `main` context);
 /// `true` means Handler mode (any interrupt or exception handler).
 pub fn in_interrupt() -> bool {
-    let xpsr: u32;
-    // SAFETY: MRS reads the current program status register into a register;
-    // it performs no memory access and changes no state. IPSR is the low 9
-    // bits and is zero only in Thread mode.
-    unsafe {
-        core::arch::asm!(
-            "mrs {}, xpsr",
-            out(reg) xpsr,
-            options(nomem, nostack, preserves_flags)
-        );
-    }
-    xpsr & 0x1FF != 0
+    interrupt::in_interrupt()
+}
+
+/// Returns whether the CPU is currently executing in an urgent interrupt
+/// handler (an active exception whose priority is higher urgency than the
+/// kernel-aware `BASEPRI` threshold).
+pub fn in_urgent_interrupt() -> bool {
+    interrupt::in_urgent_interrupt()
 }
 
 /// Blocking mutex for preemptive tasks with priority inheritance.
 ///
 /// The mutex is a static-safe handle around [`MutexState`]; all operations run
-/// with interrupts masked through the runtime scheduler. Only the owning task
-/// may unlock. Locking a mutex already owned by the caller is an error, as is
-/// locking any mutex while already holding one (nested locking). Lock and
-/// unlock from an interrupt handler return [`MutexError::InterruptContext`].
+/// in the kernel-aware `BASEPRI` critical section through the runtime
+/// scheduler. Only the owning task may unlock. Locking a mutex already owned by
+/// the caller is an error, as is locking any mutex while already holding one
+/// (nested locking). Lock and unlock from a kernel-aware interrupt handler
+/// return [`MutexError::InterruptContext`]; from an urgent interrupt handler
+/// they return [`MutexError::UrgentContext`] without touching runtime state.
 ///
 /// When a task blocks on a held mutex, the owner's effective priority is
 /// raised to the highest waiter's priority so medium-priority tasks cannot
@@ -490,21 +560,28 @@ impl Mutex {
     /// Locks the mutex, blocking the calling task until it owns the mutex.
     ///
     /// Must be called from task context. Returns an error for recursive or
-    /// nested locking and from interrupt context.
+    /// nested locking, [`MutexError::InterruptContext`] from a kernel-aware
+    /// interrupt handler, and [`MutexError::UrgentContext`] from an urgent
+    /// interrupt handler.
     pub fn lock(&self) -> Result<(), MutexError> {
-        let context = if in_interrupt() {
+        let context = if interrupt::in_urgent_interrupt() {
+            ExecutionContext::Urgent
+        } else if interrupt::in_interrupt() {
             ExecutionContext::Interrupt
         } else {
             ExecutionContext::Thread
         };
-        let outcome = cortex_m::interrupt::free(|_| {
-            with_runtime(|runtime| {
-                let outcome = runtime.scheduler.lock_mutex_in(&self.state, context);
-                if matches!(outcome, Ok(LockOutcome::Blocked)) {
-                    pend_action_locked(runtime, PendingAction::Block);
-                }
-                outcome
-            })
+        match context {
+            ExecutionContext::Urgent => return Err(MutexError::UrgentContext),
+            ExecutionContext::Interrupt => return Err(MutexError::InterruptContext),
+            ExecutionContext::Thread => {}
+        }
+        let outcome = with_runtime(|runtime| {
+            let outcome = runtime.scheduler.lock_mutex_in(&self.state, context);
+            if matches!(outcome, Ok(LockOutcome::Blocked)) {
+                pend_action_locked(runtime, PendingAction::Block);
+            }
+            outcome
         });
         match outcome {
             Ok(LockOutcome::Acquired | LockOutcome::Blocked) => Ok(()),
@@ -515,21 +592,28 @@ impl Mutex {
     /// Unlocks the mutex and hands ownership to the highest-priority waiter.
     ///
     /// Returns [`MutexError::NotOwner`] if the calling task does not own the
-    /// mutex and [`MutexError::InterruptContext`] from an interrupt handler.
+    /// mutex, [`MutexError::InterruptContext`] from a kernel-aware interrupt
+    /// handler, and [`MutexError::UrgentContext`] from an urgent interrupt
+    /// handler.
     pub fn unlock(&self) -> Result<(), MutexError> {
-        let context = if in_interrupt() {
+        let context = if interrupt::in_urgent_interrupt() {
+            ExecutionContext::Urgent
+        } else if interrupt::in_interrupt() {
             ExecutionContext::Interrupt
         } else {
             ExecutionContext::Thread
         };
-        let outcome = cortex_m::interrupt::free(|_| {
-            with_runtime(|runtime| {
-                let outcome = runtime.scheduler.unlock_mutex_in(&self.state, context);
-                if matches!(outcome, Ok(UnlockOutcome::HandedOff(_))) {
-                    pend_action_locked(runtime, PendingAction::Task(TaskAction::Yield));
-                }
-                outcome
-            })
+        match context {
+            ExecutionContext::Urgent => return Err(MutexError::UrgentContext),
+            ExecutionContext::Interrupt => return Err(MutexError::InterruptContext),
+            ExecutionContext::Thread => {}
+        }
+        let outcome = with_runtime(|runtime| {
+            let outcome = runtime.scheduler.unlock_mutex_in(&self.state, context);
+            if matches!(outcome, Ok(UnlockOutcome::HandedOff(_))) {
+                pend_action_locked(runtime, PendingAction::Task(TaskAction::Yield));
+            }
+            outcome
         });
         match outcome {
             Ok(UnlockOutcome::Unlocked | UnlockOutcome::HandedOff(_)) => Ok(()),
@@ -549,12 +633,16 @@ impl Default for Mutex {
 /// The queue holds at most `CAP` `u32` messages and uses no heap. `send` and
 /// `receive` block the calling task when the queue is full or empty and must be
 /// called from task context. `send_from_isr` (and `try_send`) is non-blocking
-/// and safe from an interrupt handler: it returns [`QueueError::Full`] if the
-/// queue is full and otherwise wakes the highest-priority blocked receiver.
+/// and safe from a kernel-aware interrupt handler: it returns
+/// [`QueueError::Full`] if the queue is full and otherwise wakes the
+/// highest-priority blocked receiver.
 ///
-/// Every operation runs through the runtime's PRIMASK critical section, so a
-/// queue send from an interrupt cannot race with thread-context or PendSV
-/// accesses to scheduler state.
+/// Every operation runs through the runtime's kernel-aware `BASEPRI` critical
+/// section, so a queue send from a kernel-aware interrupt cannot race with
+/// thread-context or PendSV accesses to scheduler state. Urgent interrupt
+/// handlers are never masked and must not touch the queue through the kernel:
+/// every operation, including `send_from_isr`/`try_send`, returns
+/// [`QueueError::UrgentContext`] from urgent context without changing state.
 pub struct Queue<const CAP: usize> {
     state: MessageQueue<CAP>,
 }
@@ -599,32 +687,34 @@ impl<const CAP: usize> Queue<CAP> {
 
     /// Sends a message, blocking the calling task while the queue is full.
     ///
-    /// Must be called from task context; interrupt context returns
-    /// [`QueueError::InterruptContext`].
+    /// Must be called from task context; kernel-aware interrupt context
+    /// returns [`QueueError::InterruptContext`] and urgent interrupt context
+    /// returns [`QueueError::UrgentContext`].
     pub fn send(&self, value: u32) -> Result<(), QueueError> {
-        if in_interrupt() {
+        if interrupt::in_urgent_interrupt() {
+            return Err(QueueError::UrgentContext);
+        }
+        if interrupt::in_interrupt() {
             return Err(QueueError::InterruptContext);
         }
         loop {
-            let outcome = cortex_m::interrupt::free(|_| {
-                with_runtime(|runtime| {
-                    match runtime
-                        .scheduler
-                        .queue_send(&self.state, value, ExecutionContext::Thread)
-                    {
-                        Ok(SendOutcome::Sent { woke_receiver }) => {
-                            if woke_receiver {
-                                pend_action_locked(runtime, PendingAction::Task(TaskAction::Yield));
-                            }
-                            Ok(true)
+            let outcome = with_runtime(|runtime| {
+                match runtime
+                    .scheduler
+                    .queue_send(&self.state, value, ExecutionContext::Thread)
+                {
+                    Ok(SendOutcome::Sent { woke_receiver }) => {
+                        if woke_receiver {
+                            pend_action_locked(runtime, PendingAction::Task(TaskAction::Yield));
                         }
-                        Ok(SendOutcome::Blocked) => {
-                            pend_action_locked(runtime, PendingAction::Block);
-                            Ok(false)
-                        }
-                        Err(error) => Err(error),
+                        Ok(true)
                     }
-                })
+                    Ok(SendOutcome::Blocked) => {
+                        pend_action_locked(runtime, PendingAction::Block);
+                        Ok(false)
+                    }
+                    Err(error) => Err(error),
+                }
             });
             match outcome {
                 Ok(true) => return Ok(()),
@@ -636,32 +726,34 @@ impl<const CAP: usize> Queue<CAP> {
 
     /// Receives a message, blocking the calling task while the queue is empty.
     ///
-    /// Must be called from task context; interrupt context returns
-    /// [`QueueError::InterruptContext`].
+    /// Must be called from task context; kernel-aware interrupt context
+    /// returns [`QueueError::InterruptContext`] and urgent interrupt context
+    /// returns [`QueueError::UrgentContext`].
     pub fn receive(&self) -> Result<u32, QueueError> {
-        if in_interrupt() {
+        if interrupt::in_urgent_interrupt() {
+            return Err(QueueError::UrgentContext);
+        }
+        if interrupt::in_interrupt() {
             return Err(QueueError::InterruptContext);
         }
         loop {
-            let outcome = cortex_m::interrupt::free(|_| {
-                with_runtime(|runtime| {
-                    match runtime
-                        .scheduler
-                        .queue_receive(&self.state, ExecutionContext::Thread)
-                    {
-                        Ok(ReceiveOutcome::Received { value, woke_sender }) => {
-                            if woke_sender {
-                                pend_action_locked(runtime, PendingAction::Task(TaskAction::Yield));
-                            }
-                            Ok(Some(value))
+            let outcome = with_runtime(|runtime| {
+                match runtime
+                    .scheduler
+                    .queue_receive(&self.state, ExecutionContext::Thread)
+                {
+                    Ok(ReceiveOutcome::Received { value, woke_sender }) => {
+                        if woke_sender {
+                            pend_action_locked(runtime, PendingAction::Task(TaskAction::Yield));
                         }
-                        Ok(ReceiveOutcome::Blocked) => {
-                            pend_action_locked(runtime, PendingAction::Block);
-                            Ok(None)
-                        }
-                        Err(error) => Err(error),
+                        Ok(Some(value))
                     }
-                })
+                    Ok(ReceiveOutcome::Blocked) => {
+                        pend_action_locked(runtime, PendingAction::Block);
+                        Ok(None)
+                    }
+                    Err(error) => Err(error),
+                }
             });
             match outcome {
                 Ok(Some(value)) => return Ok(value),
@@ -671,32 +763,36 @@ impl<const CAP: usize> Queue<CAP> {
         }
     }
 
-    /// Non-blocking send that is safe from an interrupt handler.
+    /// Non-blocking send that is safe from a kernel-aware interrupt handler.
     ///
     /// Returns [`QueueError::Full`] if the queue is full, without changing task
-    /// state. On success, if a receiver was blocked it is made ready and a
-    /// switch is pended so it can run after the interrupt returns. Only the
-    /// PendSV pending bit is set; any pending action already recorded by the
-    /// interrupted task (for example a `Sleep`) is preserved.
+    /// state, and [`QueueError::UrgentContext`] from an urgent interrupt
+    /// handler (without touching the queue). On success, if a receiver was
+    /// blocked it is made ready and a switch is pended so it can run after the
+    /// interrupt returns. Only the PendSV pending bit is set; any pending
+    /// action already recorded by the interrupted task (for example a `Sleep`)
+    /// is preserved.
     pub fn send_from_isr(&self, value: u32) -> Result<(), QueueError> {
         self.try_send(value)
     }
 
-    /// Non-blocking send usable from thread or interrupt context.
+    /// Non-blocking send usable from thread or kernel-aware interrupt context.
     ///
-    /// Returns [`QueueError::Full`] if the queue is full. On success, a woken
-    /// receiver pends PendSV without overwriting the pending action, so a
-    /// send from an interrupt cannot lose a `Sleep` recorded just before the
-    /// interrupt.
+    /// Returns [`QueueError::Full`] if the queue is full and
+    /// [`QueueError::UrgentContext`] from an urgent interrupt handler without
+    /// changing the queue or pended state. On success, a woken receiver pends
+    /// PendSV without overwriting the pending action, so a send from an
+    /// interrupt cannot lose a `Sleep` recorded just before the interrupt.
     pub fn try_send(&self, value: u32) -> Result<(), QueueError> {
-        cortex_m::interrupt::free(|_| {
-            with_runtime(|runtime| {
-                let woke_receiver = runtime.scheduler.queue_try_send(&self.state, value)?;
-                if woke_receiver {
-                    pend_pendsv_locked();
-                }
-                Ok(())
-            })
+        if interrupt::in_urgent_interrupt() {
+            return Err(QueueError::UrgentContext);
+        }
+        with_runtime(|runtime| {
+            let woke_receiver = runtime.scheduler.queue_try_send(&self.state, value)?;
+            if woke_receiver {
+                pend_pendsv_locked();
+            }
+            Ok(())
         })
     }
 }
