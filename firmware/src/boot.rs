@@ -7,7 +7,7 @@
 use core::fmt::Write;
 use core::panic::PanicInfo;
 
-use cortex_m_arch::fault::{self, FaultInfo};
+use cortex_m_arch::fault::{self, FaultInfo, StackOverflowInfo};
 use kernel::diag::{write_boot_banner, BootIdentity};
 use kernel::selftest::{self, SelfTestCase, SelfTestReport};
 use mps2_an386::semihosting;
@@ -15,6 +15,11 @@ use mps2_an386::uart::Uart0;
 use mps2_an386::{ARCHITECTURE_NAME, PLATFORM_NAME};
 
 fn report_fault(info: &FaultInfo) {
+    let mut console = Uart0::new();
+    let _ = info.write_to(&mut console);
+}
+
+fn report_stack_overflow(info: &StackOverflowInfo) {
     let mut console = Uart0::new();
     let _ = info.write_to(&mut console);
 }
@@ -35,6 +40,7 @@ pub fn prepare() -> Uart0 {
     console.init();
 
     fault::set_fault_reporter(report_fault);
+    fault::set_stack_overflow_reporter(report_stack_overflow);
     fault::set_panic_reporter(report_panic);
     fault::set_fatal_exit(semihosting::exit);
 

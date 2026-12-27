@@ -11,11 +11,14 @@ use core::sync::atomic::{AtomicU32, Ordering};
 use cortex_m::asm;
 use cortex_m::peripheral::SCB;
 use kernel::context::write_initial_frame;
-use kernel::diag::ErrorCode;
+use kernel::diag::{ErrorCode, KernelError, DIAGNOSTICS};
 use kernel::preempt::PreemptScheduler;
 use kernel::scheduler::RegisterError;
+use kernel::stack::{StackBounds, IDLE_TASK_ID, MIN_STACK_WORDS, STACK_CANARY};
 use kernel::task::{TaskAction, TaskId};
 use kernel::time::Tick;
+
+use crate::fault;
 
 /// Maximum number of preemptive tasks supported by this architecture runtime.
 pub const MAX_TASKS: usize = 8;
@@ -36,10 +39,13 @@ pub enum SpawnError {
 #[repr(align(8))]
 struct IdleStack([u32; IDLE_STACK_WORDS]);
 
+const _: () = assert!(IDLE_STACK_WORDS >= MIN_STACK_WORDS);
+
 struct Runtime {
     scheduler: PreemptScheduler<MAX_TASKS>,
     pending_action: TaskAction,
     idle_stack: IdleStack,
+    idle_bounds: Option<StackBounds>,
     idle_sp: u32,
     in_idle: bool,
     idle_switches: u32,
@@ -58,6 +64,7 @@ static RUNTIME: RuntimeCell = RuntimeCell(UnsafeCell::new(Runtime {
     scheduler: PreemptScheduler::new(),
     pending_action: TaskAction::Yield,
     idle_stack: IdleStack([0; IDLE_STACK_WORDS]),
+    idle_bounds: None,
     idle_sp: 0,
     in_idle: false,
     idle_switches: 0,
@@ -97,19 +104,30 @@ extern "C" fn idle_entry(_arg: u32) -> ! {
 /// Builds an initial task frame at the top of `stack` and registers the task.
 ///
 /// The stack is borrowed for `'static`, so the caller cannot drop, reuse, or
-/// alias it while the task may run. It must be at least 208 bytes and the frame
-/// start must be 8-byte aligned. `arg` is passed to `entry` in `r0`.
+/// alias it while the task may run. It must be at least
+/// [`MIN_STACK_WORDS`] words (enough for the low-end canary, the initial
+/// extended frame, and one PendSV save) and the frame start must be 8-byte
+/// aligned. A canary word is written at the low end and the stack bounds are
+/// recorded for overflow checks on later switches. `arg` is passed to `entry`
+/// in `r0`.
 pub fn spawn(
     stack: &'static mut [u32],
     entry: extern "C" fn(u32) -> !,
     arg: u32,
 ) -> Result<TaskId, SpawnError> {
+    if stack.len() < MIN_STACK_WORDS {
+        return Err(SpawnError::InvalidStack);
+    }
+    let bounds = StackBounds::from_slice(stack).ok_or(SpawnError::InvalidStack)?;
+    stack[0] = STACK_CANARY;
+
     let entry_addr = entry as usize as u32;
     let sp = write_initial_frame(stack, entry_addr, arg).ok_or(SpawnError::InvalidStack)?;
     let sp = sp as u32;
 
-    let result =
-        cortex_m::interrupt::free(|_| with_runtime(|runtime| runtime.scheduler.register(sp)));
+    let result = cortex_m::interrupt::free(|_| {
+        with_runtime(|runtime| runtime.scheduler.register(sp, bounds))
+    });
     result.map_err(|error| match error {
         RegisterError::Full => SpawnError::Full,
     })
@@ -120,10 +138,14 @@ pub fn start() -> ! {
     let initial_sp = cortex_m::interrupt::free(|_| {
         with_runtime(|runtime| {
             if runtime.idle_sp == 0 {
+                let idle_bounds = StackBounds::from_slice(&runtime.idle_stack.0)
+                    .expect("preempt: idle stack bounds invalid");
+                runtime.idle_stack.0[0] = STACK_CANARY;
                 let idle_entry_addr = idle_entry as *const () as usize as u32;
                 let sp = write_initial_frame(&mut runtime.idle_stack.0, idle_entry_addr, 0)
                     .expect("preempt: idle stack too small");
                 runtime.idle_sp = sp as u32;
+                runtime.idle_bounds = Some(idle_bounds);
             }
             runtime.scheduler.start().map(|(_, sp)| sp)
         })
@@ -189,12 +211,56 @@ pub extern "C" fn nano_rx_yield_now() {
     yield_now();
 }
 
+fn park() -> ! {
+    loop {
+        asm::wfi();
+    }
+}
+
+fn read_canary(bounds: StackBounds) -> u32 {
+    // SAFETY: `bounds` was derived from a task stack moved into `spawn` for
+    // `'static` or from the runtime's static idle stack. Both remain owned and
+    // unaliased for the life of the program, and the canary address is the
+    // 4-byte-aligned low word of that stack. A volatile read observes any
+    // intentional or accidental canary damage.
+    unsafe { core::ptr::read_volatile(bounds.canary_addr() as *const u32) }
+}
+
+/// Checks the outgoing context's canary and saved PSP against its stack bounds.
+///
+/// Overflow detection is after the fact: by the time this runs, a task that
+/// wrote below its stack has already corrupted memory. On failure the overflow
+/// is reported with the task ID and the system halts without restoring the
+/// corrupted context.
+fn check_outgoing_stack(bounds: Option<StackBounds>, task_id: u32, sp: u32) {
+    let Some(bounds) = bounds else {
+        DIAGNOSTICS.record_error(KernelError::new(ErrorCode::SchedulerInvalidState, sp));
+        park();
+    };
+    let canary = read_canary(bounds);
+    if let Err(reason) = bounds.check(sp, canary) {
+        fault::report_stack_overflow(&fault::StackOverflowInfo {
+            fault_code: kernel::diag::FaultCode::StackOverflow,
+            code: ErrorCode::FaultStackOverflow,
+            task_id,
+            saved_sp: sp,
+            bounds_low: bounds.low(),
+            bounds_high: bounds.high(),
+            canary,
+            reason,
+        });
+    }
+}
+
 /// Called by the PendSV assembly after saving the current task's context.
 ///
 /// Receives the saved PSP of the outgoing task and returns the saved PSP of
-/// the incoming task. Scheduling is performed by the kernel's `Schedule` using
-/// the latest tick recorded by [`set_tick`]. If no task is ready, the built-in
-/// idle context is returned instead.
+/// the incoming task. Before selecting the next context it verifies the
+/// outgoing stack's canary and saved PSP against the recorded bounds (including
+/// the built-in idle stack) and reports a fatal stack overflow if either check
+/// fails. Scheduling is performed by the kernel's `Schedule` using the latest
+/// tick recorded by [`set_tick`]. If no task is ready, the built-in idle
+/// context is returned instead.
 #[no_mangle]
 pub extern "C" fn nano_rx_pendsv_switch(current_sp: u32) -> u32 {
     let now = TICK.load(Ordering::Relaxed);
@@ -202,6 +268,7 @@ pub extern "C" fn nano_rx_pendsv_switch(current_sp: u32) -> u32 {
         let action = core::mem::replace(&mut runtime.pending_action, TaskAction::Yield);
 
         if runtime.in_idle {
+            check_outgoing_stack(runtime.idle_bounds, IDLE_TASK_ID, current_sp);
             runtime.idle_sp = current_sp;
             if let Some((_id, sp)) = runtime.scheduler.switch_from_idle(now) {
                 runtime.in_idle = false;
@@ -209,6 +276,11 @@ pub extern "C" fn nano_rx_pendsv_switch(current_sp: u32) -> u32 {
             }
             return runtime.idle_sp;
         }
+
+        let current = runtime.scheduler.current();
+        let bounds = current.and_then(|id| runtime.scheduler.bounds(id));
+        let task_id = current.map_or(IDLE_TASK_ID, |id| id.index() as u32);
+        check_outgoing_stack(bounds, task_id, current_sp);
 
         match runtime.scheduler.switch(current_sp, action, now) {
             Some((_id, sp)) => {
@@ -229,9 +301,7 @@ pub extern "C" fn nano_rx_pendsv_switch(current_sp: u32) -> u32 {
                 .scheduler
                 .record_error(ErrorCode::SchedulerInvalidState, current_sp);
         });
-        loop {
-            asm::wfi();
-        }
+        park();
     }
     next
 }

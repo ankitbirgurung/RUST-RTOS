@@ -17,6 +17,7 @@ pub mod platform;
 pub mod preempt;
 pub mod scheduler;
 pub mod selftest;
+pub mod stack;
 pub mod task;
 pub mod time;
 
@@ -29,5 +30,6 @@ pub use notification::IrqSignal;
 pub use platform::Platform;
 pub use preempt::PreemptScheduler;
 pub use scheduler::Schedule;
+pub use stack::{StackBounds, StackCheckError, IDLE_TASK_ID, STACK_CANARY};
 pub use task::{Task, TaskAction, TaskContext, TaskId, TaskState};
 pub use time::{Clock, Tick};

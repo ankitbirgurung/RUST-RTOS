@@ -4,10 +4,11 @@
 
 NANO-RX is a minimal `#![no_std]` RTOS. The repository contains one firmware
 target built for the QEMU **MPS2 AN386** machine (an Arm Cortex-M4 board model,
-not an x86 386), with four images from the `firmware` package: `qemu-m3`
+not an x86 386), with five images from the `firmware` package: `qemu-m3`
 (cooperative scenario), `qemu-preempt-yield` (preemptive yield/register test),
-`qemu-preempt-slice` (SysTick time-slicing test), and `qemu-preempt-sleep`
-(preemptive sleep/wake and idle-WFI test). The earlier STM32F446RE examples,
+`qemu-preempt-slice` (SysTick time-slicing test), `qemu-preempt-sleep`
+(preemptive sleep/wake and idle-WFI test), and `qemu-preempt-overflow`
+(stack-overflow canary-detection test). The earlier STM32F446RE examples,
 hardware crate, and auxiliary test images were removed.
 
 Milestone 4 provides:
@@ -26,30 +27,35 @@ Milestone 4 provides:
 5. Preemptive Cortex-M tasks running on PSP with static per-task stacks,
    `PendSV` context switching, FPU context preservation, optional SysTick time
    slicing, tick-based sleep, and a built-in idle task that runs `WFI` when no
-   task is ready.
+   task is ready. Every `PendSV` switch checks the outgoing stack's canary and
+   saved PSP against recorded bounds, including the idle stack; overflow is
+   reported as `FaultCode::StackOverflow` with the task ID and halts the
+   system. This detection is after the fact and does not prevent overflow.
 6. Structured diagnostics, a non-destructive self-test framework with 12
-   kernel/platform cases, and structured `[FAULT]`/`[PANIC]` reporting with
-   semihosting exit.
+   kernel/platform cases, and structured `[FAULT]`/`[STACK OVERFLOW]`/`[PANIC]`
+   reporting with semihosting exit.
 
 Milestone 4 does **not** include task priorities, mutexes, notification-based
-preemptive blocking, SMP, dynamic allocation, stack guards/overflow detection,
-filesystems, networking, a bootloader, or motor control.
+preemptive blocking, SMP, dynamic allocation, stack guards or MPU protection
+(overflow is only detected after the fact), filesystems, networking, a
+bootloader, or motor control.
 
 **Verification status:** host tests, target compilation, host-side image
 verification, and `llvm-objdump` inspection of the `PendSV`/`SVCall`/start code
 pass. None of the images has been executed in QEMU in this environment because
-`qemu-system-arm` is not installed. Separately, the user reported that all four
-images pass in an external QEMU 8.2.2 run. Images added later are not covered by
-that external run.
+`qemu-system-arm` is not installed. Separately, the user reported that
+`qemu-m3`, `qemu-preempt-yield`, `qemu-preempt-slice`, and `qemu-preempt-sleep`
+pass in an external QEMU 8.2.2 run. `qemu-preempt-overflow` was added later and
+has not been run externally.
 
 ## Layers
 
 | Layer | Crate / module | Hardware-independent? | Responsibility |
 | --- | --- | --- | --- |
-| Kernel core | `kernel::{task, time, platform, notification, scheduler, preempt, context, executor, diag, selftest}` | Yes | Tasks, scheduling, preemptive scheduler state, initial frame layout, sleep/wake, notifications, diagnostics, self-tests. |
-| Cortex-M architecture | `cortex_m_arch::{boot, interrupt, idle, context, preempt, fault}` in `arch/cortex-m` | No (bare-metal ARM only) | VTOR setup, PRIMASK critical sections, `WFI`, `PendSV`/`SVCall` switching, preemptive runtime with sleep and idle task, fault/panic capture, panic handler, trampolines. |
+| Kernel core | `kernel::{task, time, platform, notification, scheduler, preempt, stack, context, executor, diag, selftest}` | Yes | Tasks, scheduling, preemptive scheduler state, stack bounds/canary checks, initial frame layout, sleep/wake, notifications, diagnostics, self-tests. |
+| Cortex-M architecture | `cortex_m_arch::{boot, interrupt, idle, context, preempt, fault}` in `arch/cortex-m` | No (bare-metal ARM only) | VTOR setup, PRIMASK critical sections, `WFI`, `PendSV`/`SVCall` switching, preemptive runtime with sleep, idle task, and stack checks, fault/panic capture, panic handler, trampolines. |
 | MPS2 platform | `mps2_an386::{uart, timer, timer0, semihosting, selftest, ...}` in `platforms/mps2-an386` | No | Linker map, vector table, UART0 (including interrupt-masked console), SysTick, Timer0, semihosting, platform self-tests. |
-| Firmware | `firmware/` (`qemu_m3`; binaries `qemu-m3`, `qemu-preempt-yield`, `qemu-preempt-slice`, `qemu-preempt-sleep`) | No | Boot preparation, self-test assembly, cooperative scenario, preemptive yield/time-slice/sleep scenarios, register probes, final checks and exit. |
+| Firmware | `firmware/` (`qemu_m3`; binaries `qemu-m3`, `qemu-preempt-yield`, `qemu-preempt-slice`, `qemu-preempt-sleep`, `qemu-preempt-overflow`) | No | Boot preparation, self-test assembly, cooperative scenario, preemptive yield/time-slice/sleep/overflow scenarios, register probes, final checks and exit. |
 
 Separation rules:
 
@@ -61,14 +67,14 @@ Separation rules:
 - `mps2-an386` is compiled only for bare-metal ARM. It defines the MPS2 memory
   map, 48-entry vector table, CMSDK UART0/Timer0, SysTick timebase, and
   semihosting exit.
-- `firmware` contains only the four QEMU images described here. There are no
+- `firmware` contains only the five QEMU images described here. There are no
   other firmware binaries.
 
 ## Preemptive context switch (Milestone 4, Stage 2)
 
 `kernel::preempt::PreemptScheduler<N>` reuses `Schedule<N>` for all task
-selection and lifecycle rules, adding only a saved stack pointer per task and
-the current task ID. `kernel::context::write_initial_frame` builds a task's
+selection and lifecycle rules, adding a saved stack pointer and recorded
+`StackBounds` per task and the current task ID. `kernel::context::write_initial_frame` builds a task's
 initial extended exception frame in safe Rust at the top of a caller-provided
 stack slice (52 words / 0xD0 bytes, 8-byte aligned): saved `EXC_RETURN`
 (`0xFFFF_FFED`), padding, zeroed `s16`..`s31`, zeroed `r4`..`r11`, and the
@@ -82,9 +88,12 @@ top, `r0` is at `-0x68`, `lr` at `-0x54`, `pc` at `-0x50`, `xPSR` at `-0x4C`,
 
 `cortex_m_arch::preempt` holds a fixed-capacity `PreemptScheduler<8>` runtime.
 `spawn` takes a `&'static mut [u32]` stack (so the stack cannot be dropped or
-reused while the task may run), builds the frame, and registers the task;
-`start` initializes the built-in idle stack, selects the first task, and enters
-it through `SVCall`;
+reused while the task may run), rejects stacks shorter than
+`kernel::stack::MIN_STACK_WORDS` (79 words: 52-word initial frame + 26-word
+full `PendSV` save + 1 canary word), writes `STACK_CANARY` (`0xDEAD_BEEF`) at
+the low word, records the stack bounds, builds the frame, and registers the
+task; `start` initializes the built-in idle stack's canary and bounds, selects
+the first task, and enters it through `SVCall`;
 `yield_now`, `sleep(ticks)`, and SysTick `request_switch` pend `PendSV`.
 `set_tick(now)` is called by SysTick with the platform's real tick count, and
 `now()` returns that value. `sleep` records a pending `Sleep` action before
@@ -99,6 +108,25 @@ SysTick updates the tick and pends `PendSV`; when `PendSV` runs from idle,
 `switch_from_idle(now)` wakes expired sleepers and selects a ready task if one
 exists, otherwise idle resumes. `idle_switches()` reports how many times the
 runtime entered idle.
+
+On every `PendSV` switch, before any scheduling state is changed,
+`nano_rx_pendsv_switch` checks the outgoing context's stack. For a task it uses
+the running task's ID and recorded bounds; for idle it uses `IDLE_TASK_ID`
+(`u32::MAX`) and the idle stack bounds. The check performs a volatile read of
+the low-end canary word and verifies the saved PSP is inside
+`[low + 4, high)`. A modified canary or out-of-bounds PSP calls
+`fault::report_stack_overflow`, which records
+`KernelError::new(ErrorCode::FaultStackOverflow, task_id)` in `DIAGNOSTICS`
+(mapping to `FaultCode::StackOverflow` with the task ID as detail), prints a
+`[STACK OVERFLOW]` report, and halts through the fatal-exit hook without
+restoring the corrupted context. `kernel::stack::StackBounds::check` and
+`PreemptScheduler::check_stack` are host-tested in safe code.
+
+This is **after-the-fact detection**: by the time the canary or PSP is checked,
+the task has already written outside its stack. There is no guard page or MPU
+region, so the check cannot prevent the overflow or the memory corruption it
+may already have caused; it only stops the corrupted context from running again
+and reports the fault.
 
 `nano_rx_start_first_task` masks interrupts, writes the initial PSP, raises
 `BASEPRI` to `0x80` (masking `PendSV` at priority `0xFF`), clears `PRIMASK`,
@@ -200,6 +228,41 @@ active, pends `PendSV` every tick so expired sleepers wake and idle can leave
 
 **QEMU execution status: NOT RUN in this environment (`qemu-system-arm` is not
 installed).**
+
+## Preemptive QEMU image: `qemu-preempt-overflow`
+
+`qemu-preempt-overflow` boots through the shared preparation and 12 self-tests,
+then spawns two tasks on static, 8-byte-aligned 4 KiB stacks. It tests the
+after-the-fact stack-overflow detection path:
+
+- Before moving `STACK_A` into `preempt::spawn`, `main` records the raw address
+  of its low word. Task A writes `0xDEAD_BEE0` over the canary at that address
+  (simulating an overflow that reached the low end of the stack) and then calls
+  `preempt::yield_now()`.
+- The next `PendSV` saves task A's context, then checks the outgoing stack's
+  canary and saved PSP. The damaged canary must produce a
+  `[STACK OVERFLOW]` report with `Fault code : StackOverflow (0x0005)`,
+  `Code : FaultStackOverflow (0x0905)`, and task A's ID, and must halt before
+  the corrupted context or task B can run.
+- `DIAGNOSTICS` must record `last_fault_code == Some(FaultCode::StackOverflow)`
+  and `last_fault == Some(KernelError::new(ErrorCode::FaultStackOverflow, task_a_id))`.
+- Task B only runs if detection failed; it prints
+  `QEMU-PREEMPT-OVERFLOW RESULT: FAIL (stage 1)` and exits 1.
+- The image overrides the stack-overflow reporter after boot preparation. Its
+  reporter prints the standard report, verifies the report fields, task ID,
+  diagnostics, and self-tests, then prints
+  `QEMU-PREEMPT-OVERFLOW RESULT: PASS` and exits 0 only if every check passes;
+  otherwise it prints `FAIL` and exits 1. The production reporter installed by
+  `boot::prepare()` instead prints the report and lets the fatal-exit hook
+  exit with status 1 (or parks in `WFI` without an exit hook).
+
+Because the task deliberately damages its own canary, this image proves that
+the scheduler notices and reports a corrupted stack; it does not prove that
+overflow is prevented. There is no guard page or MPU protection.
+
+**QEMU execution status: NOT RUN in this environment (`qemu-system-arm` is not
+installed).** The earlier four images were reported passing externally; this
+image was added later.
 
 ## Cooperative round-robin scheduling
 
@@ -369,9 +432,10 @@ running the suite does not touch the application scheduler.
 | `timer.systick` | SysTick ENABLE/TICKINT/CLKSOURCE are set, reload matches, and a real SysTick interrupt advances time by at least 3 ticks. |
 | `interrupt.timer0_nvic` | Timer0 IRQ 8 stays pending while PRIMASK is set, is delivered exactly once after unmasking, and the handler clears the source. |
 
-All four images (`qemu-m3`, `qemu-preempt-yield`, `qemu-preempt-slice`,
-`qemu-preempt-sleep`) run all 12 cases (6 kernel + 6 MPS2) at boot and require
-12 passed, 0 failed, 0 skipped before starting their scenario.
+All five images (`qemu-m3`, `qemu-preempt-yield`, `qemu-preempt-slice`,
+`qemu-preempt-sleep`, `qemu-preempt-overflow`) run all 12 cases (6 kernel + 6
+MPS2) at boot and require 12 passed, 0 failed, 0 skipped before starting their
+scenario.
 
 ## Fault and panic reporting
 
@@ -405,14 +469,35 @@ SHCSR          : 0x........
 `write_panic_report` prints `[PANIC]`, the source location when available, and
 the panic message.
 
+Stack-overflow detection from `PendSV` calls `fault::report_stack_overflow`.
+It records `KernelError::new(ErrorCode::FaultStackOverflow, task_id)` in
+`DIAGNOSTICS` (fault code `StackOverflow`, detail = task ID or `IDLE_TASK_ID`)
+and passes a `StackOverflowInfo` to the installed overflow reporter.
+`StackOverflowInfo::write_to` prints:
+
+```text
+[STACK OVERFLOW]
+Fault code     : StackOverflow (0x0005)
+Code           : FaultStackOverflow (0x0905)
+Task ID        : <task id or 4294967295 for idle>
+Saved PSP      : 0x........
+Stack bounds   : [0x........, 0x........)
+Canary         : 0x........ (expected 0xDEADBEEF)
+Reason         : <CanaryCorrupted|StackPointerOutOfBounds>
+```
+
+After the reporter returns, the fatal-exit hook runs with status 1 (or the
+core parks in `WFI` if none is installed).
+
 `cortex-m-rt` only allows the stacked-frame argument on `HardFault`. The
 `MemManage`, `BusFault`, and `UsageFault` vectors are therefore `global_asm!`
 trampolines that select MSP or PSP from `EXC_RETURN`, pass the stacked frame to
 Rust handlers, and report. `HardFault` uses `cortex-m-rt`'s `trampoline = true`.
 
-Firmware installs three hooks in `cortex_m_arch::fault`:
+Firmware installs four hooks in `cortex_m_arch::fault`:
 
 - `set_fault_reporter(fn(&FaultInfo))`
+- `set_stack_overflow_reporter(fn(&StackOverflowInfo))`
 - `set_panic_reporter(fn(&PanicInfo<'_>))`
 - `set_fatal_exit(fn(u32) -> !)`
 
@@ -428,12 +513,12 @@ the exit status to QEMU.
 | --- | --- |
 | 1. Reset | `cortex-m-rt` copies `.data` from its load image to RAM, zeroes `.bss`, enables the FPU, and calls `main`. |
 | 2. Architecture | `cortex_m_arch::boot::init()` takes core peripherals, writes VTOR with `__vector_table` plus `DSB`/`ISB`, enables configurable faults, sets `PendSV` priority to `0xFF`, configures `FPCCR` (`ASPEN = 1`, `LSPEN = 0`), returns core peripherals. |
-| 3. Console and hooks | UART0 is initialized, fault/panic reporters and semihosting exit are installed, and the boot banner is printed. |
+| 3. Console and hooks | UART0 is initialized, fault/stack-overflow/panic reporters and semihosting exit are installed, and the boot banner is printed. |
 | 4. Timebase and self-tests | SysTick starts at 1 ms; the 6 kernel + 6 MPS2 platform cases run. |
 | 5. Readiness gate | `report.ready()` must be true. Otherwise the report has printed `System Status: FAULT` or `DEGRADED`; `BOOT FAILED` is printed and QEMU exits 1 without starting the scheduler. |
 | 6. Diagnostics reset | `DIAGNOSTICS.reset_runtime_counters()` clears activity counters and task states while keeping the self-test summary. |
-| 7. Scenario | SysTick restarts at tick 0. `qemu-m3` runs the six-task cooperative scenario; the preemptive images spawn two tasks and enter the first through `SVCall`/`PendSV` (yield, 5 ms slicing, or sleep/wake with idle `WFI`). Each image prints its checks, its `RESULT: PASS`/`FAIL` marker, and exits 0/1. |
-| 8. Fatal error | Structured `[FAULT]`/`[PANIC]` report, diagnostics record, then semihosting nonzero exit. Never returns. |
+| 7. Scenario | SysTick restarts at tick 0. `qemu-m3` runs the six-task cooperative scenario; the preemptive images spawn two tasks and enter the first through `SVCall`/`PendSV` (yield, 5 ms slicing, sleep/wake with idle `WFI`, or intentional canary damage). Each image prints its checks, its `RESULT: PASS`/`FAIL` marker, and exits 0/1 (the overflow image's custom reporter exits 0 only after validating the overflow report). |
+| 8. Fatal error | Structured `[FAULT]`/`[STACK OVERFLOW]`/`[PANIC]` report, diagnostics record, then semihosting nonzero exit (or park in `WFI`). Never returns. |
 
 ## MPS2 AN386 platform details
 
@@ -504,9 +589,9 @@ safety comment.
 | `arch/cortex-m/src/lib.rs` | `unsafe fn set_vector_table` writing `SCB.VTOR` | Single architecture boundary for VTOR. Caller passes a valid, 128-byte-aligned, persistent vector table before interrupts are enabled. |
 | `arch/cortex-m/src/boot.rs` | `Peripherals::steal()`; calling `set_vector_table` with `&__vector_table`; `FPCCR` read-modify-write; `SCB::set_priority(PendSV, 0xFF)` | `boot::init` runs once at startup before any other code takes core peripherals; `__vector_table` is supplied by `link.x` at the platform code base, aligned, and persistent. `FPCCR` write changes only ASPEN/LSPEN; PendSV priority write changes only the PendSV field. |
 | `arch/cortex-m/src/context.rs` | `global_asm!` PendSV/SVCall/start-first-task context switch | Assembly only saves/restores the documented task frame on PSP/MSP, reads/writes PSP, and calls the Rust scheduler with a saved PSP; `PendSV` has lowest priority. |
-| `arch/cortex-m/src/preempt.rs` | `UnsafeCell` runtime cell with `unsafe impl Sync`; static scheduler/pending-action/idle-context access; calling `nano_rx_start_first_task` | Single-core Cortex-M: thread access is PRIMASK-masked and handler access is only the non-reentrant PendSV handler; SysTick touches only the separate atomic tick and pends PendSV. The idle frame is built by `kernel::context` on the runtime's 8-byte-aligned static 1 KiB stack. The start assembly is called once with a frame built on a persistent task stack. |
+| `arch/cortex-m/src/preempt.rs` | `UnsafeCell` runtime cell with `unsafe impl Sync`; static scheduler/pending-action/idle-context access; calling `nano_rx_start_first_task`; volatile canary read at the low word of a recorded stack | Single-core Cortex-M: thread access is PRIMASK-masked and handler access is only the non-reentrant PendSV handler; SysTick touches only the separate atomic tick and pends PendSV. The idle frame is built by `kernel::context` on the runtime's 8-byte-aligned static 1 KiB stack. The start assembly is called once with a frame built on a persistent task stack. Stack bounds come from a `&'static mut [u32]` moved into `spawn` or the runtime's static idle stack, so the 4-byte-aligned canary word remains valid and owned for the life of the program. |
 | `firmware/src/preempt_test.rs` | `global_asm!` register probes and calls into them | Assembly loads/checks `r4`..`r11` and `s16`..`s31`, reads 16 words from the static `FP_PATTERN`, preserves all callee-saved registers it uses, keeps the stack 8-byte aligned, and calls only `nano_rx_yield_now` (or spins while preemptible). |
-| `firmware/src/bin/qemu-preempt-yield.rs`, `qemu-preempt-slice.rs`, `qemu-preempt-sleep.rs` | `static mut` task stacks borrowed with `addr_of_mut!` as `&'static mut [u32]` | Each image runs once; each static 8-byte-aligned 4 KiB stack is borrowed exactly once in `main` and moved into `preempt::spawn`, which requires a `'static` borrow and owns it for the rest of the program. |
+| `firmware/src/bin/qemu-preempt-yield.rs`, `qemu-preempt-slice.rs`, `qemu-preempt-sleep.rs`, `qemu-preempt-overflow.rs` | `static mut` task stacks borrowed with `addr_of_mut!` as `&'static mut [u32]`; in the overflow image, a raw pointer to the low word of `STACK_A` is written once by task A | Each image runs once; each static 8-byte-aligned 4 KiB stack is borrowed exactly once in `main` and moved into `preempt::spawn`, which requires a `'static` borrow and owns it for the rest of the program. The overflow image's pointer is recorded before the move and is used only by task A to overwrite its own canary deliberately after `spawn` has returned. |
 | `arch/cortex-m/src/fault.rs` | `SHCSR` write in `enable_configurable_faults`; `transmute` of stored reporter/exit hook pointers; `&*SCB::PTR` reads; `HardFault` `unsafe fn`; `global_asm!` trampolines | Called once at boot before interrupts; only the three enable bits are set. Hooks are stored only as valid function pointers and read with acquire ordering. SCB is a fixed core peripheral and only status registers are read. Trampolines only pass the stacked frame to Rust. |
 | `platforms/mps2-an386/src/lib.rs` | `unsafe impl InterruptNumber for Interrupt` | `Interrupt` is a fieldless enum of distinct MPS2 external interrupt numbers; `Timer0 = 8` matches QEMU's wiring. |
 | `platforms/mps2-an386/src/uart.rs` | Volatile MMIO reads/writes to UART0 | Fixed MPS2 AN386 peripheral at documented offsets; TX writes only after `TXFULL` clears. |
@@ -523,7 +608,7 @@ safety comment.
 | `kernel` | local | Hardware-independent, zero-unsafe kernel. |
 | `cortex-m-arch` | local | Cortex-M architecture support, compiled only for bare-metal ARM. Depends on `kernel`, `cortex-m`, and `cortex-m-rt`; `kernel` does not. |
 | `mps2-an386` | local | MPS2 AN386 platform drivers and self-tests, compiled only for bare-metal ARM. |
-| `qemu-m3` | local | The single firmware package in `firmware/`; binaries `qemu-m3`, `qemu-preempt-yield`, `qemu-preempt-slice`, and `qemu-preempt-sleep`. |
+| `qemu-m3` | local | The single firmware package in `firmware/`; binaries `qemu-m3`, `qemu-preempt-yield`, `qemu-preempt-slice`, `qemu-preempt-sleep`, and `qemu-preempt-overflow`. |
 | `cortex-m` | 0.7.10 | Core peripherals (`SCB`, `SYST`), barriers, `interrupt::free`, `WFI`. |
 | `cortex-m-rt` | 0.7.7 | Vector table, reset handler, `.data`/`.bss` initialization, FPU enable, `#[entry]`, `#[exception]`, `link.x`. The `device` feature includes `device.x`. |
 
@@ -537,8 +622,9 @@ safety comment.
   not link ARM-only code.
 - **Diagnostics in `.data`:** `DIAGNOSTICS` has nonzero initial values
   (`u32::MAX` task sentinels and `u8::MAX` task-state slots), so it is placed in
-  `.data` (108 bytes) with a load image in the code region that `cortex-m-rt`
-  copies to RAM before `main`.
+  `.data` (108 bytes, plus 4 bytes in `qemu-preempt-overflow` for its
+  nonzero-initialized expected-task atomic) with a load image in the code
+  region that `cortex-m-rt` copies to RAM before `main`.
 - **No heap:** tasks, executors, diagnostics, and self-test reports are
   fixed-size values.
 - **Abort on panic:** release profile uses `panic = "abort"`, `opt-level = "z"`,
@@ -552,10 +638,11 @@ safety comment.
   system. Preemptive images support round-robin switching on yield, SysTick
   time slicing, and tick-based sleep, but no priorities, notification blocking,
   mutexes, or semaphores.
-- Preemptive tasks have fixed static 4 KiB stacks with no guard page, MPU
-  region, overflow detection, or measured stack high-water mark. The built-in
-  idle task has a fixed 1 KiB static stack. Cooperative tasks share the main
-  stack.
+- Preemptive tasks have fixed static 4 KiB stacks with a low-end canary and
+  recorded bounds checked on every `PendSV` switch (including the built-in idle
+  task's fixed 1 KiB stack). There is no guard page or MPU region, so overflow
+  is detected only after the fact and is not prevented; stack high-water marks
+  are not measured. Cooperative tasks share the main stack.
 - Completed task slots are not reclaimed; capacity is fixed at compile time
   (`PreemptScheduler` supports up to 8 tasks in the architecture runtime).
 - Notifications are binary/coalescing and are not yet wired to preemptive task
@@ -565,8 +652,9 @@ safety comment.
   filesystem, networking, or motor control.
 - Periodic SysTick wakes `WFI` every millisecond while idle; no tickless or
   one-shot low-power mode.
-- Faults are fatal and reported only; no recovery, MPU, or stack-overflow
-  detection.
+- Faults are fatal and reported only; no recovery or MPU. Stack overflow is
+  detected after the fact by the `PendSV` canary/PSP checks and halts the
+  system; it does not prevent the overflow.
 - MPS2 AN386 is a QEMU model; it does not verify any physical board's GPIO,
   wiring, oscillator accuracy, or interrupt timing.
 - **No QEMU execution has been performed in this environment.**
@@ -574,5 +662,5 @@ safety comment.
 ## Future work (not started)
 
 Natural next steps are notification-based blocking and mutexes for preemptive
-tasks, priorities, stack guards/MPU, stack high-water measurement, and tickless
-idle. None of these exists today.
+tasks, priorities, stack guards/MPU protection, stack high-water measurement,
+and tickless idle. None of these exists today.

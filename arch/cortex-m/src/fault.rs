@@ -5,8 +5,10 @@
 //! escalating to `HardFault`. Each handler captures the fault status registers
 //! and the stacked exception frame, records a structured error in
 //! [`DIAGNOSTICS`], and hands a [`FaultInfo`] to the reporter installed by the
-//! firmware. Fatal paths never return: the installed exit hook runs (for
-//! example QEMU semihosting exit) or the core parks in `WFI`.
+//! firmware. Stack-overflow detection from `PendSV` uses the same fatal
+//! convention with a [`StackOverflowInfo`] report. Fatal paths never return:
+//! the installed exit hook runs (for example QEMU semihosting exit) or the core
+//! parks in `WFI`.
 
 use core::fmt::{self, Write};
 use core::panic::PanicInfo;
@@ -16,6 +18,7 @@ use cortex_m::peripheral::SCB;
 use cortex_m_rt::ExceptionFrame;
 
 use kernel::diag::{ErrorCode, FaultCode, KernelError, DIAGNOSTICS};
+use kernel::stack::{StackCheckError, STACK_CANARY};
 
 /// Captured fault state passed to the firmware's fault reporter.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -93,6 +96,65 @@ impl FaultInfo {
     }
 }
 
+/// Captured stack-overflow state passed to the firmware's overflow reporter.
+///
+/// The overflow check runs in `PendSV` after the outgoing context has been
+/// saved. It detects overflow **after the fact**: the canary and stack bounds
+/// do not stop a task from writing below its stack, they only let the scheduler
+/// report and halt before the corrupted context runs again.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct StackOverflowInfo {
+    /// High-level fault category; always [`FaultCode::StackOverflow`].
+    pub fault_code: FaultCode,
+    /// Structured detailed error code; always [`ErrorCode::FaultStackOverflow`].
+    pub code: ErrorCode,
+    /// Task ID whose stack failed the check, or
+    /// [`kernel::stack::IDLE_TASK_ID`] for the built-in idle stack.
+    pub task_id: u32,
+    /// Saved PSP of the outgoing context that was checked.
+    pub saved_sp: u32,
+    /// Lowest address of the checked stack (the canary word).
+    pub bounds_low: u32,
+    /// One past the highest address of the checked stack.
+    pub bounds_high: u32,
+    /// Canary word read from the low end of the checked stack.
+    pub canary: u32,
+    /// Which check failed.
+    pub reason: StackCheckError,
+}
+
+impl StackOverflowInfo {
+    /// Writes the structured `[STACK OVERFLOW]` report to `console`.
+    pub fn write_to<W: Write + ?Sized>(&self, console: &mut W) -> fmt::Result {
+        writeln!(console, "[STACK OVERFLOW]")?;
+        writeln!(
+            console,
+            "Fault code     : {:?} (0x{:04X})",
+            self.fault_code,
+            self.fault_code.as_u16()
+        )?;
+        writeln!(
+            console,
+            "Code           : {:?} (0x{:04X})",
+            self.code,
+            self.code.as_u16()
+        )?;
+        writeln!(console, "Task ID        : {}", self.task_id)?;
+        writeln!(console, "Saved PSP      : 0x{:08X}", self.saved_sp)?;
+        writeln!(
+            console,
+            "Stack bounds   : [0x{:08X}, 0x{:08X})",
+            self.bounds_low, self.bounds_high
+        )?;
+        writeln!(
+            console,
+            "Canary         : 0x{:08X} (expected 0x{:08X})",
+            self.canary, STACK_CANARY
+        )?;
+        writeln!(console, "Reason         : {:?}", self.reason)
+    }
+}
+
 /// Writes the structured `[PANIC]` report to `console`.
 pub fn write_panic_report<W: Write + ?Sized>(info: &PanicInfo<'_>, console: &mut W) -> fmt::Result {
     writeln!(console, "[PANIC]")?;
@@ -111,6 +173,7 @@ pub fn write_panic_report<W: Write + ?Sized>(info: &PanicInfo<'_>, console: &mut
 }
 
 static FAULT_REPORTER: AtomicPtr<()> = AtomicPtr::new(core::ptr::null_mut());
+static STACK_OVERFLOW_REPORTER: AtomicPtr<()> = AtomicPtr::new(core::ptr::null_mut());
 static PANIC_REPORTER: AtomicPtr<()> = AtomicPtr::new(core::ptr::null_mut());
 static FATAL_EXIT: AtomicPtr<()> = AtomicPtr::new(core::ptr::null_mut());
 
@@ -120,6 +183,16 @@ static FATAL_EXIT: AtomicPtr<()> = AtomicPtr::new(core::ptr::null_mut());
 /// only perform bounded, polled output and must not block on interrupts.
 pub fn set_fault_reporter(hook: fn(&FaultInfo)) {
     FAULT_REPORTER.store(hook as *mut (), Ordering::Release);
+}
+
+/// Installs the firmware's `[STACK OVERFLOW]` reporter.
+///
+/// The reporter runs from `PendSV` context and should only perform bounded,
+/// polled output and must not block on interrupts. It is called after the
+/// overflow has been recorded in [`DIAGNOSTICS`]; the fatal-exit hook runs
+/// afterwards unless the reporter itself exits.
+pub fn set_stack_overflow_reporter(hook: fn(&StackOverflowInfo)) {
+    STACK_OVERFLOW_REPORTER.store(hook as *mut (), Ordering::Release);
 }
 
 /// Installs the firmware's `[PANIC]` reporter.
@@ -184,6 +257,28 @@ pub fn panic(info: &PanicInfo<'_>) -> ! {
         // representation argument.
         let hook: fn(&PanicInfo<'_>) =
             unsafe { core::mem::transmute::<*mut (), fn(&PanicInfo<'_>)>(pointer) };
+        hook(info);
+    }
+
+    fatal_exit(1)
+}
+
+/// Reports a detected stack overflow and halts the system.
+///
+/// Records [`ErrorCode::FaultStackOverflow`] with `info.task_id` as the
+/// diagnostic detail, so [`DIAGNOSTICS`] reports [`FaultCode::StackOverflow`]
+/// with the offending task ID. Then invokes the installed overflow reporter (if
+/// any) and the fatal-exit hook with status 1. Never returns.
+pub fn report_stack_overflow(info: &StackOverflowInfo) -> ! {
+    DIAGNOSTICS.record_fault(KernelError::new(info.code, info.task_id));
+
+    let pointer = STACK_OVERFLOW_REPORTER.load(Ordering::Acquire);
+    if !pointer.is_null() {
+        // SAFETY: `set_stack_overflow_reporter` is the only writer and stores a
+        // valid `fn(&StackOverflowInfo)` pointer; see `set_fatal_exit` for the
+        // pointer representation argument.
+        let hook: fn(&StackOverflowInfo) =
+            unsafe { core::mem::transmute::<*mut (), fn(&StackOverflowInfo)>(pointer) };
         hook(info);
     }
 

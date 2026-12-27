@@ -1,19 +1,20 @@
 # Tests and Verification
 
 The project has three host-side verification layers, one emulator harness that
-is written but not yet executed, and one firmware package built as four
+is written but not yet executed, and one firmware package built as five
 images:
 
 1. **Host runtime/unit tests** in `tests/runtime/` and `kernel` exercise the
    hardware-independent kernel with a simulated clock and platform.
 2. **Firmware self-tests** in `kernel` and `platforms/mps2-an386` are real
-   startup tests compiled into all four images (`qemu-m3`,
-   `qemu-preempt-yield`, `qemu-preempt-slice`, `qemu-preempt-sleep`). The kernel
-   cases also run as a host unit test; the MPS2 platform cases require MPS2
-   core registers, UART0, SysTick, and Timer0/NVIC.
+   startup tests compiled into all five images (`qemu-m3`,
+   `qemu-preempt-yield`, `qemu-preempt-slice`, `qemu-preempt-sleep`,
+   `qemu-preempt-overflow`). The kernel cases also run as a host unit test; the
+   MPS2 platform cases require MPS2 core registers, UART0, SysTick, and
+   Timer0/NVIC.
 3. **Host image verification** in `tests/verify_image.ps1` checks the structure
    of each built `target/firmware/*.{elf,bin}`.
-4. **QEMU regression harness** in `tools/test_qemu.ps1` runs all four
+4. **QEMU regression harness** in `tools/test_qemu.ps1` runs all five
    `target/firmware/*.elf` images, checks output and exit code, and writes
    `target/qemu-results.log`. **It has not been executed against QEMU in this
    environment** because QEMU is not installed.
@@ -26,7 +27,7 @@ Run all workspace tests from the repository root:
 cargo test --workspace --locked
 ```
 
-This runs **77 tests**: 41 unit tests inside `kernel` plus 36 integration tests
+This runs **84 tests**: 48 unit tests inside `kernel` plus 36 integration tests
 in `tests/runtime/`. The integration package has no library or binary; it
 declares six test targets:
 
@@ -39,14 +40,15 @@ declares six test targets:
 | `tests/runtime/tests/sleep_wake_tests.rs` | Exact deadline expiry, simultaneous sleeping wake-ups in round-robin order, mixed timer/notification wake-ups, idle with only waiting tasks, zero-tick sleep as yield, and deadline anchored at action application rather than poll start. |
 | `tests/runtime/tests/timer_tests.rs` | Tick/ms conversion and saturation, `MAX_SLEEP_TICKS` clamp, wraparound-safe deadline arithmetic, a full sleep across the `u32` wrap, the exact-deadline boundary, mixed long/short deadlines, `MAX_SLEEP_TICKS`/`2^31`/`u32::MAX` boundary clamping, and a `2^31`-tick sleep request clamped through the executor. |
 
-The 41 `kernel` unit tests are:
+The 48 `kernel` unit tests are:
 
 | Module | Count | Focus |
 | --- | ---: | --- |
 | `kernel::diag::tests` | 9 | Error-code round trips/severity, `FaultCode` round trips/mapping/severity, fatal-error promotion to fault fields, diagnostics error and fault recording, task-state snapshots, read-only snapshots with self-test summary, runtime counter reset preserving errors/faults/self-tests, boot banner identity, diagnostics report formatting. |
 | `kernel::selftest::tests` | 10 | Report counts/readiness, required vs optional skips, no-pass degradation, overflow as failure, runner output, `SelfTestRunner` reporting, `READY`/`DEGRADED`/`FAULT` status mapping, and `KERNEL_CASES` passing/repeatability on the host. |
 | `kernel::context::tests` | 4 | Initial extended-frame layout, ARMv7-M basic-before-FP offsets from stack top (`r0 -0x68`, `lr -0x54`, `pc -0x50`, `xPSR -0x4C`, `s0-s15 -0x48..-0x0C`, `FPSCR -0x08`, reserved `-0x04`, saved PSP top `-0xD0`), `EXC_RETURN`/`xPSR`/PC/argument values, 8-byte PSP alignment, top-of-stack placement, and rejection of too-small or misaligned stacks. |
-| `kernel::preempt::tests` | 4 | `PreemptScheduler` start/switch rotation and saved stack pointers, capacity/empty-start errors, sleep/deadline handling through `Schedule`, and selection of idle when all tasks sleep followed by wake-up at the real tick passed to `switch_from_idle`. |
+| `kernel::preempt::tests` | 6 | `PreemptScheduler` start/switch rotation and saved stack pointers, capacity/empty-start errors, per-task stack-bounds registration, stack-check detection of corrupted canaries and out-of-bounds saved SPs, sleep/deadline handling through `Schedule`, and selection of idle when all tasks sleep followed by wake-up at the real tick passed to `switch_from_idle`. |
+| `kernel::stack::tests` | 5 | Stack-bounds validation, usable `[low + 4, high)` PSP range, intact-canary/in-bounds acceptance, corrupted-canary and out-of-bounds failures, and the 79-word minimum stack (1 canary + 52 initial-frame + 26 PendSV-save words). |
 | `kernel::scheduler::tests` | 9 | Running state until apply, no double selection, capacity exhaustion, invalid slot/state errors, zero-tick sleep as yield, pending notification preserved across sleep, oversized sleep clamping and deadline ordering. |
 | `kernel::time::tests` | 5 | Tick units, clamping to `MAX_SLEEP_TICKS`, wraparound ordering, exact deadline, maximum sleep not immediately expired. |
 
@@ -82,7 +84,7 @@ failure or overflow prints `FAULT`; no passes or a required skip prints
 
 ### Kernel cases (`KERNEL_CASES`)
 
-Run on the MPS2 target by all four images; also run by
+Run on the MPS2 target by all five images; also run by
 `kernel::selftest::tests::kernel_cases_pass_on_host`.
 
 | Case | Focus |
@@ -96,7 +98,7 @@ Run on the MPS2 target by all four images; also run by
 
 ### MPS2 platform cases (`mps2_an386::selftest::CASES`)
 
-Run by all four images after the kernel cases. They touch real core registers,
+Run by all five images after the kernel cases. They touch real core registers,
 UART0, SysTick, and Timer0/NVIC.
 
 | Case | Focus |
@@ -126,6 +128,13 @@ passed, 0 failed, 0 skipped before running its scenario.
   ticks (B); each wake delta must be in `requested..=requested+3` ticks, wake
   order is checked, and the runtime must enter its built-in idle task (`WFI`
   loop) while both sleep; final marker `QEMU-PREEMPT-SLEEP RESULT: PASS`.
+- `qemu-preempt-overflow`: task A overwrites the canary at the low end of its
+  stack and yields; `PendSV` must report `FaultCode::StackOverflow` with task
+  A's ID and halt before task B runs. The image's overflow reporter validates
+  the report, the diagnostics record, and the self-tests before printing
+  `QEMU-PREEMPT-OVERFLOW RESULT: PASS` and exiting 0; if task B runs, it prints
+  `FAIL` and exits 1. Detection is after the fact and does not prevent
+  overflow.
 
 ## Host-side image verification
 
@@ -135,7 +144,7 @@ not a substitute for QEMU.
 
 ### Running
 
-Build and verify all four images:
+Build and verify all five images:
 
 ```powershell
 powershell -NoProfile -ExecutionPolicy Bypass -File .\tools\build.ps1
@@ -239,13 +248,15 @@ out, exited non-zero, or missed its marker.
 | `qemu-preempt-yield.elf` | Exit 0 | Same boot checks plus `QEMU-PREEMPT-YIELD RESULT: PASS`. |
 | `qemu-preempt-slice.elf` | Exit 0 | Same boot checks plus `QEMU-PREEMPT-SLICE RESULT: PASS`. |
 | `qemu-preempt-sleep.elf` | Exit 0 | Same boot checks plus `QEMU-PREEMPT-SLEEP RESULT: PASS`. |
+| `qemu-preempt-overflow.elf` | Exit 0 | Same boot checks plus `QEMU-PREEMPT-OVERFLOW RESULT: PASS` after a validated `StackOverflow` report with the damaged task's ID. |
 
 **Current status:** QEMU is not installed in this environment, so the harness
 has been syntax-checked and run only far enough to confirm it reports the
 missing executable cleanly. It has not run any image and has not produced
-`target/qemu-results.log`. The user reported that all four images (`qemu-m3`,
-`qemu-preempt-yield`, `qemu-preempt-slice`, `qemu-preempt-sleep`) pass in an
-external QEMU 8.2.2 run; they have not been run in this environment. Images
-added later are not covered by that external run. See
+`target/qemu-results.log`. The user reported that `qemu-m3`,
+`qemu-preempt-yield`, `qemu-preempt-slice`, and `qemu-preempt-sleep` pass in an
+external QEMU 8.2.2 run; they have not been run in this environment.
+`qemu-preempt-overflow` and images added/changed later are not covered by that
+external run. See
 [DEVELOPMENT.md](../DEVELOPMENT.md#qemu-regression) for the exact command, flags,
 and expected output.
