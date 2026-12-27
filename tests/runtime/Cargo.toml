@@ -1,0 +1,35 @@
+[package]
+name = "runtime-tests"
+version = "0.1.0"
+edition = "2021"
+publish = false
+autobins = false
+autolib = false
+autotests = false
+
+[[test]]
+name = "executor_tests"
+path = "tests/executor_tests.rs"
+
+[[test]]
+name = "task_tests"
+path = "tests/task_tests.rs"
+
+[[test]]
+name = "notification_tests"
+path = "tests/notification_tests.rs"
+
+[[test]]
+name = "timer_tests"
+path = "tests/timer_tests.rs"
+
+[[test]]
+name = "sleep_wake_tests"
+path = "tests/sleep_wake_tests.rs"
+
+[[test]]
+name = "diagnostics_tests"
+path = "tests/diagnostics_tests.rs"
+
+[dependencies]
+kernel = { workspace = true }

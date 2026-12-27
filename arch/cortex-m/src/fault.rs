@@ -1,0 +1,304 @@
+//! Structured fault and panic reporting for Cortex-M.
+//!
+//! Configurable faults are enabled so `MemManage`, `BusFault`, and
+//! `UsageFault` are reported with their own exception name instead of all
+//! escalating to `HardFault`. Each handler captures the fault status registers
+//! and the stacked exception frame, records a structured error in
+//! [`DIAGNOSTICS`], and hands a [`FaultInfo`] to the reporter installed by the
+//! firmware. Fatal paths never return: the installed exit hook runs (for
+//! example QEMU semihosting exit) or the core parks in `WFI`.
+
+use core::fmt::{self, Write};
+use core::panic::PanicInfo;
+use core::sync::atomic::{AtomicPtr, Ordering};
+
+use cortex_m::peripheral::SCB;
+use cortex_m_rt::ExceptionFrame;
+
+use kernel::diag::{ErrorCode, FaultCode, KernelError, DIAGNOSTICS};
+
+/// Captured fault state passed to the firmware's fault reporter.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct FaultInfo {
+    /// High-level fault category recorded in diagnostics.
+    pub fault_code: FaultCode,
+    /// Structured detailed error code for this exception.
+    pub code: ErrorCode,
+    /// Exception name (`HardFault`, `MemManage`, `BusFault`, `UsageFault`).
+    pub exception: &'static str,
+    /// Configurable Fault Status Register.
+    pub cfsr: u32,
+    /// HardFault Status Register.
+    pub hfsr: u32,
+    /// MemManage Fault Address Register.
+    pub mmfar: u32,
+    /// BusFault Address Register.
+    pub bfar: u32,
+    /// System Handler Control and State Register.
+    pub shcsr: u32,
+    /// Stacked R0.
+    pub r0: u32,
+    /// Stacked R1.
+    pub r1: u32,
+    /// Stacked R2.
+    pub r2: u32,
+    /// Stacked R3.
+    pub r3: u32,
+    /// Stacked R12.
+    pub r12: u32,
+    /// Stacked LR.
+    pub lr: u32,
+    /// Stacked PC (faulting instruction).
+    pub pc: u32,
+    /// Stacked xPSR.
+    pub xpsr: u32,
+}
+
+impl FaultInfo {
+    /// Writes the structured `[FAULT]` report to `console`.
+    pub fn write_to<W: Write + ?Sized>(&self, console: &mut W) -> fmt::Result {
+        writeln!(console, "[FAULT]")?;
+        writeln!(console, "Exception      : {}", self.exception)?;
+        writeln!(
+            console,
+            "Fault code     : {:?} (0x{:04X})",
+            self.fault_code,
+            self.fault_code.as_u16()
+        )?;
+        writeln!(
+            console,
+            "Code           : {:?} (0x{:04X})",
+            self.code,
+            self.code.as_u16()
+        )?;
+        writeln!(console, "Stacked PC     : 0x{:08X}", self.pc)?;
+        writeln!(console, "Stacked LR     : 0x{:08X}", self.lr)?;
+        writeln!(console, "Stacked xPSR   : 0x{:08X}", self.xpsr)?;
+        writeln!(
+            console,
+            "R0             : 0x{:08X}  R1 : 0x{:08X}",
+            self.r0, self.r1
+        )?;
+        writeln!(
+            console,
+            "R2             : 0x{:08X}  R3 : 0x{:08X}",
+            self.r2, self.r3
+        )?;
+        writeln!(console, "R12            : 0x{:08X}", self.r12)?;
+        writeln!(console, "CFSR           : 0x{:08X}", self.cfsr)?;
+        writeln!(console, "HFSR           : 0x{:08X}", self.hfsr)?;
+        writeln!(console, "MMFAR          : 0x{:08X}", self.mmfar)?;
+        writeln!(console, "BFAR           : 0x{:08X}", self.bfar)?;
+        writeln!(console, "SHCSR          : 0x{:08X}", self.shcsr)
+    }
+}
+
+/// Writes the structured `[PANIC]` report to `console`.
+pub fn write_panic_report<W: Write + ?Sized>(info: &PanicInfo<'_>, console: &mut W) -> fmt::Result {
+    writeln!(console, "[PANIC]")?;
+    if let Some(location) = info.location() {
+        writeln!(
+            console,
+            "Location       : {}:{}:{}",
+            location.file(),
+            location.line(),
+            location.column()
+        )?;
+    } else {
+        writeln!(console, "Location       : unknown")?;
+    }
+    writeln!(console, "Message        : {}", info.message())
+}
+
+static FAULT_REPORTER: AtomicPtr<()> = AtomicPtr::new(core::ptr::null_mut());
+static PANIC_REPORTER: AtomicPtr<()> = AtomicPtr::new(core::ptr::null_mut());
+static FATAL_EXIT: AtomicPtr<()> = AtomicPtr::new(core::ptr::null_mut());
+
+/// Installs the firmware's `[FAULT]` reporter.
+///
+/// The reporter runs in exception context with interrupts masked. It should
+/// only perform bounded, polled output and must not block on interrupts.
+pub fn set_fault_reporter(hook: fn(&FaultInfo)) {
+    FAULT_REPORTER.store(hook as *mut (), Ordering::Release);
+}
+
+/// Installs the firmware's `[PANIC]` reporter.
+pub fn set_panic_reporter(hook: fn(&PanicInfo<'_>)) {
+    PANIC_REPORTER.store(hook as *mut (), Ordering::Release);
+}
+
+/// Installs the fatal-exit hook called after a fatal report.
+///
+/// On QEMU this exits through semihosting with a nonzero status; on a physical
+/// target it can park the core. Without a hook the core parks in `WFI`.
+pub fn set_fatal_exit(hook: fn(u32) -> !) {
+    FATAL_EXIT.store(hook as *mut (), Ordering::Release);
+}
+
+/// Enables `MemManage`, `BusFault`, and `UsageFault` so they are reported
+/// individually instead of escalating to `HardFault`.
+pub fn enable_configurable_faults(scb: &mut SCB) {
+    const MEMFAULTENA: u32 = 1 << 16;
+    const BUSFAULTENA: u32 = 1 << 17;
+    const USGFAULTENA: u32 = 1 << 18;
+
+    // Boot-time read-modify-write with interrupts not yet enabled: only the
+    // three enable bits are set; all other SHCSR bits keep their reset or
+    // previously configured values.
+    let current = scb.shcsr.read();
+    // SAFETY: `shcsr` is the writable System Handler Control and State
+    // Register; the written value preserves every existing bit and sets only
+    // the three documented enable bits.
+    unsafe {
+        scb.shcsr
+            .write(current | MEMFAULTENA | BUSFAULTENA | USGFAULTENA);
+    }
+}
+
+fn fatal_exit(code: u32) -> ! {
+    let pointer = FATAL_EXIT.load(Ordering::Acquire);
+    if !pointer.is_null() {
+        // SAFETY: `set_fatal_exit` is the only writer and stores a valid
+        // `fn(u32) -> !` pointer. Function and data pointers have the same
+        // size on the supported Cortex-M targets.
+        let hook: fn(u32) -> ! = unsafe { core::mem::transmute::<*mut (), fn(u32) -> !>(pointer) };
+        hook(code);
+    }
+
+    loop {
+        cortex_m::asm::wfi();
+    }
+}
+
+/// Fatal panic path called by the kernel's `#[panic_handler]`.
+///
+/// Records the panic in diagnostics, prints through the installed reporter if
+/// any, and exits or parks the core. It never returns.
+pub fn panic(info: &PanicInfo<'_>) -> ! {
+    DIAGNOSTICS.record_fault(KernelError::new(ErrorCode::Panic, 0));
+
+    let pointer = PANIC_REPORTER.load(Ordering::Acquire);
+    if !pointer.is_null() {
+        // SAFETY: `set_panic_reporter` stores a valid
+        // `fn(&PanicInfo<'_>)` pointer; see `set_fatal_exit` for the pointer
+        // representation argument.
+        let hook: fn(&PanicInfo<'_>) =
+            unsafe { core::mem::transmute::<*mut (), fn(&PanicInfo<'_>)>(pointer) };
+        hook(info);
+    }
+
+    fatal_exit(1)
+}
+
+fn capture_and_report(code: ErrorCode, exception: &'static str, frame: &ExceptionFrame) -> ! {
+    // SAFETY: the SCB register block is a fixed memory-mapped peripheral; all
+    // accesses below are reads of status registers.
+    let scb = unsafe { &*SCB::PTR };
+    let fault_code = code.fault_code().unwrap_or(FaultCode::HardFault);
+    let info = FaultInfo {
+        fault_code,
+        code,
+        exception,
+        cfsr: scb.cfsr.read(),
+        hfsr: scb.hfsr.read(),
+        mmfar: scb.mmfar.read(),
+        bfar: scb.bfar.read(),
+        shcsr: scb.shcsr.read(),
+        r0: frame.r0(),
+        r1: frame.r1(),
+        r2: frame.r2(),
+        r3: frame.r3(),
+        r12: frame.r12(),
+        lr: frame.lr(),
+        pc: frame.pc(),
+        xpsr: frame.xpsr(),
+    };
+
+    DIAGNOSTICS.record_fault(KernelError::new(code, info.pc));
+
+    let pointer = FAULT_REPORTER.load(Ordering::Acquire);
+    if !pointer.is_null() {
+        // SAFETY: `set_fault_reporter` stores a valid `fn(&FaultInfo)`
+        // pointer; see `set_fatal_exit` for the pointer representation
+        // argument.
+        let hook: fn(&FaultInfo) =
+            unsafe { core::mem::transmute::<*mut (), fn(&FaultInfo)>(pointer) };
+        hook(&info);
+    }
+
+    fatal_exit(1)
+}
+
+// Configurable fault trampolines. Like cortex-m-rt's HardFault trampoline,
+// they pass the stacked exception frame (MSP or PSP, selected from
+// EXC_RETURN) as the first argument of the Rust handler. This is required
+// because cortex-m-rt's `#[exception]` attribute only permits an
+// `&ExceptionFrame` argument on `HardFault`.
+core::arch::global_asm!(
+    r#"
+    .section .text.nano_rx_fault_trampolines, "ax"
+    .thumb_func
+    .global MemoryManagement
+    .type MemoryManagement,%function
+MemoryManagement:
+    mov r0, lr
+    movs r1, #4
+    tst r0, r1
+    bne 1f
+    mrs r0, MSP
+    b nano_rx_memory_management_fault
+1:  mrs r0, PSP
+    b nano_rx_memory_management_fault
+    .size MemoryManagement, . - MemoryManagement
+
+    .thumb_func
+    .global BusFault
+    .type BusFault,%function
+BusFault:
+    mov r0, lr
+    movs r1, #4
+    tst r0, r1
+    bne 1f
+    mrs r0, MSP
+    b nano_rx_bus_fault
+1:  mrs r0, PSP
+    b nano_rx_bus_fault
+    .size BusFault, . - BusFault
+
+    .thumb_func
+    .global UsageFault
+    .type UsageFault,%function
+UsageFault:
+    mov r0, lr
+    movs r1, #4
+    tst r0, r1
+    bne 1f
+    mrs r0, MSP
+    b nano_rx_usage_fault
+1:  mrs r0, PSP
+    b nano_rx_usage_fault
+    .size UsageFault, . - UsageFault
+"#
+);
+
+#[no_mangle]
+extern "C" fn nano_rx_memory_management_fault(frame: &ExceptionFrame) -> ! {
+    capture_and_report(ErrorCode::FaultMemManage, "MemManage", frame)
+}
+
+#[no_mangle]
+extern "C" fn nano_rx_bus_fault(frame: &ExceptionFrame) -> ! {
+    capture_and_report(ErrorCode::FaultBus, "BusFault", frame)
+}
+
+#[no_mangle]
+extern "C" fn nano_rx_usage_fault(frame: &ExceptionFrame) -> ! {
+    capture_and_report(ErrorCode::FaultUsage, "UsageFault", frame)
+}
+
+/// HardFault handler. Uses cortex-m-rt's trampoline so the stacked frame is
+/// available for both MSP and PSP fault entries.
+#[cortex_m_rt::exception(trampoline = true)]
+unsafe fn HardFault(frame: &ExceptionFrame) -> ! {
+    capture_and_report(ErrorCode::FaultHard, "HardFault", frame)
+}

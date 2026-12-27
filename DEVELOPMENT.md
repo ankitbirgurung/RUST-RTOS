@@ -1,0 +1,386 @@
+# Developing NANO-RX (Milestone 3)
+
+## Current verification status
+
+As of 2026-12-26:
+
+- Host workspace build, host tests, formatting, host clippy, and target clippy
+  pass.
+- The single firmware image, `qemu-m3`, compiles for `thumbv7em-none-eabihf`
+  and passes host-side structural image verification.
+- **No firmware has been executed in QEMU.** QEMU is not installed in this
+  environment. `tools/test_qemu.ps1` is written and fails cleanly when
+  `qemu-system-arm` is missing, but its image-execution path has not run.
+- The STM32 hardware target and auxiliary firmware images were removed at the
+  user's request so there is one firmware to track and run.
+
+Verification levels are kept separate:
+
+| Level | What it means here | Status |
+| --- | --- | --- |
+| Host-tested | Hardware-independent kernel logic exercised on the host with `SimClock` and `TestPlatform`, plus unit tests for diagnostics, `FaultCode`, `RuntimeDiagnostics`, and the self-test framework. | Passes (68 tests) |
+| Target-compiled | `qemu-m3` compiled and linked for `thumbv7em-none-eabihf`; ELF/BIN structurally verified on host against the MPS2 map. | Passes |
+| QEMU-verified | `qemu-m3.elf` executed under `qemu-system-arm` and checked by `tools/test_qemu.ps1`. | **Not run** (QEMU not installed) |
+
+## Prerequisites
+
+- `rustup` and a stable Rust toolchain (verified with `rustc 1.101.0` /
+  `cargo 1.101.0` on Windows).
+- The `thumbv7em-none-eabihf` target.
+- The `clippy`, `rustfmt`, and `llvm-tools-preview` components.
+- PowerShell for the helper scripts in `tools/` and `tests/`.
+- For QEMU execution only: `qemu-system-arm` with the `mps2-an386` machine
+  model. QEMU is **not** required for host tests, target compilation, or image
+  verification.
+
+`rust-toolchain.toml` requests the stable channel, the target, and the three
+components. To do it explicitly:
+
+```powershell
+rustup show
+rustup target add thumbv7em-none-eabihf
+rustup component add clippy rustfmt llvm-tools-preview
+```
+
+The LLVM tools (`llvm-size`, `llvm-objcopy`, `llvm-objdump`, `llvm-nm`) live
+under:
+
+```text
+<rustc sysroot>/lib/rustlib/<host-triple>/bin
+```
+
+`tools/common.ps1` finds them automatically via `rustc --print sysroot` and
+`rustc -vV`. The toolchain in this environment does not ship `llvm-readelf`;
+the scripts use `llvm-objdump -h` and accept both its 5-column and 6-column
+output forms.
+
+## Build and checks
+
+Run commands from the repository root (`D:\linkn` in this workspace).
+
+```powershell
+# Host workspace build.
+cargo build --release --locked --workspace
+
+# Deterministic host tests.
+cargo test --workspace --locked
+
+# Host lint and format checks.
+cargo clippy --workspace --release --locked -- -D warnings
+cargo fmt --all -- --check
+
+# Target clippy: kernel, Cortex-M architecture, MPS2 platform, and firmware.
+cargo clippy --target thumbv7em-none-eabihf --release --locked `
+  -p kernel -p cortex-m-arch -p mps2-an386 -p qemu-m3 --features firmware -- -D warnings
+
+# Build and verify the single QEMU firmware image.
+powershell -NoProfile -ExecutionPolicy Bypass -File .\tools\build.ps1
+```
+
+`--locked` makes Cargo use `Cargo.lock` exactly. If dependencies are
+intentionally changed, update `Cargo.lock` deliberately and re-run the checks.
+
+### Cargo target layout
+
+`.cargo/config.toml` deliberately has **no default build target**:
+
+- `cargo build --release --locked --workspace` and
+  `cargo test --workspace --locked` run on the host.
+- The firmware binary in `firmware/` is gated by
+  `required-features = ["firmware"]` and built for `thumbv7em-none-eabihf`.
+- `tools/build.ps1` runs:
+
+  ```powershell
+  cargo build --release --locked --target thumbv7em-none-eabihf `
+    -p qemu-m3 --features firmware
+  ```
+
+- `.cargo/config.toml` sets `rustflags = ["-C", "link-arg=-Tlink.x"]` only for
+  the `thumbv7em-none-eabihf` target.
+
+Workspace members:
+
+- `kernel` — hardware-independent, zero-unsafe kernel.
+- `arch/cortex-m` (`cortex-m-arch`) — Cortex-M architecture support.
+- `platforms/mps2-an386` (`mps2-an386`) — MPS2 AN386 platform crate.
+- `firmware` (`qemu-m3`) — the single QEMU firmware package.
+- `tests/runtime` (`runtime-tests`) — host integration tests.
+
+Target gating:
+
+- `arch/cortex-m` is `#![cfg(all(target_arch = "arm", target_os = "none"))]`
+  and has `cortex-m`/`cortex-m-rt`/`kernel` as bare-metal target dependencies
+  only; on the host it is an empty crate. The `kernel` crate has no
+  `cortex-m`/`cortex-m-rt` dependencies and compiles with
+  `#![forbid(unsafe_code)]`.
+- `platforms/mps2-an386` is `#![cfg(target_arch = "arm")]` and has bare-metal
+  target dependencies only; on the host it is an empty crate.
+- `firmware`'s library is `#![cfg(target_os = "none")]`; its binary requires
+  `--features firmware` and the thumb target.
+
+The release profile in the workspace `Cargo.toml` is:
+
+```toml
+[profile.release]
+opt-level = "z"
+lto = true
+codegen-units = 1
+panic = "abort"
+debug = true
+```
+
+`debug = true` keeps DWARF debug information in the ELF, which is why
+`target/firmware/qemu-m3.elf` is much larger than the flat binary. QEMU loads
+the ELF directly.
+
+### Build artifacts
+
+`tools/build.ps1` writes exactly two files to `target/firmware/`:
+
+| File | Description |
+| --- | --- |
+| `target/firmware/qemu-m3.elf` | **The firmware to run.** Pass this to QEMU `-kernel`. |
+| `target/firmware/qemu-m3.bin` | Flat binary for size and structural verification only; QEMU does not load it. |
+
+The script clears stale files from `target/firmware/` before writing these.
+Cargo's original ELF output remains under
+`target/thumbv7em-none-eabihf/release/`. Exact sizes, section breakdown, and
+SHA-256 hash are in [BENCHMARKS.md](BENCHMARKS.md).
+
+## Host tests
+
+Run all host tests with:
+
+```powershell
+cargo test --workspace --locked
+```
+
+This runs **68 tests**: 32 unit tests inside `kernel` and 36 integration tests
+in `tests/runtime/`. The integration package has no library or binary; it
+declares six test targets:
+
+| Test target | Coverage |
+| --- | --- |
+| `tests/runtime/tests/diagnostics_tests.rs` | Public-API diagnostics snapshots: self-test summary storage, read-only snapshots, task states/counts, scheduler/poll/idle/timer/notification counters, `FaultCode` classification, fatal-fault retention, and preservation of the self-test summary. |
+| `tests/runtime/tests/executor_tests.rs` | Round-robin order, cooperative yield, completed-task behavior, empty executor, idle waiting for sleep deadlines, idle waking on an interrupt-safe signal, `run()` completion. |
+| `tests/runtime/tests/task_tests.rs` | Unique task IDs and registration, capacity exhaustion, zero capacity, completed slots not reused, state transitions for yield/sleep/wait/complete. |
+| `tests/runtime/tests/notification_tests.rs` | Notification delivery, coalescing, pending notification preserved across sleep, notification during sleep via `IrqSignal`, pending notification satisfying a wait, simultaneous notifications, rejected notifications to completed tasks. |
+| `tests/runtime/tests/sleep_wake_tests.rs` | Exact deadline expiry, simultaneous sleeping wake-ups in round-robin order, mixed timer/notification wake-ups, idle with only waiting tasks, zero-tick sleep as yield, deadline anchored at action application rather than poll start. |
+| `tests/runtime/tests/timer_tests.rs` | Tick/ms conversion and saturation, `MAX_SLEEP_TICKS` clamp, deadline wraparound arithmetic, full sleep across `u32` wrap, exact deadline boundary, mixed long/short deadlines, `MAX_SLEEP_TICKS`/`2^31`/`u32::MAX` boundary clamping, and a `2^31`-tick sleep request clamped through the executor. |
+
+The 32 kernel unit tests cover:
+
+- `diag` (9): error-code round trips and severity, `FaultCode` round trips,
+  mapping, and severity, fatal-error promotion to fault fields vs recoverable
+  errors, diagnostics error/fault recording, task-state snapshots, read-only
+  snapshots with self-test summary, runtime counter reset preserving errors/
+  faults/self-tests, boot banner contents, diagnostics report formatting.
+- `selftest` (10): report counts/readiness, required vs optional skips, no-pass
+  degradation, overflow as failure, runner output, `SelfTestRunner` reporting,
+  `READY`/`DEGRADED`/`FAULT` status mapping, and `KERNEL_CASES` passing and
+  repeatability on the host.
+- `scheduler` (8): selected task running state, no double selection, capacity
+  exhaustion, invalid slot/state errors, zero-tick sleep as yield, pending
+  notification preserved across sleep, oversized sleep clamping and deadline
+  ordering.
+- `time` (5): tick units, clamping, wraparound ordering, exact deadline,
+  maximum sleep not immediately expired.
+
+All tests are deterministic: `SimClock` is a shared simulated monotonic
+counter, and `TestPlatform` counts critical sections, records idle deadlines,
+and runs a test-provided simulated interrupt callback on each idle wait. No
+test depends on wall-clock time or threads.
+
+`tests/runtime/tests/common/mod.rs` provides `SimClock` and `TestPlatform`.
+When adding tests, use those helpers instead of sleeping or using real time,
+and ensure every `Executor::step` that can enter idle has an `on_wait` callback
+that advances the clock or posts a notification; otherwise `step` waits forever
+for an interrupt, which is the intended firmware behavior.
+
+Host tests verify kernel logic only. They do not execute Cortex-M instructions,
+PRIMASK/`WFI`/NVIC behavior, SysTick registers, UART, fault handlers, or
+semihosting.
+
+## QEMU regression
+
+The firmware is built for QEMU's `mps2-an386` machine. QEMU loads the ELF
+directly; no flashing or unpacking is required.
+
+### Manual command
+
+From the repository root, after `tools/build.ps1`:
+
+```powershell
+qemu-system-arm -machine mps2-an386 -cpu cortex-m4 -display none -serial stdio -monitor none -semihosting-config enable=on,target=native -icount shift=0,sleep=off -kernel target\firmware\qemu-m3.elf
+```
+
+Flags that matter:
+
+- `-machine mps2-an386 -cpu cortex-m4` selects the Cortex-M4 MPS2 AN386 model
+  with the memory map, UART0, SysTick, Timer0/NVIC wiring, and semihosting
+  assumed by `platforms/mps2-an386`.
+- `-display none -monitor none -serial stdio` routes UART0 to the console with
+  no graphical or monitor windows.
+- `-semihosting-config enable=on,target=native` is required for
+  `SYS_EXIT`/`SYS_EXIT_EXTENDED`; without it `bkpt 0xAB` escalates to a fault
+  and the run will not exit cleanly.
+- `-icount shift=0,sleep=off` makes virtual time deterministic relative to
+  executed instructions and disables host real-time sleeping. SysTick/Timer0
+  counts are reproducible, but this is **not** a real-time measurement.
+
+### Automated harness
+
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File .\tools\test_qemu.ps1
+```
+
+Parameters:
+
+- `-Qemu <path>`: QEMU executable; default `qemu-system-arm` looked up on
+  `PATH`.
+- `-SkipBuild`: use the existing ELF in `-FirmwareDir` instead of running
+  `tools/build.ps1`.
+- `-FirmwareDir <dir>`: defaults to `target\firmware`.
+- `-TimeoutSeconds <n>`: timeout, default 30.
+
+What the harness does:
+
+1. Fails immediately with a clear message if the QEMU executable is not found.
+2. Builds the firmware with `tools/build.ps1` unless `-SkipBuild`.
+3. Runs `qemu-m3.elf` and requires exit code 0, `NANO-RX OPERATING SYSTEM`,
+   `Tests Failed : 0`, `System Status: READY`, and `QEMU-M3 RESULT: PASS`.
+
+**Status:** the script has been syntax-checked and run only far enough to
+confirm it reports the missing QEMU executable cleanly. It has not executed the
+image. When QEMU is available, run the harness and record QEMU version, command,
+output, exit code, and date.
+
+### Expected image behavior (not yet observed here)
+
+- Banner with architecture `ARM Cortex-M4F` and platform
+  `QEMU ARM MPS2 AN386 (Cortex-M4)`.
+- 6 kernel self-tests and 6 MPS2 platform self-tests pass.
+- `Tests Passed : 12`, `Tests Failed : 0`, `Tests Skipped: 0`,
+  `System Status: READY`.
+- Runtime diagnostics from the diagnostic task and final snapshot.
+- Scenario checks pass and `QEMU-M3 RESULT: PASS`, exit 0.
+
+## Host-side image verification
+
+`tests/verify_image.ps1` is a structural check on the host. `tools/build.ps1`
+runs it for `qemu-m3`.
+
+### Running directly
+
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File .\tests\verify_image.ps1 `
+  -Elf .\target\firmware\qemu-m3.elf `
+  -Bin .\target\firmware\qemu-m3.bin
+```
+
+Optional parameter:
+
+- `-ExpectedStackTop <hex>` overrides the MPS2 default (`0x20400000`).
+
+### Checks performed
+
+1. The flat binary contains at least the full vector table.
+2. Initial MSP equals the expected stack top.
+3. Reset and HardFault vectors are non-zero Thumb addresses in the code region.
+4. Core exception vectors (Reset, NMI, HardFault, MemManage, BusFault,
+   UsageFault, SVCall, PendSV, SysTick) are valid Thumb addresses in the code
+   region.
+5. Every non-zero vector among all 48 entries is a Thumb address in the code
+   region; zero reserved entries are allowed.
+6. `.vector_table` exists, starts at `0x0000_0000`, and is `0x00c0` bytes.
+7. Code sections (`.vector_table`, `.text`, `.rodata`, `.gnu.sgstubs`) fit
+   inside the 4 MiB code region at `0x0000_0000`.
+8. RAM sections (`.data`, `.bss`, `.uninit`) fit inside the 4 MiB RAM region at
+   `0x2000_0000`.
+9. `.data`'s load address (LMA) lies in the code region and is included when
+   computing the expected flat-binary length.
+10. The `.bin` length equals the span from the code base to the end of the
+   highest non-empty code-region section, including `.data`'s load image.
+11. The binary is no larger than the code region.
+
+The verifier also sums `.data` + `.bss` + `.uninit` and reports static RAM.
+Stack use (including task objects and executor tables) is not included.
+
+**What this does not verify:** the script does not execute instructions, does
+not emulate the Cortex-M4, does not check that UART0 prints, and does not check
+that SysTick/Timer0 interrupts fire. Host tests verify kernel logic with
+simulated time; neither replaces QEMU execution.
+
+## Repository conventions
+
+- `#![no_std]` everywhere in kernel/architecture/platform/firmware; no heap,
+  allocator, OS, HAL, or Embassy.
+- Hardware-independent kernel modules must not import MCU/PAC types, MPS2
+  register addresses, or Cortex-M registers; use `Platform`/`Clock` abstractions
+  and `core::fmt::Write`. The `kernel` crate is `#![forbid(unsafe_code)]`.
+  Architecture code stays in `arch/cortex-m` and is target-gated to bare-metal
+  ARM.
+- Keep the MPS2 platform and firmware free of STM32 peripheral addresses or PAC
+  types.
+- Unsafe code is limited to the boundaries listed in
+  [ARCHITECTURE.md](ARCHITECTURE.md). Every `unsafe` block needs an adjacent
+  `SAFETY:` comment explaining why it is sound.
+- Do not invent peripheral registers or addresses. Cite QEMU's `hw/arm/mps2.c`,
+  the CMSDK UART/Timer documentation, or Armv7-M documentation in comments.
+- Tasks must be cooperative: bounded `poll`, no busy-wait, no blocking calls.
+  No task code in interrupt handlers; ISRs only signal via `IrqSignal` and do
+  timer bookkeeping.
+- Run `cargo fmt --all -- --check`, `cargo test --workspace --locked`, host and
+  target clippy, and `tools/build.ps1` before considering a change complete.
+  Run `tools/test_qemu.ps1` when QEMU is available.
+- `target/` is ignored. Keep `Cargo.lock` and `rust-toolchain.toml` in sync
+  with dependency/toolchain changes.
+
+## Milestone 3 exit criteria
+
+Host-side implementation work is complete:
+
+1. The required release workspace build, 68 host tests, host clippy, fmt, and
+   target clippy pass.
+2. `qemu-m3` compiles and passes structural image verification against the MPS2
+   map.
+3. The QEMU regression harness is written.
+
+Outstanding acceptance verification (not performed in this environment):
+
+1. Run `tools/test_qemu.ps1` with QEMU installed and record the result of
+   `qemu-m3`.
+2. Confirm the MPS2 platform self-tests (VTOR/SP/FPU, critical section, memory
+   layout, UART0, SysTick, Timer0/NVIC) and the full scheduling/timer/
+   interrupt/sleep-wake/notification/idle scenario pass under QEMU.
+3. Record tool versions, commands, results, and any deviations.
+
+QEMU execution must be reported separately from host tests and target
+compilation. It has not been claimed as done.
+
+## Troubleshooting
+
+| Symptom | Likely cause / fix |
+| --- | --- |
+| `can't find crate for core` or target not installed | Run `rustup target add thumbv7em-none-eabihf`; verify `rustup show` reports the active target. |
+| `cargo build -p qemu-m3` says the binary is skipped | The firmware binary needs `--features firmware` and the thumb target; use `tools/build.ps1` or the explicit command in this document. |
+| `could not find link.x`, `memory.x`, or `device.x` errors | Ensure commands run from the repository root and `.cargo/config.toml` is present. `firmware/build.rs` copies `platforms/mps2-an386/{memory.x,device.x}`. |
+| QEMU script says `QEMU executable 'qemu-system-arm' was not found on PATH` | QEMU is not installed or not on `PATH`. Install QEMU later and pass `-Qemu <path to qemu-system-arm.exe>`, or add it to `PATH`. This is the expected result in the current environment. |
+| QEMU run does not exit or faults at `bkpt 0xAB` | Start QEMU with `-semihosting-config enable=on,target=native`; the firmware exits via semihosting. |
+| QEMU run shows wrong machine behavior | Use `-machine mps2-an386 -cpu cortex-m4`; the firmware is linked for the AN386 memory map and 32 external IRQs. |
+| `Missing llvm-objcopy` from a script | Run `rustup component add llvm-tools-preview` and re-run `rustup show`. |
+| PowerShell refuses to run a `.ps1` file | Use `powershell -NoProfile -ExecutionPolicy Bypass -File .\tools\build.ps1` (or the relevant script). |
+| `cargo build --locked` fails after editing a manifest | Update `Cargo.lock` deliberately, review the diff, and re-run checks. |
+
+## References
+
+- [README.md](README.md): project overview, where the firmware is, quick start,
+  QEMU command.
+- [ARCHITECTURE.md](ARCHITECTURE.md): layers, scheduling, diagnostics,
+  self-tests, fault reporting, boot sequence, QEMU scenario, unsafe inventory.
+- [BENCHMARKS.md](BENCHMARKS.md): measured size, section breakdown, hash, and
+  timing notes.
+- [MEMORY.md](MEMORY.md): MPS2 memory map, linker configuration, measured
+  RAM/Flash usage, vector table.
+- [tests/README.md](tests/README.md): host tests, firmware self-tests, image
+  verification, QEMU harness.

@@ -1,0 +1,18 @@
+[package]
+name = "cortex-m-arch"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[lib]
+name = "cortex_m_arch"
+test = false
+doctest = false
+bench = false
+
+# Architecture support is compiled only for bare-metal ARM targets. Host
+# workspace builds see an empty crate and do not pull in Cortex-M crates.
+[target.'cfg(all(target_arch = "arm", target_os = "none"))'.dependencies]
+cortex-m.workspace = true
+cortex-m-rt.workspace = true
+kernel.workspace = true

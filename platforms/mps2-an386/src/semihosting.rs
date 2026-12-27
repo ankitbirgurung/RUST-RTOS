@@ -1,0 +1,51 @@
+//! ARM semihosting exit for QEMU regression images.
+//!
+//! The Cortex-M `bkpt 0xAB` instruction is the ARM semihosting entry point.
+//! QEMU implements `SYS_EXIT` (0x18, success only) and `SYS_EXIT_EXTENDED`
+//! (0x20, carries an exit status) in `semihosting/arm-compat-semi.c`. The
+//! runner script must enable semihosting with
+//! `-semihosting-config enable=on,target=native`; without it the breakpoint
+//! escalates to a fault.
+//!
+//! This helper is used only by QEMU images. STM32 firmware never calls it.
+
+use core::arch::asm;
+
+const SYS_EXIT: u32 = 0x18;
+const SYS_EXIT_EXTENDED: u32 = 0x20;
+const ADP_STOPPED_APPLICATION_EXIT: u32 = 0x20026;
+
+/// Terminates the emulated run with the given exit status.
+///
+/// Status 0 uses the classic `SYS_EXIT` call with
+/// `ADP_Stopped_ApplicationExit`; any other status uses `SYS_EXIT_EXTENDED`
+/// with a two-word parameter block `[reason, status]`, which QEMU passes to
+/// `exit(status)`.
+pub fn exit(status: u32) -> ! {
+    // SAFETY: `bkpt 0xAB` with r0 = semihosting operation and r1 = argument is
+    // the documented ARM semihosting ABI for 32-bit Cortex-M. The parameter
+    // block for SYS_EXIT_EXTENDED is valid for the duration of the call.
+    unsafe {
+        if status == 0 {
+            asm!(
+                "bkpt 0xAB",
+                in("r0") SYS_EXIT,
+                in("r1") ADP_STOPPED_APPLICATION_EXIT,
+                options(nostack)
+            );
+        } else {
+            let block = [ADP_STOPPED_APPLICATION_EXIT, status];
+            asm!(
+                "bkpt 0xAB",
+                in("r0") SYS_EXIT_EXTENDED,
+                in("r1") block.as_ptr(),
+                options(nostack)
+            );
+        }
+    }
+
+    // QEMU exits the process; if semihosting returned unexpectedly, park.
+    loop {
+        cortex_m::asm::wfi();
+    }
+}

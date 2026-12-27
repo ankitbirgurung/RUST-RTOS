@@ -1,0 +1,15 @@
+[package]
+name = "mps2-an386"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[lib]
+name = "mps2_an386"
+test = false
+doctest = false
+bench = false
+
+[target.'cfg(all(target_arch = "arm", target_os = "none"))'.dependencies]
+cortex-m.workspace = true
+kernel.workspace = true

@@ -1,0 +1,217 @@
+# Tests and Verification
+
+The project has three host-side verification layers, one emulator harness that
+is written but not yet executed, and one firmware target:
+
+1. **Host runtime/unit tests** in `tests/runtime/` and `kernel` exercise the
+   hardware-independent kernel with a simulated clock and platform.
+2. **Firmware self-tests** in `kernel` and `platforms/mps2-an386` are real
+   startup tests compiled into `qemu-m3`. The kernel cases also run as a host
+   unit test; the MPS2 platform cases require MPS2 core registers, UART0,
+   SysTick, and Timer0/NVIC.
+3. **Host image verification** in `tests/verify_image.ps1` checks the structure
+   of `target/firmware/qemu-m3.{elf,bin}`.
+4. **QEMU regression harness** in `tools/test_qemu.ps1` runs
+   `target/firmware/qemu-m3.elf` and checks output and exit code. **It has not
+   been executed against QEMU in this environment** because QEMU is not
+   installed.
+
+## Host tests
+
+Run all workspace tests from the repository root:
+
+```powershell
+cargo test --workspace --locked
+```
+
+This runs **68 tests**: 32 unit tests inside `kernel` plus 36 integration tests
+in `tests/runtime/`. The integration package has no library or binary; it
+declares six test targets:
+
+| Test target | Focus |
+| --- | --- |
+| `tests/runtime/tests/diagnostics_tests.rs` | Public-API diagnostics snapshots: self-test summary storage, read-only snapshots, task states/counts, scheduler/poll/idle/timer/notification counters, `FaultCode` classification, fatal-fault retention, and preservation of the self-test summary. |
+| `tests/runtime/tests/executor_tests.rs` | Round-robin order, cooperative yield, completed tasks, empty executor, idle until a sleep deadline, idle waking on an interrupt-safe signal, `run()` returning after all tasks complete. |
+| `tests/runtime/tests/task_tests.rs` | Task registration and unique IDs, capacity exhaustion, zero capacity, completed slots not reused, and state transitions for yield/sleep/wait/complete. |
+| `tests/runtime/tests/notification_tests.rs` | Notification delivery, coalescing, pending notification preserved across sleep, notification during sleep via `IrqSignal`, pending notification satisfying a wait, simultaneous notifications, and rejected notifications to completed tasks. |
+| `tests/runtime/tests/sleep_wake_tests.rs` | Exact deadline expiry, simultaneous sleeping wake-ups in round-robin order, mixed timer/notification wake-ups, idle with only waiting tasks, zero-tick sleep as yield, and deadline anchored at action application rather than poll start. |
+| `tests/runtime/tests/timer_tests.rs` | Tick/ms conversion and saturation, `MAX_SLEEP_TICKS` clamp, wraparound-safe deadline arithmetic, a full sleep across the `u32` wrap, the exact-deadline boundary, mixed long/short deadlines, `MAX_SLEEP_TICKS`/`2^31`/`u32::MAX` boundary clamping, and a `2^31`-tick sleep request clamped through the executor. |
+
+The 32 `kernel` unit tests are:
+
+| Module | Count | Focus |
+| --- | ---: | --- |
+| `kernel::diag::tests` | 9 | Error-code round trips/severity, `FaultCode` round trips/mapping/severity, fatal-error promotion to fault fields, diagnostics error and fault recording, task-state snapshots, read-only snapshots with self-test summary, runtime counter reset preserving errors/faults/self-tests, boot banner identity, diagnostics report formatting. |
+| `kernel::selftest::tests` | 10 | Report counts/readiness, required vs optional skips, no-pass degradation, overflow as failure, runner output, `SelfTestRunner` reporting, `READY`/`DEGRADED`/`FAULT` status mapping, and `KERNEL_CASES` passing/repeatability on the host. |
+| `kernel::scheduler::tests` | 8 | Running state until apply, no double selection, capacity exhaustion, invalid slot/state errors, zero-tick sleep as yield, pending notification preserved across sleep, oversized sleep clamping and deadline ordering. |
+| `kernel::time::tests` | 5 | Tick units, clamping to `MAX_SLEEP_TICKS`, wraparound ordering, exact deadline, maximum sleep not immediately expired. |
+
+`tests/runtime/tests/common/mod.rs` provides:
+
+- `SimClock`: a deterministic simulated monotonic tick counter. Clones share
+  the same counter, so a test can keep one handle for assertions and move
+  another into the simulated interrupt callback.
+- `TestPlatform`: counts critical sections, records the `next_deadline`
+  argument of every idle wait, and invokes an optional `on_wait` callback on
+  each idle wait. The callback plays the role of an interrupt source: it can
+  advance `SimClock`, call `IrqSignal::notify`, or both. It must not poll tasks.
+
+Tests are single-threaded and deterministic; no test sleeps on wall-clock time.
+A test that calls `Executor::step` while all tasks are blocked must install an
+`on_wait` callback that makes progress, because the executor otherwise enters
+idle waiting for an interrupt (the correct firmware behavior).
+
+The host tests verify kernel logic only. They do not verify Cortex-M exception
+entry/exit, PRIMASK save/restore, `WFI`, NVIC, SysTick/Timer0 registers, UART0,
+fault handlers, or semihosting.
+
+## Firmware startup self-tests
+
+The self-test framework is `kernel::selftest` (`SelfTestId`, `SelfTestStatus`,
+`SelfTestResult`, `SelfTestReport`, `SelfTestRunner`; see
+[ARCHITECTURE.md](../ARCHITECTURE.md#self-tests)). The report prints
+`Tests Passed`, `Tests Failed`, and `System Status` as `READY`, `DEGRADED`, or
+`FAULT`. A boot is `READY` only when at least one test ran, nothing failed, the
+fixed 16-entry report did not overflow, and no required test was skipped. A
+failure or overflow prints `FAULT`; no passes or a required skip prints
+`DEGRADED`. In either non-`READY` case the scheduler is not started.
+
+### Kernel cases (`KERNEL_CASES`)
+
+Run on the MPS2 target; also run by
+`kernel::selftest::tests::kernel_cases_pass_on_host`.
+
+| Case | Focus |
+| --- | --- |
+| `kernel.empty_executor` | Empty executor returns `NoTasks`, no idle wait. |
+| `kernel.task_lifecycle` | Registration IDs, capacity full, round-robin polls, completion, `AllComplete`, completed slots not reused. |
+| `kernel.round_robin` | Three yielding tasks run `[0, 1, 2, 0, 1, 2]` with no idle wait. |
+| `kernel.notifications` | `IrqSignal` wake, coalescing, thread-context notify, rejected notification for empty slot. |
+| `kernel.sleep_semantics` | Zero-tick sleep yields; pending notification does not veto sleep, is preserved, and is consumed after waking. |
+| `kernel.sleep_clamp` | `u32::MAX` sleep clamps to `MAX_SLEEP_TICKS` and wakes at the clamped deadline. |
+
+### MPS2 platform cases (`mps2_an386::selftest::CASES`)
+
+Run by `qemu-m3` after the kernel cases. They touch real core registers, UART0,
+SysTick, and Timer0/NVIC.
+
+| Case | Focus |
+| --- | --- |
+| `arch.vtor_stack_fpu` | VTOR equals linked vector table, 128-byte aligned, in code region; MSP within RAM; FPU CP10/CP11 full access. |
+| `arch.critical_section` | PRIMASK clear on entry, nested critical sections, restore preserves an already-masked state. |
+| `memory.layout` | `_stack_start`, `__sidata`/`__sdata`/`__edata`/`__sbss`/`__ebss` ranges and ordering, >= 1 KiB stack headroom, vector table SP word, Reset vector, VTOR at code base. |
+| `platform.uart` | UART0 TX_EN/RX_EN set, BAUDDIV >= 16. |
+| `timer.systick` | SysTick ENABLE/TICKINT/CLKSOURCE, reload value, real SysTick interrupt advances time by at least 3 ticks. |
+| `interrupt.timer0_nvic` | Timer0 IRQ 8 is held pending while PRIMASK is set, then delivered exactly once after unmasking; handler clears the source; status not stuck. |
+
+`qemu-m3` runs all 12 cases (6 kernel + 6 MPS2) and checks the report is 12
+passed, 0 failed, 0 skipped.
+
+## Host-side image verification
+
+`tests/verify_image.ps1` is a structural check on the generated firmware image.
+It is a guard against linker-map, vector-table, and packaging mistakes; it is
+not a substitute for QEMU.
+
+### Running
+
+Build and verify the image:
+
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File .\tools\build.ps1
+```
+
+Or run the verifier directly:
+
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File .\tests\verify_image.ps1 `
+  -Elf .\target\firmware\qemu-m3.elf `
+  -Bin .\target\firmware\qemu-m3.bin
+```
+
+Optional parameter:
+
+- `-ExpectedStackTop <hex>` overrides the MPS2 default (`0x20400000`).
+
+The script exits with a non-zero status and a `FAIL:` message on the first
+failed check. On success it prints `PASS` lines for the vector table, flash
+image, static RAM sections, and ELF section bounds.
+
+### Platform expectations
+
+| Property | `mps2-an386` |
+| --- | --- |
+| Code base / size | `0x0000_0000` / 4 MiB |
+| RAM base / size | `0x2000_0000` / 4 MiB |
+| External IRQs | 32 |
+| Vector table entries | 48 |
+| `.vector_table` size | `0x00c0` |
+| Default initial MSP | `0x2040_0000` |
+
+The map is explicit data in the script, not inferred from the ELF, so a wrong
+`memory.x` or a stray address fails verification.
+
+### What is checked
+
+1. The flat binary contains at least the full vector table.
+2. Word 0 (initial MSP) equals the expected stack top.
+3. Reset and HardFault vectors are non-zero Thumb addresses in the code region.
+4. Core exception vectors (Reset, NMI, HardFault, MemManage, BusFault,
+   UsageFault, SVCall, PendSV, SysTick) are non-zero Thumb addresses in the
+   code region.
+5. Every non-zero vector among all 48 entries is a Thumb address in the code
+   region. Zero entries for reserved vectors are allowed.
+6. `.vector_table` exists, starts at `0x0000_0000`, and has size `0x00c0`.
+7. Code sections (`.vector_table`, `.text`, `.rodata`, `.gnu.sgstubs`) fit in
+   the 4 MiB code region.
+8. RAM sections (`.data`, `.bss`, `.uninit`) fit in the 4 MiB RAM region.
+9. `.data`'s load address (LMA) lies in the code region.
+10. The `.bin` length equals the span from the code base to the end of the
+    highest non-empty code-region section, including `.data`'s load image.
+11. The binary is no larger than the code region.
+
+The verifier sums `.data` + `.bss` + `.uninit` and reports it as static RAM.
+Stack use (including task objects, executor tables, and call frames) is not
+included because it is not known statically. The script accepts both the
+5-column and 6-column forms of `llvm-objdump -h` output.
+
+### What is not checked
+
+- No instruction is executed, so a valid-looking image can still fail at
+  runtime.
+- The Cortex-M4 reset sequence, FPU enable, `WFI`, SysTick, Timer0/NVIC, and
+  exception behavior are not emulated.
+- UART0 output is not produced or checked.
+- Stack depth, interrupt latency, and timing are not measured.
+- Fault handlers and semihosting exit are not executed.
+- QEMU was not used.
+
+## QEMU regression harness
+
+`tools/test_qemu.ps1` is the automated MPS2 regression harness. It requires
+`qemu-system-arm` on `PATH` or passed with `-Qemu <path>`.
+
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File .\tools\test_qemu.ps1
+```
+
+Options: `-Qemu <path>`, `-SkipBuild`, `-FirmwareDir <dir>` (default
+`target\firmware`), `-TimeoutSeconds <n>` (default 30).
+
+The harness runs the firmware ELF with:
+
+```text
+qemu-system-arm -machine mps2-an386 -cpu cortex-m4 -display none -serial stdio
+  -monitor none -semihosting-config enable=on,target=native
+  -icount shift=0,sleep=off -kernel target\firmware\qemu-m3.elf
+```
+
+| Image | Expected result | Checks |
+| --- | --- | --- |
+| `qemu-m3.elf` | Exit 0 | Output contains `NANO-RX OPERATING SYSTEM`, `Tests Failed : 0`, `System Status: READY`, and `QEMU-M3 RESULT: PASS`. |
+
+**Current status:** QEMU is not installed in this environment, so the harness
+has been syntax-checked and run only far enough to confirm it reports the
+missing executable cleanly. It has not run the image. See
+[DEVELOPMENT.md](../DEVELOPMENT.md#qemu-regression) for the exact command, flags,
+and expected output.

@@ -1,0 +1,29 @@
+#![cfg_attr(not(test), no_std)]
+#![forbid(unsafe_code)]
+//! NANO-RX kernel.
+//!
+//! The kernel is hardware-independent: static cooperative tasks, a
+//! round-robin executor, notifications, deadline-based sleep, a monotonic clock
+//! interface, structured diagnostics, and a self-test framework. It contains no
+//! `unsafe` code and no MCU/PAC or Cortex-M dependencies. Architecture and
+//! platform support live in separate crates (`cortex-m-arch` and
+//! `platforms/mps2-an386`); host tests exercise these modules directly.
+
+pub mod diag;
+pub mod executor;
+pub mod notification;
+pub mod platform;
+pub mod scheduler;
+pub mod selftest;
+pub mod task;
+pub mod time;
+
+pub use diag::{
+    BootIdentity, Diagnostics, DiagnosticsSnapshot, ErrorCode, FaultCode, KernelError,
+    RuntimeDiagnostics, SelfTestSummary, Severity, DIAGNOSTICS,
+};
+pub use executor::{Executor, RegisterError, StepOutcome};
+pub use notification::IrqSignal;
+pub use platform::Platform;
+pub use task::{Task, TaskAction, TaskContext, TaskId, TaskState};
+pub use time::{Clock, Tick};

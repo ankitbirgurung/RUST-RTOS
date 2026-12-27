@@ -1,0 +1,413 @@
+# NANO-RX Architecture (Milestone 3)
+
+## Purpose and scope
+
+NANO-RX is a minimal `#![no_std]` cooperative RTOS. The repository contains one
+firmware target, `qemu-m3`, built for the QEMU **MPS2 AN386** machine (an Arm
+Cortex-M4 board model, not an x86 386). The earlier STM32F446RE examples,
+hardware crate, and auxiliary test images were removed so there is a single
+firmware to build, run, and track.
+
+Milestone 3 provides:
+
+1. A hardware-independent `kernel` crate with no `unsafe`, no heap, and no
+   MCU/PAC dependencies.
+2. A separate `cortex-m-arch` crate (`arch/cortex-m`) that owns all Cortex-M
+   architecture code: VTOR setup, critical sections, `WFI`, fault capture,
+   panic handling, and trampolines.
+3. A separate `platforms/mps2-an386` crate with its own linker map, vector
+   table, UART0, SysTick, Timer0, semihosting exit, and platform self-tests.
+4. Corrected kernel sleep/notification semantics, including `MAX_SLEEP_TICKS`
+   clamping and apply-time sleep deadlines.
+5. Structured diagnostics: `ErrorCode`, `FaultCode`, `KernelError`, read-only
+   `RuntimeDiagnostics` snapshots, and a global `DIAGNOSTICS` block.
+6. A non-destructive, fixed-capacity self-test framework (`SelfTestRunner`) with
+   real kernel and MPS2 platform tests.
+7. Structured `[FAULT]` and `[PANIC]` reporting with semihosting exit.
+
+Milestone 3 does **not** include preemptive scheduling, per-task stacks,
+context switching, priorities, SMP, dynamic allocation, filesystems,
+networking, a bootloader, or motor control.
+
+**Verification status:** host tests, target compilation, and host-side image
+verification pass. The image has **not** been executed in QEMU in this
+environment because `qemu-system-arm` is not installed.
+
+## Layers
+
+| Layer | Crate / module | Hardware-independent? | Responsibility |
+| --- | --- | --- | --- |
+| Kernel core | `kernel::{task, time, platform, notification, scheduler, executor, diag, selftest}` | Yes | Tasks, scheduling, sleep/wake, notifications, diagnostics, self-tests. |
+| Cortex-M architecture | `cortex_m_arch::{boot, interrupt, idle, fault}` in `arch/cortex-m` | No (bare-metal ARM only) | VTOR setup, PRIMASK critical sections, `WFI`, fault/panic capture, panic handler, trampolines. |
+| MPS2 platform | `mps2_an386::{uart, timer, timer0, semihosting, selftest, ...}` in `platforms/mps2-an386` | No | Linker map, vector table, UART0, SysTick, Timer0, semihosting, platform self-tests. |
+| Firmware | `firmware/` (`qemu_m3`, binary `qemu-m3`) | No | Boot preparation, self-test assembly, six-task scenario, final checks and exit. |
+
+Separation rules:
+
+- `kernel` compiles with `#![forbid(unsafe_code)]` and has no `cortex-m`,
+  `cortex-m-rt`, STM32 PAC, or MPS2 register dependencies. It reaches hardware
+  only through `Platform`, `Clock`, and `core::fmt::Write`.
+- `cortex-m-arch` is compiled only for `target_arch = "arm"` and
+  `target_os = "none"`. It contains no board peripheral addresses.
+- `mps2-an386` is compiled only for bare-metal ARM. It defines the MPS2 memory
+  map, 48-entry vector table, CMSDK UART0/Timer0, SysTick timebase, and
+  semihosting exit.
+- `firmware` contains only the QEMU image. There are no other firmware
+  binaries.
+
+## Cooperative round-robin scheduling
+
+`Executor<'a, const N: usize>` owns a fixed `Scheduler<'a, N>` containing
+`[TaskSlot<'a>; N]`. Each slot holds an optional `&'a mut dyn Task`, a
+`TaskState`, a deadline tick, and a one-bit notification flag. There is no heap
+and no dynamic task creation.
+
+Registration assigns IDs in registration order (`TaskId(0)`, `TaskId(1)`, ...).
+When all `N` slots are occupied, `register` returns `Err(RegisterError::Full)`
+without changing state. Completed slots are never reclaimed.
+
+`Executor::step` returns:
+
+- `StepOutcome::Ran(TaskId)` — one task was polled.
+- `StepOutcome::NoTasks` — no tasks are registered.
+- `StepOutcome::AllComplete` — at least one task is registered and all are
+  complete.
+- `StepOutcome::KernelError(KernelError)` — a scheduler invariant failed. The
+  error is recorded in `DIAGNOSTICS` and returned; it is never silently ignored.
+
+A scheduling pass:
+
+1. Enters a critical section, drains ISR mailbox notifications, and updates
+   diagnostics.
+2. Reads `clock.now()`, updates timer diagnostics, and wakes sleeping tasks
+   whose deadline has been reached.
+3. Selects the next `Ready` task in round-robin order, marks it `Running`, and
+   updates task diagnostics.
+4. Leaves the critical section and calls `Task::poll` outside interrupt
+   context.
+5. Re-enters the critical section and applies the returned `TaskAction` through
+   the scheduler.
+6. If no task is ready but active tasks remain, enters idle with `WFI` (or the
+   platform equivalent), rechecking readiness and wake signals to avoid lost
+   wakeups.
+
+### Task actions
+
+- `Yield`: the task becomes `Ready` for its next round-robin turn.
+- `Sleep { ticks }`: clamped to `MAX_SLEEP_TICKS` (`i32::MAX as u32 =
+  0x7FFF_FFFF`); the deadline is anchored when the action is applied.
+  `ticks == 0` behaves as `Yield`. A pending notification does not veto the
+  sleep; it is preserved.
+- `WaitNotification`: consumes a pending notification and stays `Ready`, or
+  enters `Waiting` until notified.
+- `Complete`: clears deadline and notification state and enters `Completed`.
+
+`MAX_SLEEP_TICKS` ensures signed-difference deadline comparisons cannot be
+broken by a sleep of `2^31` ticks or more. `ms_to_ticks`, `deadline_after`,
+`clamp_sleep_ticks`, and scheduler application all enforce the bound.
+
+### Notifications
+
+`IrqSignal<N>` is an atomic, interrupt-safe mailbox of one pending bit per task.
+ISRs call only `IrqSignal::notify(TaskId)`; they never touch the executor or
+task objects. Multiple notifications coalesce into one pending flag.
+
+- A notification to `Waiting` or `Sleeping` wakes the task (`Ready`).
+- A notification to `Ready` or `Running` only sets the pending flag.
+- A pending notification is consumed by `TaskContext::take_notification()` or
+  by an immediately satisfied `WaitNotification`.
+- Notifications to empty or completed slots are rejected.
+
+## Diagnostics and fault model
+
+`kernel::diag` provides:
+
+- **`ErrorCode`** (`#[repr(u16)]`): detailed codes grouped as architecture
+  (`0x01xx`), memory (`0x02xx`), task (`0x03xx`), scheduler (`0x04xx`), timer
+  (`0x05xx`), interrupt (`0x06xx`), notification (`0x07xx`), platform
+  (`0x08xx`), and fault/panic (`0x09xx`).
+- **`FaultCode`** (`#[repr(u16)]`): high-level category:
+  - `HardFault` (`0x0001`, fatal)
+  - `InvalidTaskState` (`0x0002`, recoverable)
+  - `SchedulerFailure` (`0x0003`, fatal)
+  - `TimerFailure` (`0x0004`, fatal)
+  - `StackOverflow` (`0x0005`, fatal)
+  - `PoolExhausted` (`0x0006`, recoverable)
+  - `PlatformInitFailure` (`0x0007`, fatal)
+- **`KernelError { code, detail }`** with `severity()`, `fault_code()`,
+  `is_fatal()`, and `is_recoverable()`. Severity is consistent with the mapped
+  `FaultCode`.
+- **Fault recording:** `record_error` updates the general error fields and, if
+  the error is fatal, also updates the fault fields. Recoverable errors never
+  overwrite the last fatal fault. `record_fault` always records a fatal fault,
+  falling back to `FaultCode::HardFault` if the detailed code has no mapping.
+- **Boot identification:** `AUTHOR`, `RELEASE_YEAR`, `KERNEL_VERSION`,
+  `BUILD_ID`, and `write_boot_banner`.
+- **`Diagnostics` / `DIAGNOSTICS`:** a global atomic block tracking scheduler
+  steps, task polls, idle waits, notifications delivered, error count, last
+  error, last fault code/error/detail, self-test summary, task count, current
+  and last task, timer ticks, pending notifications, and up to 32 encoded task
+  states.
+- **`RuntimeDiagnostics`** (alias `DiagnosticsSnapshot`): a read-only snapshot
+  returned by `DIAGNOSTICS.snapshot()`. It exposes `uptime_ticks`,
+  `timer_ticks`, `scheduler_steps`, `task_polls`, `idle_waits` (and
+  `idle_wait_count()`), `notifications_delivered`, `pending_notifications`,
+  `error_count`, `last_error`, `last_fault_code`, `last_fault`, `task_count`,
+  `current_task`, `last_task`, task states, and the stored self-test summary
+  (`selftest: SelfTestSummary` plus flat `selftest_*` mirrors).
+  `snapshot()` only loads atomics and never mutates scheduler or task state.
+- **`write_diagnostics_report`:** prints uptime, task state, scheduler/poll/idle
+  counters, timer ticks, notifications, errors, last error, last fault code,
+  last fault, and self-test summary.
+- **`reset_runtime_counters()`:** clears activity counters and task states after
+  startup self-tests while preserving errors, faults, and the self-test summary.
+
+## Self-tests
+
+`kernel::selftest` provides a non-destructive, fixed-capacity framework:
+
+- **`SelfTestId`**: stable identifier (`SelfTestId::new("...")`, `as_str()` /
+  `name()`) with constants for the kernel cases.
+- **`SelfTestCase { id, run, required }`**: required and optional constructors.
+  Any failure prevents readiness; a skipped required test prevents readiness;
+  a skipped optional test is tolerated.
+- **`TestOutcome`**: `Passed`, `Failed { code, detail }`, or `Skipped`.
+- **`SelfTestStatus`**: `Passed`, `Failed`, or `Skipped` (`TestStatus` alias).
+- **`SelfTestResult { id, status, required, code, detail }`** (`TestRecord`
+  alias).
+- **`SelfTestReport`**: stores at most `MAX_SELFTESTS = 16` results in a fixed
+  array. Overflow is counted as a failure. `status()` returns:
+  - `SystemStatus::Fault` for any failure or overflow;
+  - `SystemStatus::Degraded` for an empty report, no passes, or a skipped
+    required test;
+  - `SystemStatus::Ready` otherwise.
+  `ready()` is true only for `Ready`.
+- **`SelfTestRunner`**: owns the report and runs cases without exposing the live
+  executor or scheduler to tests. `runner.run(cases, console)` (or the free
+  `run` function) prints `[PASS]`, `[FAIL]` with code/detail, or `[SKIP]`, then
+  prints `Tests Passed`, `Tests Failed`, `Tests Skipped`, and
+  `System Status: READY|DEGRADED|FAULT`, and stores the summary in
+  `DIAGNOSTICS`.
+
+Each kernel case creates its own scratch executor, clock, and platform, so
+running the suite does not touch the application scheduler.
+
+### Kernel cases (`KERNEL_CASES`)
+
+| Case | What it verifies |
+| --- | --- |
+| `kernel.empty_executor` | Empty executor returns `NoTasks` without idling. |
+| `kernel.task_lifecycle` | Registration order, capacity exhaustion, round-robin polling, completion, `AllComplete`, completed slots not reused. |
+| `kernel.round_robin` | Three yielding tasks run in `[0, 1, 2, 0, 1, 2]` order with no idle wait. |
+| `kernel.notifications` | `IrqSignal` wake, coalescing, thread-context notify, rejected notification for an empty slot. |
+| `kernel.sleep_semantics` | Zero-tick sleep yields; a pending notification does not veto sleep, is preserved, and is consumed after waking. |
+| `kernel.sleep_clamp` | `u32::MAX` sleep clamps to `MAX_SLEEP_TICKS` and wakes at the clamped deadline. |
+
+### MPS2 platform cases (`mps2_an386::selftest::CASES`)
+
+| Case | What it verifies |
+| --- | --- |
+| `arch.vtor_stack_fpu` | VTOR equals the linked vector table, is 128-byte aligned, and lies in the code region; MSP is within RAM; FPU CP10/CP11 have full access. |
+| `arch.critical_section` | PRIMASK is clear on entry; nested critical sections mask and restore correctly, including an already-masked state. |
+| `memory.layout` | Linker symbols and section ordering are valid; at least 1 KiB remains before the stack; vector table SP/Reset entries and VTOR are correct. |
+| `platform.uart` | UART0 TX_EN/RX_EN are set and `BAUDDIV >= 16`. |
+| `timer.systick` | SysTick ENABLE/TICKINT/CLKSOURCE are set, reload matches, and a real SysTick interrupt advances time by at least 3 ticks. |
+| `interrupt.timer0_nvic` | Timer0 IRQ 8 stays pending while PRIMASK is set, is delivered exactly once after unmasking, and the handler clears the source. |
+
+`qemu-m3` runs all 12 cases (6 kernel + 6 MPS2) and requires 12 passed, 0
+failed, 0 skipped.
+
+## Fault and panic reporting
+
+`cortex_m_arch::boot::init()` enables configurable faults by setting
+`SCB.SHCSR` bits `MEMFAULTENA` (16), `BUSFAULTENA` (17), and `USGFAULTENA` (18),
+so `MemManage`, `BusFault`, and `UsageFault` report their own exception names
+instead of escalating to `HardFault`.
+
+Each fatal exception handler captures `CFSR`, `HFSR`, `MMFAR`, `BFAR`, `SHCSR`,
+and the stacked exception frame (`R0`, `R1`, `R2`, `R3`, `R12`, `LR`, `PC`,
+`xPSR`). `FaultInfo::write_to` prints:
+
+```text
+[FAULT]
+Exception      : <HardFault|MemManage|BusFault|UsageFault>
+Fault code     : <FaultCode> (0xNNNN)
+Code           : <ErrorCode> (0xNNNN)
+Stacked PC     : 0x........
+Stacked LR     : 0x........
+Stacked xPSR   : 0x........
+R0             : 0x........  R1 : 0x........
+R2             : 0x........  R3 : 0x........
+R12            : 0x........
+CFSR           : 0x........
+HFSR           : 0x........
+MMFAR          : 0x........
+BFAR           : 0x........
+SHCSR          : 0x........
+```
+
+`write_panic_report` prints `[PANIC]`, the source location when available, and
+the panic message.
+
+`cortex-m-rt` only allows the stacked-frame argument on `HardFault`. The
+`MemManage`, `BusFault`, and `UsageFault` vectors are therefore `global_asm!`
+trampolines that select MSP or PSP from `EXC_RETURN`, pass the stacked frame to
+Rust handlers, and report. `HardFault` uses `cortex-m-rt`'s `trampoline = true`.
+
+Firmware installs three hooks in `cortex_m_arch::fault`:
+
+- `set_fault_reporter(fn(&FaultInfo))`
+- `set_panic_reporter(fn(&PanicInfo<'_>))`
+- `set_fatal_exit(fn(u32) -> !)`
+
+Each fatal path records the fault in `DIAGNOSTICS` via `record_fault`, calls the
+installed reporter, and then calls the fatal-exit hook with status 1. If no
+exit hook is installed or the hook returns, the core parks in `WFI`. The
+`qemu-m3` firmware installs `mps2_an386::semihosting::exit`, which propagates
+the exit status to QEMU.
+
+## Boot sequence (`qemu-m3`)
+
+| Stage | Behavior |
+| --- | --- |
+| 1. Reset | `cortex-m-rt` copies `.data` from its load image to RAM, zeroes `.bss`, enables the FPU, and calls `main`. |
+| 2. Architecture | `cortex_m_arch::boot::init()` takes core peripherals, writes VTOR with `__vector_table` plus `DSB`/`ISB`, enables configurable faults, returns core peripherals. |
+| 3. Console and hooks | UART0 is initialized, fault/panic reporters and semihosting exit are installed, and the boot banner is printed. |
+| 4. Timebase and self-tests | SysTick starts at 1 ms; the 6 kernel + 6 MPS2 platform cases run. |
+| 5. Readiness gate | `report.ready()` must be true. Otherwise the report has printed `System Status: FAULT` or `DEGRADED`; `BOOT FAILED` is printed and QEMU exits 1 without starting the scheduler. |
+| 6. Diagnostics reset | `DIAGNOSTICS.reset_runtime_counters()` clears activity counters and task states while keeping the self-test summary. |
+| 7. Scenario | SysTick restarts at tick 0; six tasks run the cooperative scenario; final diagnostics and checks are printed; `QEMU-M3 RESULT: PASS`/`FAIL` and exit 0/1. |
+| 8. Fatal error | Structured `[FAULT]`/`[PANIC]` report, diagnostics record, then semihosting nonzero exit. Never returns. |
+
+## MPS2 AN386 platform details
+
+- **Memory:** `platforms/mps2-an386/memory.x`: `FLASH` 4 MiB at `0x0000_0000`
+  (ZBT SSRAM1), `RAM` 4 MiB at `0x2000_0000` (ZBT SSRAM2&3). Initial MSP is
+  `0x2040_0000`.
+- **Vector table:** 16 core exceptions + 32 external interrupts = 48 entries
+  (`0x00c0` bytes). `device.x` supplies weak handler aliases;
+  `src/vectors.rs` defines `__INTERRUPTS`; `src/interrupt.rs` declares handler
+  names. IRQ 8 is `TIMER0`.
+- **UART0:** base `0x4000_4000`; `DATA` at `0x00`, `STATE` at `0x04`
+  (`TXFULL` bit 0), `CTRL` at `0x08` (`TX_EN` bit 0, `RX_EN` bit 1),
+  `BAUDDIV` at `0x10` (minimum 16). `init()` writes `BAUDDIV = 16` and
+  `CTRL = TX_EN | RX_EN`; TX polls `TXFULL` and writes `DATA`. RX is enabled but
+  unused. `\n` expands to `\r\n`.
+- **SysTick:** 25 MHz processor clock, `SYST_RVR = 24_999`, 1 ms tick.
+- **Timer0:** base `0x4000_0000`; `CTRL` at `0x00` (`EN` bit 0, `IRQEN` bit 3),
+  `VALUE` at `0x04`, `RELOAD` at `0x08`, `INTSTATUS` at `0x0C` (IRQ bit 0),
+  `INTCLEAR` at `0x10`. The self-test uses `reload = 2_500`.
+- **Semihosting:** `bkpt 0xAB` with `SYS_EXIT` (0x18) for status 0 and
+  `SYS_EXIT_EXTENDED` (0x20) with `[0x20026, status]` for nonzero status. QEMU
+  must be started with semihosting enabled.
+- **Constants:** `ARCHITECTURE_NAME = "ARM Cortex-M4F"`,
+  `PLATFORM_NAME = "QEMU ARM MPS2 AN386 (Cortex-M4)"`.
+
+### `qemu-m3` scenario
+
+The scenario registers six tasks in `Executor::<8>`:
+
+| Task | ID | Behavior |
+| --- | --- | --- |
+| `OrderTask` A | 0 | Logs `0`, yields, logs `0`, completes. |
+| `OrderTask` B | 1 | Logs `1`, yields, logs `1`, completes. |
+| `SleepScenarioTask` | 2 | Records start tick, sleeps 5 ticks, records wake tick, completes. |
+| `PendingSleepTask` | 3 | Receives a thread-context notification before first poll; ignores it and sleeps 5 ticks; after waking confirms `has_notification()` and consumes it, then completes. |
+| `NotifyWaitTask` | 4 | Waits for SysTick-posted notifications, consumes each, completes after 3. |
+| `DiagnosticsTask` | 5 | Prints a runtime diagnostics snapshot from task context, then completes. |
+
+`SysTick` advances time and, while `SCENARIO_ACTIVE` is true, posts a
+notification to task 4 every 2 ticks. `TIMER0` calls
+`mps2_an386::selftest::timer0_isr()`, which stops Timer0, clears the interrupt,
+and records delivery.
+
+The scenario verifies:
+
+- no kernel error and zero diagnostics errors/faults;
+- poll order `[0, 1, 0, 1]`;
+- sleep delta in `5..=6` ticks (apply-time deadline allows one tick);
+- the pending notification was preserved across sleep and consumed;
+- exactly 3 notifications reached task 4;
+- all six tasks are `Completed`;
+- diagnostics activity counters, task count 6, pending notifications 0;
+- the self-test summary is preserved after `reset_runtime_counters` (12 passed,
+  0 failed, 0 skipped).
+
+Only if every check passes does it print `QEMU-M3 RESULT: PASS` and exit 0;
+otherwise it prints `QEMU-M3 RESULT: FAIL (stage N)` and exits 1.
+
+## Unsafe inventory
+
+The `kernel` crate has **no `unsafe`** and enforces this with
+`#![forbid(unsafe_code)]`. Every `unsafe` block in the workspace has an adjacent
+safety comment.
+
+| Location | Unsafe operation | Why it is sound / boundary |
+| --- | --- | --- |
+| `arch/cortex-m/src/lib.rs` | `unsafe fn set_vector_table` writing `SCB.VTOR` | Single architecture boundary for VTOR. Caller passes a valid, 128-byte-aligned, persistent vector table before interrupts are enabled. |
+| `arch/cortex-m/src/boot.rs` | `Peripherals::steal()`; calling `set_vector_table` with `&__vector_table` | `boot::init` runs once at startup before any other code takes core peripherals; `__vector_table` is supplied by `link.x` at the platform code base, aligned, and persistent. |
+| `arch/cortex-m/src/fault.rs` | `SHCSR` write in `enable_configurable_faults`; `transmute` of stored reporter/exit hook pointers; `&*SCB::PTR` reads; `HardFault` `unsafe fn`; `global_asm!` trampolines | Called once at boot before interrupts; only the three enable bits are set. Hooks are stored only as valid function pointers and read with acquire ordering. SCB is a fixed core peripheral and only status registers are read. Trampolines only pass the stacked frame to Rust. |
+| `platforms/mps2-an386/src/lib.rs` | `unsafe impl InterruptNumber for Interrupt` | `Interrupt` is a fieldless enum of distinct MPS2 external interrupt numbers; `Timer0 = 8` matches QEMU's wiring. |
+| `platforms/mps2-an386/src/uart.rs` | Volatile MMIO reads/writes to UART0 | Fixed MPS2 AN386 peripheral at documented offsets; TX writes only after `TXFULL` clears. |
+| `platforms/mps2-an386/src/timer.rs` | Volatile reads of `SYST_CSR`/`SYST_RVR`/`SYST_CVR` for self-tests | Fixed core peripheral registers, read-only. |
+| `platforms/mps2-an386/src/timer0.rs` | Volatile MMIO reads/writes to Timer0 | Fixed MPS2 AN386 peripheral at documented offsets; control/clear registers only. |
+| `platforms/mps2-an386/src/semihosting.rs` | `bkpt 0xAB` semihosting call with `SYS_EXIT`/`SYS_EXIT_EXTENDED` | Documented 32-bit Cortex-M semihosting ABI; parameter block is valid for the call; used only by the QEMU firmware. |
+| `platforms/mps2-an386/src/selftest.rs` | `&*SCB::PTR` reads; `interrupt::free`/`disable`/`enable`; volatile vector-table reads; `NVIC::unmask` | Self-tests own the tested state and restore `PRIMASK`/NVIC mask before returning; SCB and vector table are fixed readable core/memory locations. |
+| `platforms/mps2-an386/src/vectors.rs` | `unsafe extern "C" fn()` in the `Vector` union | Standard Cortex-M vector table representation; handlers are provided by `device.x` aliases or firmware overrides. |
+
+## Dependencies and Cargo layout
+
+| Dependency | Version | Role |
+| --- | --- | --- |
+| `kernel` | local | Hardware-independent, zero-unsafe kernel. |
+| `cortex-m-arch` | local | Cortex-M architecture support, compiled only for bare-metal ARM. Depends on `kernel`, `cortex-m`, and `cortex-m-rt`; `kernel` does not. |
+| `mps2-an386` | local | MPS2 AN386 platform drivers and self-tests, compiled only for bare-metal ARM. |
+| `qemu-m3` | local | The single firmware package in `firmware/`; binary `qemu-m3`. |
+| `cortex-m` | 0.7.10 | Core peripherals (`SCB`, `SYST`), barriers, `interrupt::free`, `WFI`. |
+| `cortex-m-rt` | 0.7.7 | Vector table, reset handler, `.data`/`.bss` initialization, FPU enable, `#[entry]`, `#[exception]`, `link.x`. The `device` feature includes `device.x`. |
+
+- **No allocator, HAL, Embassy, RTIC, logging crate, or STM32 PAC.**
+- **Host vs firmware targets:** `.cargo/config.toml` has no default target, so
+  `cargo test --workspace --locked` runs host tests. The firmware binary uses
+  `required-features = ["firmware"]` and is built for `thumbv7em-none-eabihf`
+  by `tools/build.ps1`.
+- **No host test harness for `mps2-an386` or `qemu-m3`:** they set
+  `test = false`, `doctest = false`, `bench = false` so host workspace builds do
+  not link ARM-only code.
+- **Diagnostics in `.data`:** `DIAGNOSTICS` has nonzero initial values
+  (`u32::MAX` task sentinels and `u8::MAX` task-state slots), so it is placed in
+  `.data` (108 bytes) with a load image in the code region that `cortex-m-rt`
+  copies to RAM before `main`.
+- **No heap:** tasks, executors, diagnostics, and self-test reports are
+  fixed-size values.
+- **Abort on panic:** release profile uses `panic = "abort"`, `opt-level = "z"`,
+  `lto = true`, `codegen-units = 1`, `debug = true`. The `cortex-m-arch` panic
+  handler records `ErrorCode::Panic` as a fatal fault, prints `[PANIC]`, and
+  invokes the fatal-exit hook (or parks in `WFI`).
+
+## Limitations
+
+- Cooperative only: no preemption, priorities, time slicing, context switching,
+  or independent task stacks. A task that loops forever in `poll` hangs the
+  system.
+- One shared main stack; no stack guard, MPU region, overflow detection, or
+  measured stack high-water mark.
+- Completed task slots are not reclaimed; capacity is fixed at compile time.
+- Notifications are binary/coalescing; no counters, queues, mutexes, or
+  semaphores.
+- No dynamic memory or dynamic task creation.
+- Console is polled TX only; no RX driver, logging framework, shell,
+  filesystem, networking, or motor control.
+- Periodic SysTick wakes `WFI` every millisecond while idle; no tickless or
+  one-shot low-power mode.
+- Faults are fatal and reported only; no recovery, MPU, or stack-overflow
+  detection.
+- MPS2 AN386 is a QEMU model; it does not verify any physical board's GPIO,
+  wiring, oscillator accuracy, or interrupt timing.
+- **No QEMU execution has been performed in this environment.**
+
+## Future preemptive design (not started)
+
+A future preemptive milestone would require kernel-owned TCBs, per-task static
+stacks with guards, an MSP/PSP split, `PendSV` context switching, `SVC` system
+calls, FPU context handling, and blocking syscalls. None of these exists today.
