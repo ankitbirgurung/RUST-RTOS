@@ -88,6 +88,12 @@ fn SysTick() {
 
 #[cortex_m_rt::interrupt]
 fn TIMER0() {
+    if !SCENARIO_ACTIVE.load(Ordering::Relaxed) {
+        // Boot self-tests exercise the Timer0/NVIC path before the scenario
+        // starts; the platform handler clears the source and records delivery.
+        mps2_an386::selftest::timer0_isr();
+        return;
+    }
     timer0::stop_and_clear();
     if !ISR_ARMED.swap(false, Ordering::SeqCst) {
         return;
