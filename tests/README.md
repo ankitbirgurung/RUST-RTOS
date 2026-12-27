@@ -123,7 +123,7 @@ passed, 0 failed, 0 skipped before running its scenario.
   yields; integer (`r4`..`r11`) and FPU (`s16`..`s31`) patterns are checked
   across every switch; final marker `QEMU-PREEMPT-YIELD RESULT: PASS`.
 - `qemu-preempt-slice`: two tasks that never yield each complete 4 spinning
-  probes while SysTick pends `PendSV` every 5 ms; progress, at least one slice
+  probes while SysTick pends `PendSV` every 1 ms; progress, at least one slice
   request, and integer/FPU pattern preservation are checked; final marker
   `QEMU-PREEMPT-SLICE RESULT: PASS`.
 - `qemu-preempt-sleep`: two tasks sleep for 5 then 3 ticks (A) and 9 then 2

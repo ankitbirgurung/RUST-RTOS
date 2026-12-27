@@ -92,7 +92,7 @@ fn fail_timeout() -> ! {
 #[exception]
 fn SysTick() {
     let now = timer::on_systick();
-    preempt::set_tick(now);
+    preempt::on_tick(now);
     if !SCENARIO_ACTIVE.load(Ordering::Relaxed) {
         return;
     }
@@ -103,7 +103,6 @@ fn SysTick() {
         let unlock_err = MUTEX.unlock() == Err(MutexError::InterruptContext);
         ISR_CONTEXT_CHECK_OK.store(lock_err && unlock_err, Ordering::SeqCst);
     }
-    preempt::request_switch();
     if now >= WATCHDOG_TICKS && !FINISHED.load(Ordering::Relaxed) {
         fail_timeout();
     }
@@ -274,7 +273,6 @@ fn main() -> ! {
     );
     DIAGNOSTICS.reset_runtime_counters();
     timer::init(&mut core.SYST);
-    preempt::set_tick(timer::now());
     core::hint::black_box(&mps2_an386::__INTERRUPTS);
 
     let _ = writeln!(

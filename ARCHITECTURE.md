@@ -120,12 +120,14 @@ shorter than `kernel::stack::MIN_STACK_WORDS` (79 words: 52-word initial frame +
 builds the frame, and registers the task. `start` initializes the built-in idle
 stack's canary and bounds, selects the highest-priority ready task
 (round-robin among equal priorities), and enters it through `SVCall`;
-`yield_now`, `sleep(ticks)`, and SysTick `request_switch` pend `PendSV`.
-`set_tick(now)` is called by SysTick with the platform's real tick count, and
-`now()` returns that value. `sleep` records a pending `Sleep` action before
-pending `PendSV`; `PendSV` consumes the action and passes the real tick to
-`PreemptScheduler::switch`, which applies the action, calls `wake_expired` with
-that tick rather than zero, and selects the highest-priority ready task.
+`yield_now` and `sleep(ticks)` pend `PendSV`; the single SysTick hook
+`on_tick(now)` stores the platform's real tick count and pends `PendSV` so
+sleepers and time-sliced tasks are rescheduled. `now()` returns that value.
+`sleep` records a pending `Sleep` action before pending `PendSV`; `PendSV`
+consumes the action inside the runtime critical section, reads the tick there,
+and passes it to `PreemptScheduler::switch`, which applies the action, calls
+`wake_expired` with that tick rather than zero, and selects the
+highest-priority ready task.
 
 When `PreemptScheduler::switch` finds no ready task it returns `None` and
 clears the current task; `nano_rx_pendsv_switch` then switches to the built-in
@@ -263,12 +265,14 @@ installed).**
 self-tests, then spawns two tasks on static, 8-byte-aligned 4 KiB stacks. The
 tasks never call yield:
 
-- SysTick still runs every 1 ms. While `SLICING_ACTIVE` is true, every 5th
-  tick increments `SLICE_REQUESTS` and calls `preempt::request_switch()`, which
-  pends `PendSV`. Because `PendSV` has the lowest priority, it runs after
-  SysTick returns and switches tasks through `Schedule`.
-- Time slicing is enabled by the first task once it is running on PSP, so
-  `PendSV` can never be pended before the first task context exists.
+- SysTick still runs every 1 ms. Its handler calls `preempt::on_tick(now)`,
+  which records the tick and pends `PendSV`. While `SLICING_ACTIVE` is true it
+  also increments `SLICE_REQUESTS` on each tick. Because `PendSV` has the
+  lowest priority, it runs after SysTick returns and switches tasks through
+  `Schedule`, giving each task a 1 ms slice.
+- `on_tick` does not pend `PendSV` until the first task has been selected and
+  started, so ticks that arrive while the scenario is being set up cannot pend
+  a switch before the first task context exists.
 - Each task repeats 4 probes. `probe_spin` loads known patterns into
   `r4`..`r11` and `s16`..`s31`, spins for 3,000,000 loop iterations without
   yielding, and verifies every register afterward. `PROGRESS` counts completed
@@ -276,7 +280,7 @@ tasks never call yield:
 - A 300-tick watchdog in `SysTick` exits with failure if both tasks have not
   completed by then.
 - The last task verifies progress (`4` probes each), zero register/control
-  mismatches, at least one slice request and at least 5 ticks elapsed, and the
+  mismatches, at least one slice request and at least 1 tick elapsed, and the
   12 self-tests. It prints `QEMU-PREEMPT-SLICE RESULT: PASS` or `FAIL` and
   exits 0/1.
 
@@ -291,9 +295,8 @@ installed).**
 
 `qemu-preempt-sleep` boots through the shared preparation and 12 self-tests,
 then spawns two tasks on static, 8-byte-aligned 4 KiB stacks. Its SysTick
-handler calls `preempt::set_tick(now)` every tick and, while the scenario is
-active, pends `PendSV` every tick so expired sleepers wake and idle can leave
-`WFI`.
+handler calls `preempt::on_tick(now)` every tick, which records the tick and
+pends `PendSV` so expired sleepers wake and idle can leave `WFI`.
 
 - Task A sleeps for 5 ticks and then 3 ticks; task B sleeps for 9 ticks and
   then 2 ticks. For each sleep the task reads `preempt::now()` and calls
@@ -704,7 +707,7 @@ the exit status to QEMU.
 | 4. Timebase and self-tests | SysTick starts at 1 ms; the 6 kernel + 6 MPS2 platform cases run. |
 | 5. Readiness gate | `report.ready()` must be true. Otherwise the report has printed `System Status: FAULT` or `DEGRADED`; `BOOT FAILED` is printed and QEMU exits 1 without starting the scheduler. |
 | 6. Diagnostics reset | `DIAGNOSTICS.reset_runtime_counters()` clears activity counters and task states while keeping the self-test summary. |
-| 7. Scenario | SysTick restarts at tick 0. `qemu-m3` runs the six-task cooperative scenario; the preemptive images spawn two tasks (four in `qemu-preempt-priority`, three in `qemu-preempt-mutex`, two in `qemu-preempt-queue`) and enter the first through `SVCall`/`PendSV` (yield, 5 ms slicing, sleep/wake with idle `WFI`, intentional canary damage, fixed-priority preemption with idle `WFI`, mutex priority inheritance, or blocking queue/ISR send). Each image prints its checks, its `RESULT: PASS`/`FAIL` marker, and exits 0/1 (the overflow image's custom reporter exits 0 only after validating the overflow report). |
+| 7. Scenario | SysTick restarts at tick 0. `qemu-m3` runs the six-task cooperative scenario; the preemptive images spawn two tasks (four in `qemu-preempt-priority`, three in `qemu-preempt-mutex`, two in `qemu-preempt-queue`) and enter the first through `SVCall`/`PendSV` (yield, 1 ms slicing, sleep/wake with idle `WFI`, intentional canary damage, fixed-priority preemption with idle `WFI`, mutex priority inheritance, or blocking queue/ISR send). Each image prints its checks, its `RESULT: PASS`/`FAIL` marker, and exits 0/1 (the overflow image's custom reporter exits 0 only after validating the overflow report). |
 | 8. Fatal error | Structured `[FAULT]`/`[STACK OVERFLOW]`/`[PANIC]` report, diagnostics record, then semihosting nonzero exit (or park in `WFI`). Never returns. |
 
 ## MPS2 AN386 platform details

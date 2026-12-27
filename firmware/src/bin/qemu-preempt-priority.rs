@@ -53,7 +53,6 @@ static mut STACK_LOW: AlignedStack = AlignedStack([0; 1024]);
 
 static SCENARIO_ACTIVE: AtomicBool = AtomicBool::new(false);
 static FINISHED: AtomicBool = AtomicBool::new(false);
-static TICK_PREEMPT: AtomicBool = AtomicBool::new(false);
 static RELEASE_LOW: AtomicBool = AtomicBool::new(false);
 static EVENTS: [AtomicU32; EVENT_CAPACITY] = [const { AtomicU32::new(0) }; EVENT_CAPACITY];
 static EVENT_LEN: AtomicU32 = AtomicU32::new(0);
@@ -82,16 +81,11 @@ fn fail_timeout() -> ! {
 #[exception]
 fn SysTick() {
     let now = timer::on_systick();
-    preempt::set_tick(now);
+    // Each tick wakes expired sleepers and selects the highest-priority ready
+    // task.
+    preempt::on_tick(now);
     if !SCENARIO_ACTIVE.load(Ordering::Relaxed) {
         return;
-    }
-    // Tick-driven switches start once LOW begins busy-looping, so the earlier
-    // explicit-yield phase among the equal-priority mids is not perturbed by a
-    // tick. Each tick then wakes expired sleepers and selects the highest
-    // priority ready task.
-    if TICK_PREEMPT.load(Ordering::Relaxed) {
-        preempt::request_switch();
     }
     if now >= WATCHDOG_TICKS && !FINISHED.load(Ordering::Relaxed) {
         fail_timeout();
@@ -223,7 +217,6 @@ extern "C" fn task_mid_b(_arg: u32) -> ! {
 
 extern "C" fn task_low(_arg: u32) -> ! {
     record(EVENT_LOW);
-    TICK_PREEMPT.store(true, Ordering::SeqCst);
     while !RELEASE_LOW.load(Ordering::SeqCst) {
         LOW_LOOPS.fetch_add(1, Ordering::Relaxed);
     }
@@ -264,7 +257,6 @@ fn main() -> ! {
     );
     DIAGNOSTICS.reset_runtime_counters();
     timer::init(&mut core.SYST);
-    preempt::set_tick(timer::now());
     core::hint::black_box(&mps2_an386::__INTERRUPTS);
 
     let _ = writeln!(

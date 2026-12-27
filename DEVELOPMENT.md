@@ -165,7 +165,7 @@ the ELF directly.
 | `target/firmware/qemu-m3.bin` | Flat binary for size and structural verification only; QEMU does not load it. |
 | `target/firmware/qemu-preempt-yield.elf` | **Preemptive yield/register test firmware to run.** Pass this to QEMU `-kernel`. |
 | `target/firmware/qemu-preempt-yield.bin` | Flat binary for size and structural verification only. |
-| `target/firmware/qemu-preempt-slice.elf` | **Preemptive 5 ms time-slicing test firmware to run.** Pass this to QEMU `-kernel`. |
+| `target/firmware/qemu-preempt-slice.elf` | **Preemptive 1 ms time-slicing test firmware to run.** Pass this to QEMU `-kernel`. |
 | `target/firmware/qemu-preempt-slice.bin` | Flat binary for size and structural verification only. |
 | `target/firmware/qemu-preempt-sleep.elf` | **Preemptive sleep/wake and idle-WFI test firmware to run.** Pass this to QEMU `-kernel`. |
 | `target/firmware/qemu-preempt-sleep.bin` | Flat binary for size and structural verification only. |
@@ -458,7 +458,8 @@ simulated time; neither replaces QEMU execution.
 - Cooperative `qemu-m3` tasks must keep `poll` bounded: no busy-wait, no
   blocking calls. Preemptive test tasks may spin only to exercise preemption.
   No application task code runs in interrupt handlers; ISRs do timer
-  bookkeeping and, for time slicing, pend `PendSV`.
+  bookkeeping and call `preempt::on_tick(now)`, which records the tick and
+  pends `PendSV`.
 - Run `cargo fmt --all -- --check`, `cargo test --workspace --locked`, host and
   target clippy, and `tools/build.ps1` before considering a change complete.
   Run `tools/test_qemu.ps1` when QEMU is available.

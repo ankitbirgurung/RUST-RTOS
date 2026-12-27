@@ -9,7 +9,7 @@ eight images:
 > ```text
 > target\firmware\qemu-m3.elf                 cooperative scheduler scenario
 > target\firmware\qemu-preempt-yield.elf      PendSV switching on task yield
-> target\firmware\qemu-preempt-slice.elf      SysTick time slicing (5 ms slices)
+> target\firmware\qemu-preempt-slice.elf      SysTick time slicing (1 ms slices)
 > target\firmware\qemu-preempt-sleep.elf      preemptive sleep, wake times, idle WFI
 > target\firmware\qemu-preempt-overflow.elf   stack-overflow canary detection
 > target\firmware\qemu-preempt-priority.elf   fixed-priority preemption test
@@ -115,7 +115,7 @@ scenario summary and final marker:
   (`r4`..`r11`) and FPU (`s16`..`s31`) patterns survive each switch; final
   marker `QEMU-PREEMPT-YIELD RESULT: PASS`.
 - `qemu-preempt-slice`: two tasks that never yield both make progress under
-  5 ms SysTick time slices while integer and FPU patterns survive; final marker
+  1 ms SysTick time slices while integer and FPU patterns survive; final marker
   `QEMU-PREEMPT-SLICE RESULT: PASS`.
 - `qemu-preempt-sleep`: two tasks sleep for different durations, wake-up deltas
   and wake order are checked, and the built-in idle task runs `WFI` when no
@@ -242,11 +242,13 @@ Then each image runs its own scenario:
 - `qemu-preempt-yield`: spawns two tasks on static 4 KiB stacks; the tasks
   alternate by pending `PendSV`, and each switch preserves `r4`..`r11` and
   `s16`..`s31`; it prints `QEMU-PREEMPT-YIELD RESULT: PASS`/`FAIL`.
-- `qemu-preempt-slice`: spawns two tasks that never yield; SysTick pends
-  `PendSV` every 5 ms, both tasks make progress, and register patterns survive
-  the asynchronous switches; it prints `QEMU-PREEMPT-SLICE RESULT: PASS`/`FAIL`.
+- `qemu-preempt-slice`: spawns two tasks that never yield; SysTick calls
+  `preempt::on_tick` each tick, which pends `PendSV` for 1 ms slices, both
+  tasks make progress, and register patterns survive the asynchronous
+  switches; it prints `QEMU-PREEMPT-SLICE RESULT: PASS`/`FAIL`.
 - `qemu-preempt-sleep`: spawns two tasks that call `preempt::sleep`; SysTick
-  records the real tick and pends `PendSV` each tick to wake sleepers, and the
+  calls `preempt::on_tick` each tick, which records the real tick and pends
+  `PendSV` to wake sleepers, and the
   runtime switches to its built-in idle task (`WFI` loop) when no task is ready;
   wake deltas, wake order, idle entry, and self-tests are checked, and it prints
   `QEMU-PREEMPT-SLEEP RESULT: PASS`/`FAIL`.

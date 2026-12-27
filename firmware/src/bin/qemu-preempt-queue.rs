@@ -77,11 +77,10 @@ fn fail_timeout() -> ! {
 #[exception]
 fn SysTick() {
     let now = timer::on_systick();
-    preempt::set_tick(now);
+    preempt::on_tick(now);
     if !SCENARIO_ACTIVE.load(Ordering::Relaxed) {
         return;
     }
-    preempt::request_switch();
     if now >= WATCHDOG_TICKS && !FINISHED.load(Ordering::Relaxed) {
         fail_timeout();
     }
@@ -225,7 +224,6 @@ fn main() -> ! {
     );
     DIAGNOSTICS.reset_runtime_counters();
     timer::init(&mut core.SYST);
-    preempt::set_tick(timer::now());
     core::hint::black_box(&mps2_an386::__INTERRUPTS);
 
     timer0::stop_and_clear();

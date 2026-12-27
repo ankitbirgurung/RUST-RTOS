@@ -4,9 +4,10 @@
 //! Milestone 4 preemptive time-slicing test image for QEMU MPS2 AN386.
 //!
 //! Two tasks with static 8-byte-aligned 4 KiB stacks never yield. SysTick
-//! pends PendSV every 5 ms, and PendSV switches tasks through `Schedule`.
-//! Each task keeps known values in `r4`..`r11` and `s16`..`s31` while spinning,
-//! and verifies progress and register preservation after the run.
+//! pends PendSV every tick (1 ms slices), and PendSV switches tasks through
+//! `Schedule`. Each task keeps known values in `r4`..`r11` and `s16`..`s31`
+//! while spinning, and verifies progress and register preservation after the
+//! run.
 
 use core::fmt::Write;
 use core::sync::atomic::{AtomicBool, AtomicU32, Ordering};
@@ -22,7 +23,7 @@ use mps2_an386::semihosting;
 use mps2_an386::timer;
 use mps2_an386::uart::with_console;
 
-const SLICE_TICKS: u32 = 5;
+const SLICE_TICKS: u32 = 1;
 const WATCHDOG_TICKS: u32 = 300;
 const PROBES: u32 = 4;
 const SPIN_ITERATIONS: u32 = 3_000_000;
@@ -53,14 +54,11 @@ fn fail_timeout() -> ! {
 #[exception]
 fn SysTick() {
     let now = timer::on_systick();
-    preempt::set_tick(now);
+    preempt::on_tick(now);
     if !SLICING_ACTIVE.load(Ordering::Relaxed) {
         return;
     }
-    if now.is_multiple_of(SLICE_TICKS) {
-        SLICE_REQUESTS.fetch_add(1, Ordering::Relaxed);
-        preempt::request_switch();
-    }
+    SLICE_REQUESTS.fetch_add(1, Ordering::Relaxed);
     if now >= WATCHDOG_TICKS && DONE_COUNT.load(Ordering::Relaxed) < 2 {
         fail_timeout();
     }
@@ -177,7 +175,6 @@ fn main() -> ! {
     );
     DIAGNOSTICS.reset_runtime_counters();
     timer::init(&mut core.SYST);
-    preempt::set_tick(timer::now());
     core::hint::black_box(&mps2_an386::__INTERRUPTS);
 
     let _ = writeln!(

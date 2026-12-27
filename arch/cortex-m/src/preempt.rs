@@ -6,7 +6,7 @@
 //! and provides an idle context that executes `WFI` when no task is ready.
 
 use core::cell::UnsafeCell;
-use core::sync::atomic::{AtomicU32, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 
 use cortex_m::asm;
 use cortex_m::peripheral::SCB;
@@ -89,6 +89,11 @@ static RUNTIME: RuntimeCell = RuntimeCell(UnsafeCell::new(Runtime {
 /// Latest kernel tick supplied by the platform timer interrupt.
 static TICK: AtomicU32 = AtomicU32::new(0);
 
+/// Set once the first task has been selected and the runtime is about to start.
+/// `on_tick` only pends `PendSV` after this point so ticks that arrive before
+/// the first task context exists cannot queue a switch.
+static STARTED: AtomicBool = AtomicBool::new(false);
+
 fn with_runtime<R>(f: impl FnOnce(&mut Runtime) -> R) -> R {
     // PRIMASK serializes every runtime access, including PendSV and interrupt
     // handlers that wake tasks through a queue.
@@ -114,15 +119,24 @@ fn pend_action_locked(runtime: &mut Runtime, action: PendingAction) {
     asm::isb();
 }
 
-/// Records the current kernel tick for sleep deadlines and wake-ups.
+/// Records the current kernel tick and requests a reschedule.
 ///
-/// The platform SysTick handler must call this with the value returned by its
-/// tick counter before pending `PendSV`.
-pub fn set_tick(now: Tick) {
+/// This is the single SysTick hook: the platform timer handler calls it with
+/// the value returned by its tick counter. It stores the tick for sleep
+/// deadlines and [`now`], then pends `PendSV` so expired sleepers and
+/// time-sliced tasks are rescheduled. Ticks that arrive after the timer is
+/// initialized but before the first task starts only record the tick and do
+/// not pend `PendSV`.
+pub fn on_tick(now: Tick) {
     TICK.store(now, Ordering::Relaxed);
+    if STARTED.load(Ordering::SeqCst) {
+        SCB::set_pendsv();
+        asm::dsb();
+        asm::isb();
+    }
 }
 
-/// Returns the latest kernel tick recorded by [`set_tick`].
+/// Returns the latest kernel tick recorded by [`on_tick`].
 pub fn now() -> Tick {
     TICK.load(Ordering::Relaxed)
 }
@@ -186,7 +200,11 @@ pub fn start() -> ! {
                 runtime.idle_sp = sp as u32;
                 runtime.idle_bounds = Some(idle_bounds);
             }
-            runtime.scheduler.start().map(|(_, sp)| sp)
+            let sp = runtime.scheduler.start().map(|(_, sp)| sp);
+            if sp.is_some() {
+                STARTED.store(true, Ordering::SeqCst);
+            }
+            sp
         })
     })
     .expect("preempt: no ready task to start");
@@ -224,16 +242,9 @@ pub fn yield_now() {
 /// Must be called from task context. `ticks` is clamped by the kernel to
 /// `MAX_SLEEP_TICKS`; zero ticks behaves as [`yield_now`]. The deadline is
 /// armed when PendSV applies the action using the latest tick recorded by
-/// [`set_tick`].
+/// [`on_tick`].
 pub fn sleep(ticks: u32) {
     pend_switch(TaskAction::Sleep { ticks });
-}
-
-/// Pends PendSV from an interrupt handler (for example SysTick time slicing).
-pub fn request_switch() {
-    SCB::set_pendsv();
-    asm::dsb();
-    asm::isb();
 }
 
 /// Returns how many times the runtime has switched from a task to idle.
@@ -565,12 +576,14 @@ fn check_outgoing_stack(bounds: Option<StackBounds>, task_id: u32, sp: u32) {
 /// outgoing stack's canary and saved PSP against the recorded bounds (including
 /// the built-in idle stack) and reports a fatal stack overflow if either check
 /// fails. Scheduling is performed by the kernel's `Schedule` using the latest
-/// tick recorded by [`set_tick`]. If no task is ready, the built-in idle
+/// tick recorded by [`on_tick`]. If no task is ready, the built-in idle
 /// context is returned instead.
 #[no_mangle]
 pub extern "C" fn nano_rx_pendsv_switch(current_sp: u32) -> u32 {
-    let now = TICK.load(Ordering::Relaxed);
     let next = with_runtime(|runtime| {
+        // Read the tick inside the runtime critical section so SysTick cannot
+        // update it between this snapshot and the scheduling decision.
+        let now = TICK.load(Ordering::Relaxed);
         let action = core::mem::replace(
             &mut runtime.pending_action,
             PendingAction::Task(TaskAction::Yield),

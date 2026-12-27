@@ -52,13 +52,12 @@ fn fail_timeout() -> ! {
 #[exception]
 fn SysTick() {
     let now = timer::on_systick();
-    preempt::set_tick(now);
+    // Records the tick and pends PendSV, which wakes expired sleepers and
+    // wakes the idle task from WFI when it is waiting for a deadline.
+    preempt::on_tick(now);
     if !SCENARIO_ACTIVE.load(Ordering::Relaxed) {
         return;
     }
-    // Check for expired sleepers every tick; this also wakes the idle task
-    // from WFI when it is waiting for a deadline.
-    preempt::request_switch();
     if now >= WATCHDOG_TICKS && DONE_COUNT.load(Ordering::Relaxed) < 2 {
         fail_timeout();
     }
@@ -206,7 +205,6 @@ fn main() -> ! {
     );
     DIAGNOSTICS.reset_runtime_counters();
     timer::init(&mut core.SYST);
-    preempt::set_tick(timer::now());
     core::hint::black_box(&mps2_an386::__INTERRUPTS);
 
     let _ = writeln!(

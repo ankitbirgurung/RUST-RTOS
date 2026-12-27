@@ -39,7 +39,7 @@ static DONE_COUNT: AtomicU32 = AtomicU32::new(0);
 #[exception]
 fn SysTick() {
     let now = timer::on_systick();
-    preempt::set_tick(now);
+    preempt::on_tick(now);
 }
 
 #[cortex_m_rt::interrupt]
@@ -151,7 +151,6 @@ fn main() -> ! {
     );
     DIAGNOSTICS.reset_runtime_counters();
     timer::init(&mut core.SYST);
-    preempt::set_tick(timer::now());
     core::hint::black_box(&mps2_an386::__INTERRUPTS);
 
     let _ = writeln!(
