@@ -31,11 +31,13 @@ pub enum LineEvent {
 
 /// Fixed-capacity line editor for one interactive command line.
 ///
-/// Printable ASCII bytes (`0x20..=0x7e`) are stored and echoed. Backspace
-/// (`0x08`) and delete (`0x7f`) remove the last character, including excess
-/// characters beyond the buffer capacity. CR, LF, and CRLF all terminate the
-/// line; the LF of a CRLF pair is ignored so it does not produce an extra
-/// empty line. Other control bytes are ignored.
+/// Printable ASCII bytes (`0x20..=0x7e`) are stored and echoed while space
+/// remains. Once the buffer holds [`MAX_LINE_BYTES`] bytes, further printable
+/// bytes are counted as excess and are **not** echoed. Backspace (`0x08`) and
+/// delete (`0x7f`) first discard excess bytes without erasing visible text,
+/// then remove stored characters with [`LineEvent::Backspace`]. CR, LF, and
+/// CRLF all terminate the line; the LF of a CRLF pair is ignored so it does
+/// not produce an extra empty line. Other control bytes are ignored.
 pub struct LineEditor {
     buffer: [u8; MAX_LINE_BYTES],
     len: usize,
@@ -74,8 +76,10 @@ impl LineEditor {
             }
             b'\x08' | b'\x7f' => {
                 if self.overflow > 0 {
+                    // Excess bytes were never echoed, so removing one must not
+                    // erase the last visible character.
                     self.overflow -= 1;
-                    LineEvent::Backspace
+                    LineEvent::Ignored
                 } else if self.len > 0 {
                     self.len -= 1;
                     LineEvent::Backspace
@@ -87,10 +91,11 @@ impl LineEditor {
                 if self.len < MAX_LINE_BYTES {
                     self.buffer[self.len] = byte;
                     self.len += 1;
+                    LineEvent::Echo(byte)
                 } else {
                     self.overflow = self.overflow.saturating_add(1);
+                    LineEvent::Ignored
                 }
-                LineEvent::Echo(byte)
             }
             _ => LineEvent::Ignored,
         }
@@ -268,31 +273,38 @@ mod tests {
         assert_eq!(editor.len(), MAX_LINE_BYTES);
         assert!(!editor.is_too_long());
 
-        assert_eq!(editor.feed(b'b'), LineEvent::Echo(b'b'));
-        assert_eq!(editor.feed(b'c'), LineEvent::Echo(b'c'));
+        // Bytes past the limit are counted but not echoed.
+        assert_eq!(editor.feed(b'b'), LineEvent::Ignored);
+        assert_eq!(editor.feed(b'c'), LineEvent::Ignored);
         assert!(editor.is_too_long());
         assert_eq!(editor.overflow_bytes(), 2);
         assert_eq!(editor.len(), MAX_LINE_BYTES);
         assert_eq!(editor.line(), &[b'a'; MAX_LINE_BYTES]);
 
-        // Backspace removes excess characters first, then stored characters.
-        assert_eq!(editor.feed(b'\x08'), LineEvent::Backspace);
+        // Backspace discards excess (never echoed) bytes first without erasing
+        // visible text, then removes stored characters with a Backspace event.
+        assert_eq!(editor.feed(b'\x08'), LineEvent::Ignored);
         assert_eq!(editor.overflow_bytes(), 1);
         assert!(editor.is_too_long());
-        assert_eq!(editor.feed(b'\x08'), LineEvent::Backspace);
+        assert_eq!(editor.feed(b'\x08'), LineEvent::Ignored);
         assert!(!editor.is_too_long());
         assert_eq!(editor.line(), &[b'a'; MAX_LINE_BYTES]);
+        assert_eq!(editor.feed(b'\x08'), LineEvent::Backspace);
+        assert_eq!(editor.len(), MAX_LINE_BYTES - 1);
+        assert_eq!(editor.line(), &[b'a'; MAX_LINE_BYTES - 1]);
 
-        // Still overlong if terminated now? No: recovery made it fit exactly.
+        // Recovery back to exactly the limit makes the line valid again.
+        assert_eq!(editor.feed(b'd'), LineEvent::Echo(b'd'));
         assert_eq!(editor.feed(b'\r'), LineEvent::End { too_long: false });
         editor.reset();
         assert!(!editor.is_too_long());
         assert_eq!(editor.len(), 0);
 
         // An overlong line reports the flag at end-of-line, then reset clears it.
-        for _ in 0..=MAX_LINE_BYTES {
+        for _ in 0..MAX_LINE_BYTES {
             assert_eq!(editor.feed(b'x'), LineEvent::Echo(b'x'));
         }
+        assert_eq!(editor.feed(b'x'), LineEvent::Ignored);
         assert_eq!(editor.feed(b'\n'), LineEvent::End { too_long: true });
         editor.reset();
         assert!(!editor.is_too_long());
