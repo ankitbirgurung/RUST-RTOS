@@ -85,9 +85,17 @@ test = false
 bench = false
 required-features = ["firmware"]
 
+[[bin]]
+name = "qemu-capi"
+path = "src/bin/qemu-capi.rs"
+test = false
+bench = false
+required-features = ["firmware"]
+
 # The firmware targets the bare-metal MPS2 AN386 machine only; host workspace
 # builds see an empty library and do not pull in Cortex-M crates.
 [target.'cfg(all(target_arch = "arm", target_os = "none"))'.dependencies]
+capi.workspace = true
 cortex-m.workspace = true
 cortex-m-arch.workspace = true
 # The `device` feature makes cortex-m-rt's link.x include our device.x, which

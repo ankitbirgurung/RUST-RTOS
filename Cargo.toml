@@ -5,6 +5,7 @@ members = [
     "arch/cortex-m",
     "platforms/mps2-an386",
     "firmware",
+    "capi",
     "tests/runtime",
 ]
 
@@ -14,6 +15,7 @@ cortex-m-rt = "0.7.7"
 kernel = { path = "kernel" }
 cortex-m-arch = { path = "arch/cortex-m" }
 mps2-an386 = { path = "platforms/mps2-an386" }
+capi = { path = "capi" }
 
 [profile.release]
 opt-level = "z"

@@ -54,6 +54,15 @@ pub enum SpawnError {
     InvalidStack,
 }
 
+/// Error returned when the preemptive runtime cannot start.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum StartError {
+    /// No task is ready to run, for example because none has been spawned.
+    NoReadyTask,
+    /// The built-in idle stack could not be initialized.
+    InvalidIdleStack,
+}
+
 #[repr(align(8))]
 struct IdleStack([u32; IDLE_STACK_WORDS]);
 
@@ -209,34 +218,58 @@ pub fn spawn(
 }
 
 /// Starts the first ready task and never returns to the caller.
+///
+/// # Panics
+///
+/// Panics if no task is ready to run or the built-in idle stack cannot be
+/// initialized. Call [`try_start`] to receive an error instead.
 pub fn start() -> ! {
+    match try_start() {
+        Err(StartError::NoReadyTask) => panic!("preempt: no ready task to start"),
+        Err(StartError::InvalidIdleStack) => panic!("preempt: idle stack invalid"),
+        Ok(()) => loop {
+            asm::wfi();
+        },
+    }
+}
+
+/// Fallible form of [`start`] that returns an error instead of panicking when
+/// no task is ready to run.
+///
+/// On success this never returns: it exception-returns into the first task.
+/// On failure it returns [`StartError`] without entering any task. The built-in
+/// idle stack is initialized before the ready check, so a later successful call
+/// can reuse it.
+pub fn try_start() -> Result<(), StartError> {
     let initial_sp = cortex_m::interrupt::free(|_| {
         with_runtime(|runtime| {
             if runtime.idle_sp == 0 {
-                let idle_bounds = StackBounds::from_slice(&runtime.idle_stack.0)
-                    .expect("preempt: idle stack bounds invalid");
+                let Some(idle_bounds) = StackBounds::from_slice(&runtime.idle_stack.0) else {
+                    return Err(StartError::InvalidIdleStack);
+                };
                 runtime.idle_stack.0[0] = STACK_CANARY;
                 let idle_entry_addr = idle_entry as *const () as usize as u32;
-                let sp = write_initial_frame(&mut runtime.idle_stack.0, idle_entry_addr, 0)
-                    .expect("preempt: idle stack too small");
+                let Some(sp) = write_initial_frame(&mut runtime.idle_stack.0, idle_entry_addr, 0)
+                else {
+                    return Err(StartError::InvalidIdleStack);
+                };
                 runtime.idle_sp = sp as u32;
                 runtime.idle_bounds = Some(idle_bounds);
             }
-            let sp = runtime.scheduler.start().map(|(_, sp)| sp);
-            if sp.is_some() {
-                STARTED.store(true, Ordering::SeqCst);
-            }
-            sp
+            let Some(sp) = runtime.scheduler.start().map(|(_, sp)| sp) else {
+                return Err(StartError::NoReadyTask);
+            };
+            STARTED.store(true, Ordering::SeqCst);
+            Ok(sp)
         })
-    })
-    .expect("preempt: no ready task to start");
+    })?;
 
     // SAFETY: `initial_sp` was built by `kernel::context::write_initial_frame`
     // for this architecture, points to a persistent static task stack, and
-    // `start` is called once after all tasks are registered. The assembly
-    // masks interrupts, sets PSP and BASEPRI so PendSV cannot run before the
-    // task starts, enables interrupts, and exception-returns into the task
-    // through SVCall using its saved EXC_RETURN.
+    // `try_start` has verified that a ready task exists. The assembly masks
+    // interrupts, sets PSP and BASEPRI so PendSV cannot run before the task
+    // starts, enables interrupts, and exception-returns into the task through
+    // SVCall using its saved EXC_RETURN.
     unsafe {
         cortex_m_arch_start_first_task(initial_sp);
     }
@@ -293,7 +326,10 @@ pub fn task_info(id: TaskId) -> Option<TaskInfo> {
 }
 
 /// Returns whether the CPU is currently executing in an exception handler.
-fn in_interrupt() -> bool {
+///
+/// `false` means Thread mode (normal task or pre-scheduler `main` context);
+/// `true` means Handler mode (any interrupt or exception handler).
+pub fn in_interrupt() -> bool {
     let xpsr: u32;
     // SAFETY: MRS reads the current program status register into a register;
     // it performs no memory access and changes no state. IPSR is the low 9

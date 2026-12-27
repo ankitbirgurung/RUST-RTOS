@@ -7,9 +7,16 @@ $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot 'common.ps1')
 $repoRoot = Get-RepoRoot
 $llvmBin = Get-LlvmBin
+$armBin = Get-ArmGccBin
 $objcopy = Join-Path $llvmBin 'llvm-objcopy'
 $llvmSize = Join-Path $llvmBin 'llvm-size'
 $verify = Join-Path $repoRoot 'tests\verify_image.ps1'
+
+# The firmware build script compiles the C ABI demo with the Arm GNU Toolchain
+# using the same Cortex-M4 hard-float ABI as Rust.
+$env:Path = "$armBin;$env:Path"
+$env:ARM_NONE_EABI_GCC = Join-Path $armBin 'arm-none-eabi-gcc.exe'
+$env:ARM_NONE_EABI_AR = Join-Path $armBin 'arm-none-eabi-ar.exe'
 
 $images = @(
     'qemu-m3',
@@ -21,7 +28,8 @@ $images = @(
     'qemu-preempt-mutex',
     'qemu-preempt-queue',
     'qemu-preempt-isr-sleep',
-    'qemu-shell'
+    'qemu-shell',
+    'qemu-capi'
 )
 
 Push-Location $repoRoot

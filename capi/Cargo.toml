@@ -1,0 +1,17 @@
+[package]
+name = "capi"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[lib]
+name = "nano_rx_capi"
+test = false
+doctest = false
+bench = false
+
+# The C ABI wraps the Cortex-M preemptive runtime and is compiled only for
+# bare-metal ARM targets. Host workspace builds see an empty crate.
+[target.'cfg(all(target_arch = "arm", target_os = "none"))'.dependencies]
+cortex-m-arch.workspace = true
+kernel.workspace = true
