@@ -583,3 +583,34 @@ After QEMU verification, the intended measurements are:
   replay runtime once QEMU execution is available.
 - Timer expiry jitter and wake-up latency under `-icount` virtual time and on
   physical Cortex-M4 hardware.
+
+## v1.2 firmware feature split (QEMU NOT RUN)
+
+Static release measurements of `nano-rx` built for `thumbv7em-none-eabihf`
+with `--no-default-features` and only the listed features, so `selftests`,
+`usb-storage` and `capi` are absent. `shell`, `robot` and `capi` are off by
+default. Sizes are in bytes; static RAM is `.data + .bss + .uninit`.
+
+| Variant | Features | Flash (.bin) | `.text` | `.rodata` | `.data` | `.bss` | `.uninit` | Static RAM |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| no features | `firmware` | 11,880 | 9,044 | 2,536 | 108 | 11,296 | 0 | 11,404 |
+| shell only | `firmware,shell` | 29,504 | 23,784 | 5,408 | 120 | 24,180 | 0 | 24,300 |
+| robot only | `firmware,robot` | 17,424 | 14,488 | 2,628 | 116 | 15,396 | 3,384 | 18,896 |
+| shell + robot | `firmware,shell,robot` | 35,240 | 28,248 | 6,672 | 128 | 28,280 | 3,384 | 31,792 |
+
+`arm-none-eabi-nm` symbol checks on those ELFs:
+
+- No-features: no `task_shell`, demo tasks, `STACK_SHELL`, shell parser
+  (`kernel5shell`), UART RX queue/handler (`uart_rx::RX_QUEUE`,
+  `uart_rx::handle_interrupt`), `robot_task`, `robot_safe_stop`,
+  `STACK_ROBOT`, `blackbox_app`, or `BLACKBOX` symbols.
+- Shell only: all shell markers present; no robot, safe-stop, black-box or
+  robot stack symbols.
+- Robot only: `robot_task`, `robot_safe_stop`, `STACK_ROBOT`, `blackbox_app`,
+  `kernel8blackbox` and `BLACKBOX` present; no shell markers or UART RX queue.
+- Shell + robot: all shell and robot markers present, including
+  `robot_safe_stop` and the black-box storage.
+
+The weak `UART0RX` vector alias from the platform vector table remains in every
+image; the shell build replaces it with the real handler and owns the RX queue.
+QEMU execution of these variants is **NOT RUN** here.
