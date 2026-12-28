@@ -81,9 +81,13 @@ impl SemihostingDisk {
             return Err(BlockError::NotPresent);
         }
         let handle = result;
-        // SAFETY: `handle` is a valid open file handle returned by SYS_OPEN;
-        // SYS_FLEN takes the handle by value and reads no user memory.
-        let length = semihosting::call(SYS_FLEN, handle);
+        // ARM semihosting `SYS_FLEN` takes a one-word parameter block holding
+        // the open file handle, not the handle by value.
+        let flen_block = [handle];
+        // SAFETY: `flen_block` is a live one-word parameter block and `handle`
+        // is a valid open file handle returned by SYS_OPEN. SYS_FLEN reads only
+        // that word and returns the file length or a negative error value.
+        let length = semihosting::call(SYS_FLEN, flen_block.as_ptr() as u32);
         if (length as i32) < 0 {
             let _ = close_handle(handle);
             return Err(BlockError::Io);
@@ -134,9 +138,12 @@ impl Default for SemihostingDisk {
 }
 
 fn close_handle(handle: u32) -> Result<(), BlockError> {
-    // SAFETY: `handle` is an open semihosting file handle; SYS_CLOSE takes it
-    // by value and does not access caller memory.
-    let result = semihosting::call(SYS_CLOSE, handle);
+    // ARM semihosting `SYS_CLOSE` takes a one-word parameter block holding the
+    // open file handle, not the handle by value.
+    let close_block = [handle];
+    // SAFETY: `close_block` is a live one-word parameter block and `handle` is
+    // an open semihosting file handle. SYS_CLOSE reads only that word.
+    let result = semihosting::call(SYS_CLOSE, close_block.as_ptr() as u32);
     if (result as i32) < 0 {
         Err(BlockError::Io)
     } else {
