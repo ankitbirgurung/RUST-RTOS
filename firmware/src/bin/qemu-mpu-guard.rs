@@ -5,7 +5,8 @@
 //!
 //! Two tasks run on 32-byte-aligned static 4 KiB stacks. The higher-priority
 //! task B runs first, verifies that its own 32-byte guard region is active,
-//! and yields. Task A then runs, verifies that the MPU guard switched to its
+//! and sleeps for 5 ticks so lower-priority task A can run. Task A then runs,
+//! verifies that the MPU guard switched to its
 //! region, and deliberately stores to the first word of that guard. The MPU
 //! must raise `MemManage` with `DACCVIOL` and `MMARVALID` set and `MMFAR` equal
 //! to task A's guard base before the write can modify memory. The custom fault
@@ -104,7 +105,7 @@ extern "C" fn task_b(_arg: u32) -> ! {
     if !mpu::is_enabled() || mpu::guard_region() != expected {
         fail(10);
     }
-    if preempt::yield_now().is_err() {
+    if preempt::sleep(5).is_err() {
         fail(11);
     }
     // Task A must fault when it writes its guard; reaching here means task A
