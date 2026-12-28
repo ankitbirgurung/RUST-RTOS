@@ -67,12 +67,21 @@ pub fn prepare(nvic: &mut NVIC) -> Uart0 {
     console
 }
 
+/// Product fatal exit: reset the system so a crash reboots the robot.
+fn product_fatal_reset(_code: u32) -> ! {
+    cortex_m_arch::boot::system_reset()
+}
+
 /// Initializes UART0 and fatal-report hooks for the product image and prints a
 /// compact two-line boot identification.
 ///
-/// Must be called once at the start of `main`, after `cortex_m_arch::boot::init`.
+/// Unlike the regression images, a fatal fault or panic in the product image
+/// requests a full system reset so the robot reboots into the safe state and
+/// the persistent black box can be dumped. Must be called once at the start of
+/// `main`, after `cortex_m_arch::boot::init`.
 pub fn prepare_product(nvic: &mut NVIC) -> Uart0 {
     let console = init_console(nvic);
+    fault::set_fatal_exit(product_fatal_reset);
     let mut output = Uart0::new();
     let _ = writeln!(
         output,

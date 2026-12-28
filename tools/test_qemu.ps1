@@ -409,7 +409,7 @@ function Invoke-QemuShellTest {
             @{
                 Name = 'help via backspace edit'
                 Input = ('helx' + [char]8 + 'p' + "`n")
-                Pattern = '(?s)Commands:.*help\s+- show this command list.*version\s+- show product.*demo\s+- demo start\|stop\|status.*events\s+- event.*timers\s+- timer.*watchdog\s+- show entries.*blackbox\s+- dump.*reboot\s+- reset.*shutdown\s+- exit QEMU'
+                Pattern = '(?s)Commands:.*help\s+- show this command list.*version\s+- show product.*demo\s+- demo start\|stop\|status.*events\s+- event.*timers\s+- timer.*watchdog\s+- show entries.*blackbox\s+- dump the persistent robot black box, or blackbox demo.*reboot\s+- reset.*shutdown\s+- exit QEMU'
             },
             @{
                 Name = 'version'
@@ -755,6 +755,34 @@ $logLines.Add("status: $shellStatus")
 $logLines.Add($shellOutput.TrimEnd())
 $logLines.Add("")
 
+# One-command black-box demo: inject sensor failure, crash, reboot, dump, replay.
+$demoName = 'blackbox-demo'
+$demoStatus = 'FAIL'
+$demoOutput = ''
+try {
+    $demoScript = Join-Path $PSScriptRoot 'blackbox_demo.ps1'
+    $demoOutput = @(& $demoScript -Qemu $qemuPath -FirmwareDir $FirmwareDir -SkipBuild -TimeoutSeconds $TimeoutSeconds *>&1) -join "`n"
+    if ($demoOutput -match 'BLACKBOX DEMO: PASS') {
+        $demoStatus = 'PASS'
+    } else {
+        $failed = $true
+    }
+}
+catch {
+    $demoOutput = $demoOutput.TrimEnd() + "`nERROR: " + $_.Exception.Message
+    $failed = $true
+}
+
+Write-Host "----- $demoName output (sensor failure, crash, reboot, dump, replay, $demoStatus) -----"
+Write-Host $demoOutput.TrimEnd()
+Write-Host "----- end $demoName output -----"
+
+$logLines.Add("===== $demoName =====")
+$logLines.Add("one-command demo (sensor failure, crash, reboot, dump, replay), timeout: $TimeoutSeconds s")
+$logLines.Add("status: $demoStatus")
+$logLines.Add($demoOutput.TrimEnd())
+$logLines.Add("")
+
 $logLines.Add("overall: $(if ($failed) { 'FAIL' } else { 'PASS' })")
 Save-QemuLog
 Write-Host "Saved QEMU results to $LogPath"
@@ -762,4 +790,4 @@ Write-Host "Saved QEMU results to $LogPath"
 if ($failed) {
     throw "one or more QEMU images failed; see $LogPath"
 }
-Write-Host "PASS all QEMU images: booted, self-tests READY, scenario PASS, and nano-rx commands/demo/reboot/shutdown passed"
+Write-Host "PASS all QEMU images: booted, self-tests READY, scenario PASS, and nano-rx commands/demo/blackbox demo/reboot/shutdown passed"

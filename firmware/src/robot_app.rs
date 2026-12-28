@@ -8,7 +8,7 @@
 //! recorder is frozen.
 
 use core::cell::UnsafeCell;
-use core::sync::atomic::{AtomicU32, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 
 use cortex_m_arch::preempt;
 use kernel::blackbox::{BlackBox, BlackBoxFreezeReason, BlackBoxRecord};
@@ -36,7 +36,16 @@ unsafe impl Sync for PersistentBlackBox {}
 #[link_section = ".uninit"]
 static BLACKBOX: PersistentBlackBox = PersistentBlackBox(UnsafeCell::new(BlackBox::uninit()));
 
+/// Persistent demo stage in `.uninit`: 0 = none, 1 = requested, 2 = crashed.
+#[link_section = ".uninit"]
+static mut DEMO_STAGE: u32 = 0;
+
+const DEMO_STAGE_NONE: u32 = 0;
+const DEMO_STAGE_REQUESTED: u32 = 1;
+const DEMO_STAGE_CRASHED: u32 = 2;
+
 static BLACKBOX_LOCK: preempt::Mutex = preempt::Mutex::new();
+static DEMO_REQUEST: AtomicBool = AtomicBool::new(false);
 /// Last reason delivered to the safe-state hook; `0xFF` means none yet.
 static HOOK_REASON: AtomicU32 = AtomicU32::new(0xFF);
 
@@ -67,10 +76,53 @@ unsafe fn blackbox_unchecked() -> *mut BlackBox<BLACKBOX_CAPACITY> {
 /// before a reset is preserved, including its frozen state and records.
 pub fn init() {
     // SAFETY: called once from `main` before the scheduler starts.
+    let was_valid = unsafe { (*blackbox_unchecked()).verify().is_ok() };
+    // SAFETY: called once from `main` before the scheduler starts.
     unsafe {
         (*blackbox_unchecked()).init(ControlSettings::default_settings());
     }
+    if !was_valid {
+        // First boot or corrupt RAM: a stale demo stage is not meaningful.
+        write_demo_stage(DEMO_STAGE_NONE);
+    }
+    DEMO_REQUEST.store(false, Ordering::Release);
     HOOK_REASON.store(0xFF, Ordering::Release);
+}
+
+fn read_demo_stage() -> u32 {
+    // SAFETY: `DEMO_STAGE` is a 4-byte-aligned static in `.uninit`; volatile
+    // access reads whatever the previous boot left in RAM.
+    unsafe { core::ptr::read_volatile(core::ptr::addr_of!(DEMO_STAGE)) }
+}
+
+fn write_demo_stage(stage: u32) {
+    // SAFETY: as above; volatile write records the demo stage across reset.
+    unsafe { core::ptr::write_volatile(core::ptr::addr_of_mut!(DEMO_STAGE), stage) }
+}
+
+/// Requests the one-command demo: the robot task injects a distance-sensor
+/// fault, records and freezes the failure, then crashes into a reset.
+///
+/// Returns `false` if the recorder is already frozen (for example after an
+/// earlier failure or demo), in which case no new request is armed.
+pub fn request_demo() -> bool {
+    if is_frozen() {
+        return false;
+    }
+    write_demo_stage(DEMO_STAGE_REQUESTED);
+    DEMO_REQUEST.store(true, Ordering::Release);
+    true
+}
+
+/// Returns whether the previous boot crashed in the demo and clears the
+/// persistent request so the dump is printed only once after reboot.
+pub fn take_demo_dump_request() -> bool {
+    if read_demo_stage() == DEMO_STAGE_CRASHED {
+        write_demo_stage(DEMO_STAGE_NONE);
+        true
+    } else {
+        false
+    }
 }
 
 /// Runs `f` with the black box mutex held.
@@ -119,8 +171,13 @@ pub extern "C" fn robot_task(_arg: u32) -> ! {
     let mut robot = SimulatedTwoWheelRobot::new(ROBOT_INITIAL_DISTANCE_MM);
     let mut controller = RobotController::new(settings);
     let mut arm_next = true;
+    let mut demo_requested = false;
 
     loop {
+        if DEMO_REQUEST.swap(false, Ordering::AcqRel) {
+            demo_requested = true;
+            robot.inject_sensor_fault();
+        }
         if is_frozen() {
             // Preserve the frozen evidence and keep the simulated motors off.
             robot.stop_motors();
@@ -159,6 +216,10 @@ pub extern "C" fn robot_task(_arg: u32) -> ! {
 
         if should_freeze {
             robot.stop_motors();
+            if demo_requested {
+                write_demo_stage(DEMO_STAGE_CRASHED);
+                panic!("blackbox demo crash after sensor failure");
+            }
             let _ = preempt::sleep(1000);
             continue;
         }

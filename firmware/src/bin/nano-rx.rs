@@ -11,8 +11,8 @@
 //! the shell task blocks on that queue and edits one command line with no
 //! heap. The shell handles `help`, `version`, `uptime`, `tasks`, `errors`,
 //! `demo start|stop|status`, `events`/`event`, `timers`/`timer`, `watchdog`,
-//! `blackbox`, `reboot`, and `shutdown`, and stays running until the user shuts
-//! it down.
+//! `blackbox`/`blackbox dump`/`blackbox demo`, `reboot`, and `shutdown`, and
+//! stays running until the user shuts it down.
 
 use core::fmt::Write;
 use core::sync::atomic::{AtomicBool, AtomicU32, Ordering};
@@ -140,7 +140,10 @@ fn print_help() {
             console,
             "  errors   - show kernel errors and UART receive loss counters"
         );
-        let _ = writeln!(console, "  blackbox - dump the persistent robot black box");
+        let _ = writeln!(
+            console,
+            "  blackbox - dump the persistent robot black box, or blackbox demo"
+        );
         let _ = writeln!(console, "  reboot   - reset the system and boot again");
         let _ = writeln!(
             console,
@@ -283,6 +286,24 @@ fn print_blackbox() {
     } else if !dumped {
         with_console(|console| {
             let _ = writeln!(console, "blackbox: dump failed");
+        });
+    }
+}
+
+fn handle_blackbox_demo() {
+    if qemu_m3::robot_app::request_demo() {
+        with_console(|console| {
+            let _ = writeln!(
+                console,
+                "Blackbox demo: injecting sensor failure, then crashing and rebooting..."
+            );
+        });
+    } else {
+        with_console(|console| {
+            let _ = writeln!(
+                console,
+                "Blackbox demo: recorder is already frozen; start a fresh QEMU run"
+            );
         });
     }
 }
@@ -651,6 +672,10 @@ fn handle_line(line: &[u8]) -> LineAction {
             print_blackbox();
             LineAction::Continue
         }
+        Command::BlackboxDemo => {
+            handle_blackbox_demo();
+            LineAction::Continue
+        }
         Command::Reboot => {
             with_console(|console| {
                 let _ = writeln!(console, "Rebooting...");
@@ -686,6 +711,15 @@ extern "C" fn task_shell(_arg: u32) -> ! {
     with_console(|console| {
         let _ = writeln!(console, "NANO-RX READY");
     });
+    if qemu_m3::robot_app::take_demo_dump_request() {
+        with_console(|console| {
+            let _ = writeln!(console, "BLACKBOX DEMO DUMP BEGIN");
+        });
+        print_blackbox();
+        with_console(|console| {
+            let _ = writeln!(console, "BLACKBOX DEMO DUMP END");
+        });
+    }
     print_prompt();
 
     let mut editor = LineEditor::new();

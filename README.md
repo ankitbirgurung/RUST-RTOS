@@ -193,6 +193,7 @@ backspace/delete, and limits a command line to 64 bytes.
 | `watchdog` | List critical-task watchdog entries. |
 | `watchdog register <ticks>` / `kick` / `unregister` | Register the shell task, check in, or remove its watchdog entry. |
 | `blackbox` / `blackbox dump` | Dump the persistent, checksummed robot black box (header, control settings, and recorded steps). |
+| `blackbox demo` | Inject a distance-sensor failure, record and freeze it, crash, reboot, and dump the black box automatically. |
 | `reboot` | Request a Cortex-M system reset; the image boots back to a working prompt. |
 | `shutdown` | Exit QEMU with semihosting status 0. |
 
@@ -225,6 +226,20 @@ would then have moved:** it deliberately replays the recorded sensor inputs
 only. A changed output would change the robot's later motion, so decisions
 after the first difference are not a trajectory prediction; only the first
 differing decision is a deterministic comparison of the control logic.
+
+### One-command black-box demo
+
+The host script runs the whole incident sequence in one command: it boots
+`nano-rx.elf` under QEMU, types `blackbox demo`, waits for the injected sensor
+failure, crash, reset, and automatic post-reboot dump, saves the dump to
+`target\blackbox-demo.txt`, and replays it with `nano-replay`:
+
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File .\tools\blackbox_demo.ps1
+```
+
+The demo prints `BLACKBOX DEMO: PASS` only after the replay reports matching
+outputs. `tools\test_qemu.ps1` runs the same demo as part of its QEMU test pass.
 
 ## Repository layout
 
