@@ -18,6 +18,7 @@ use cortex_m_rt::{entry, exception};
 use kernel::diag::DIAGNOSTICS;
 use kernel::selftest::KERNEL_CASES;
 use kernel::task::TaskId;
+use mps2_an386::interrupt;
 use mps2_an386::selftest::CASES as PLATFORM_CASES;
 use mps2_an386::semihosting;
 use mps2_an386::timer;
@@ -27,7 +28,7 @@ const HIGH_PRIORITY: preempt::Priority = 1;
 const LOW_PRIORITY: preempt::Priority = preempt::LOWEST_PRIORITY;
 const WATCHDOG_TICKS: u32 = 300;
 
-#[repr(align(32))]
+#[repr(align(128))]
 struct AlignedStack([u32; 1024]);
 
 static mut STACK_OLD: AlignedStack = AlignedStack([0; 1024]);
@@ -75,6 +76,11 @@ fn SysTick() {
     if now >= WATCHDOG_TICKS && !FINISHED.load(Ordering::Relaxed) {
         fail_timeout();
     }
+}
+
+#[cortex_m_rt::interrupt]
+fn TIMER0() {
+    mps2_an386::selftest::timer0_isr();
 }
 
 fn fail(stage: u32) -> ! {
