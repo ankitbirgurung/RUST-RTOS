@@ -101,7 +101,7 @@ pub enum StorageError {
     IsDirectory,
     /// A path component is not a directory.
     NotDirectory,
-    /// A file or directory name is invalid.
+    /// A file or directory name is not a valid FAT 8.3 short name.
     InvalidName,
     /// An argument (for example a source and destination copy path) is invalid.
     InvalidInput,
@@ -570,13 +570,27 @@ fn clean_path(path: &str) -> Result<&str, StorageError> {
         if component.is_empty()
             || component == "."
             || component == ".."
-            || component.len() > 255
-            || component.contains('\0')
+            || !is_short_name(component)
         {
             return Err(StorageError::InvalidName);
         }
     }
     Ok(trimmed)
+}
+
+/// Returns whether `name` is a FAT 8.3 name. Long names are not stored in the
+/// no-alloc configuration, so they are rejected instead of being shortened.
+fn is_short_name(name: &str) -> bool {
+    let (base, extension) = match name.split_once('.') {
+        Some((base, extension)) if !extension.is_empty() => (base, extension),
+        Some(_) => return false,
+        None => (name, ""),
+    };
+    let valid = |byte: u8| byte.is_ascii_alphanumeric() || b"!#$%&'()-@^_`{}~".contains(&byte);
+    (1..=8).contains(&base.len())
+        && extension.len() <= 3
+        && base.bytes().all(valid)
+        && extension.bytes().all(valid)
 }
 
 fn clean_dir_path(path: &str) -> Result<&str, StorageError> {
@@ -960,6 +974,27 @@ mod tests {
         assert_eq!(storage.write("a//b", b"x"), Err(StorageError::InvalidName));
         assert_eq!(storage.write("", b"x"), Err(StorageError::InvalidName));
         assert_eq!(storage.copy("a", "a"), Err(StorageError::InvalidInput));
+    }
+
+    #[test]
+    fn names_outside_8_3_are_rejected() {
+        let mut storage = mounted();
+        for name in [
+            "averylongname.txt",
+            "a.text",
+            "two.dots.txt",
+            "has space",
+            "dot.",
+            ".hidden",
+        ] {
+            assert_eq!(
+                storage.write(name, b"x"),
+                Err(StorageError::InvalidName),
+                "{name}"
+            );
+        }
+        assert_eq!(storage.write("ABCDEFGH.TXT", b"x"), Ok(1));
+        assert_eq!(storage.list("", |_, _, _| {}), Ok(1));
     }
 
     #[test]
