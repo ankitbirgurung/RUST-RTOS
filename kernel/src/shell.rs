@@ -217,6 +217,8 @@ pub enum Command<'a> {
     WatchdogUnregister,
     /// Dump the persistent robot black box.
     BlackboxDump,
+    /// Clear the persistent robot black box, including a latched failure.
+    BlackboxClear,
     /// Run the sensor-failure/crash/reboot/dump black-box demo.
     BlackboxDemo,
     /// Unrecognized command text, trimmed of surrounding spaces and tabs.
@@ -247,6 +249,7 @@ pub fn parse_command(line: &[u8]) -> Command<'_> {
         b"timers" => Command::Timers,
         b"watchdog" => Command::Watchdog,
         b"blackbox" | b"blackbox dump" => Command::BlackboxDump,
+        b"blackbox clear" => Command::BlackboxClear,
         b"blackbox demo" => Command::BlackboxDemo,
         other => parse_extended_command(other),
     }
@@ -642,6 +645,8 @@ mod tests {
 
         assert_eq!(parse_command(b"blackbox"), Command::BlackboxDump);
         assert_eq!(parse_command(b"  blackbox dump\t"), Command::BlackboxDump);
+        assert_eq!(parse_command(b"blackbox clear"), Command::BlackboxClear);
+        assert_eq!(parse_command(b"  blackbox clear\t"), Command::BlackboxClear);
         assert_eq!(parse_command(b"blackbox demo"), Command::BlackboxDemo);
         assert_eq!(
             parse_command(b"blackbox bogus"),

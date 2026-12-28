@@ -11,8 +11,8 @@
 //! the shell task blocks on that queue and edits one command line with no
 //! heap. The shell handles `help`, `version`, `uptime`, `tasks`, `errors`,
 //! `demo start|stop|status`, `events`/`event`, `timers`/`timer`, `watchdog`,
-//! `blackbox`/`blackbox dump`/`blackbox demo`, `reboot`, and `shutdown`, and
-//! stays running until the user shuts it down.
+//! `blackbox`/`blackbox dump`/`blackbox clear`/`blackbox demo`, `reboot`, and
+//! `shutdown`, and stays running until the user shuts it down.
 
 use core::fmt::Write;
 use core::sync::atomic::{AtomicBool, AtomicU32, Ordering};
@@ -142,7 +142,7 @@ fn print_help() {
         );
         let _ = writeln!(
             console,
-            "  blackbox - dump the persistent robot black box, or blackbox demo"
+            "  blackbox - dump, clear, or demo the persistent robot black box"
         );
         let _ = writeln!(console, "  reboot   - reset the system and boot again");
         let _ = writeln!(
@@ -290,6 +290,18 @@ fn print_blackbox() {
     }
 }
 
+fn handle_blackbox_clear() {
+    if qemu_m3::robot_app::clear() {
+        with_console(|console| {
+            let _ = writeln!(console, "Blackbox cleared: records=0 frozen=0");
+        });
+    } else {
+        with_console(|console| {
+            let _ = writeln!(console, "blackbox: busy");
+        });
+    }
+}
+
 fn handle_blackbox_demo() {
     if qemu_m3::robot_app::request_demo() {
         with_console(|console| {
@@ -302,7 +314,7 @@ fn handle_blackbox_demo() {
         with_console(|console| {
             let _ = writeln!(
                 console,
-                "Blackbox demo: recorder is already frozen; start a fresh QEMU run"
+                "Blackbox demo: recorder is already frozen; run blackbox clear or start a fresh QEMU run"
             );
         });
     }
@@ -670,6 +682,10 @@ fn handle_line(line: &[u8]) -> LineAction {
         }
         Command::BlackboxDump => {
             print_blackbox();
+            LineAction::Continue
+        }
+        Command::BlackboxClear => {
+            handle_blackbox_clear();
             LineAction::Continue
         }
         Command::BlackboxDemo => {

@@ -410,7 +410,7 @@ function Invoke-QemuShellTest {
             @{
                 Name = 'help via backspace edit'
                 Input = ('helx' + [char]8 + 'p' + "`n")
-                Pattern = '(?s)Commands:.*help\s+- show this command list.*version\s+- show product.*demo\s+- demo start\|stop\|status.*events\s+- event.*timers\s+- timer.*watchdog\s+- show entries.*blackbox\s+- dump the persistent robot black box, or blackbox demo.*reboot\s+- reset.*shutdown\s+- exit QEMU'
+                Pattern = '(?s)Commands:.*help\s+- show this command list.*version\s+- show product.*demo\s+- demo start\|stop\|status.*events\s+- event.*timers\s+- timer.*watchdog\s+- show entries.*blackbox\s+- dump, clear, or demo the persistent robot black box.*reboot\s+- reset.*shutdown\s+- exit QEMU'
             },
             @{
                 Name = 'version'
@@ -426,6 +426,11 @@ function Invoke-QemuShellTest {
                 Name = 'blackbox dump'
                 Input = "blackbox`n"
                 Pattern = '(?s)BLACKBOX v2.*header .*capacity=64.*settings target_mm=500.*record index=0.*BLACKBOX END'
+            },
+            @{
+                Name = 'blackbox clear'
+                Input = "blackbox clear`n"
+                Pattern = 'Blackbox cleared:\s+records=0\s+frozen=0'
             },
             @{
                 Name = 'demo usage'

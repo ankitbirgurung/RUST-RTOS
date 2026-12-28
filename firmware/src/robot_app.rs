@@ -46,6 +46,7 @@ const DEMO_STAGE_CRASHED: u32 = 2;
 
 static BLACKBOX_LOCK: preempt::Mutex = preempt::Mutex::new();
 static DEMO_REQUEST: AtomicBool = AtomicBool::new(false);
+static CLEAR_REQUEST: AtomicBool = AtomicBool::new(false);
 /// Last reason delivered to the safe-state hook; `0xFF` means none yet.
 static HOOK_REASON: AtomicU32 = AtomicU32::new(0xFF);
 
@@ -86,6 +87,7 @@ pub fn init() {
         write_demo_stage(DEMO_STAGE_NONE);
     }
     DEMO_REQUEST.store(false, Ordering::Release);
+    CLEAR_REQUEST.store(false, Ordering::Release);
     HOOK_REASON.store(0xFF, Ordering::Release);
 }
 
@@ -145,17 +147,39 @@ pub fn freeze(reason: BlackBoxFreezeReason) -> bool {
     with_blackbox(|blackbox| blackbox.freeze(reason)).unwrap_or(false)
 }
 
-/// Installs the safe-state hook body: latch the reason and freeze the box.
+/// Clears the persistent black box, including a latched failure, and asks the
+/// robot task to restart from a fresh boot-safe controller.
 ///
-/// Runs in fault, panic, watchdog, and reset paths. It only touches static
-/// memory and performs no blocking or allocation.
+/// Returns `false` if the black-box mutex is unavailable.
+pub fn clear() -> bool {
+    let cleared = with_blackbox(|blackbox| {
+        let settings = blackbox.settings();
+        blackbox.clear(settings);
+    })
+    .is_some();
+    if cleared {
+        write_demo_stage(DEMO_STAGE_NONE);
+        DEMO_REQUEST.store(false, Ordering::Release);
+        CLEAR_REQUEST.store(true, Ordering::Release);
+    }
+    cleared
+}
+
+/// Installs the safe-state hook body: latch the reason and freeze the box on
+/// failures.
+///
+/// Runs in fault, panic, watchdog, and reset paths. Boot and reset are normal
+/// safe states, so they do not freeze the recorder (motors stay gated by the
+/// safe-state latch). It only touches static memory and performs no blocking
+/// or allocation.
 pub fn on_safe_state(reason: SafeStateReason) {
     HOOK_REASON.store(u32::from(reason.as_u8()), Ordering::Release);
+    let Some(freeze_reason) = BlackBoxFreezeReason::from_safe_state(reason) else {
+        return;
+    };
     // SAFETY: fatal paths have exclusive control of the system; no task can
     // resume after the hook returns to its fatal reporter/reset path.
     let blackbox = unsafe { &mut *blackbox_unchecked() };
-    let freeze_reason =
-        BlackBoxFreezeReason::from_safe_state(reason).unwrap_or(BlackBoxFreezeReason::Fault);
     let _ = blackbox.freeze(freeze_reason);
 }
 
@@ -174,14 +198,21 @@ pub extern "C" fn robot_task(_arg: u32) -> ! {
     let mut demo_requested = false;
 
     loop {
+        if CLEAR_REQUEST.swap(false, Ordering::AcqRel) {
+            robot = SimulatedTwoWheelRobot::new(ROBOT_INITIAL_DISTANCE_MM);
+            controller = RobotController::new(settings);
+            arm_next = true;
+            demo_requested = false;
+        }
         if DEMO_REQUEST.swap(false, Ordering::AcqRel) {
             demo_requested = true;
             robot.inject_sensor_fault();
         }
         if is_frozen() {
-            // Preserve the frozen evidence and keep the simulated motors off.
+            // Preserve the frozen evidence and keep the simulated motors off
+            // until an operator clears the failure record.
             robot.stop_motors();
-            let _ = preempt::sleep(1000);
+            let _ = preempt::sleep(50);
             continue;
         }
 

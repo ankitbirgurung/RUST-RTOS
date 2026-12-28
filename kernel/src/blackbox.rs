@@ -136,14 +136,16 @@ impl BlackBoxFreezeReason {
     }
 
     /// Maps a safe-state reason to a freeze reason, if it represents a failure.
+    ///
+    /// Boot and reset are normal safe states, not failures, so they do not
+    /// freeze the recorder. The motors remain gated by the safe-state latch.
     pub const fn from_safe_state(reason: SafeStateReason) -> Option<Self> {
         match reason {
-            SafeStateReason::Boot => None,
+            SafeStateReason::Boot | SafeStateReason::Reset => None,
             SafeStateReason::EmergencyStop => Some(Self::EmergencyStop),
             SafeStateReason::Fault => Some(Self::Fault),
             SafeStateReason::Panic => Some(Self::Panic),
             SafeStateReason::WatchdogExpiry => Some(Self::WatchdogExpiry),
-            SafeStateReason::Reset => Some(Self::Reset),
             SafeStateReason::CommandTimeout => Some(Self::CommandTimeout),
         }
     }
@@ -507,7 +509,10 @@ impl<const N: usize> BlackBox<N> {
         self.clear(settings);
     }
 
-    /// Clears all records and header state and records `settings`.
+    /// Clears all records, latches, and header state and records `settings`.
+    ///
+    /// This is the recovery path for an operator who has captured a failure
+    /// record: the cleared recorder is unfrozen and accepts new records again.
     pub fn clear(&mut self, settings: ControlSettings) {
         self.header = BlackBoxHeader::zero(settings);
         self.header.magic = BLACKBOX_MAGIC;
@@ -1013,8 +1018,28 @@ mod tests {
             None
         );
         assert_eq!(
+            BlackBoxFreezeReason::from_safe_state(SafeStateReason::Reset),
+            None
+        );
+        assert_eq!(
             BlackBoxFreezeReason::from_safe_state(SafeStateReason::Fault),
             Some(BlackBoxFreezeReason::Fault)
+        );
+        assert_eq!(
+            BlackBoxFreezeReason::from_safe_state(SafeStateReason::EmergencyStop),
+            Some(BlackBoxFreezeReason::EmergencyStop)
+        );
+        assert_eq!(
+            BlackBoxFreezeReason::from_safe_state(SafeStateReason::Panic),
+            Some(BlackBoxFreezeReason::Panic)
+        );
+        assert_eq!(
+            BlackBoxFreezeReason::from_safe_state(SafeStateReason::WatchdogExpiry),
+            Some(BlackBoxFreezeReason::WatchdogExpiry)
+        );
+        assert_eq!(
+            BlackBoxFreezeReason::from_safe_state(SafeStateReason::CommandTimeout),
+            Some(BlackBoxFreezeReason::CommandTimeout)
         );
         for reason in [
             BlackBoxFreezeReason::None,
@@ -1193,6 +1218,27 @@ mod tests {
         assert_eq!(blackbox.memory_bytes(), 52 + 64 * 52);
         // Empty-record CRC state is the CRC-32 initial value.
         assert_eq!(blackbox.records_crc(), crc32_init());
+    }
+
+    #[test]
+    fn clear_unfreezes_and_restarts_recording_after_a_failure() {
+        let settings = ControlSettings::default_settings();
+        let mut blackbox = BlackBox::<4>::new(settings);
+        blackbox.push(record(1, 10)).unwrap();
+        assert!(blackbox.freeze(BlackBoxFreezeReason::SensorFailure));
+        assert_eq!(blackbox.push(record(2, 20)), Err(BlackBoxError::Frozen));
+        assert!(blackbox.is_frozen());
+
+        blackbox.clear(settings);
+        assert!(blackbox.is_empty());
+        assert!(!blackbox.is_frozen());
+        assert_eq!(blackbox.freeze_reason(), BlackBoxFreezeReason::None);
+        assert_eq!(blackbox.next_sequence(), 0);
+        assert!(blackbox.verify().is_ok());
+        assert_eq!(blackbox.push(record(3, 30)), Ok(0));
+        assert_eq!(blackbox.len(), 1);
+        assert_eq!(blackbox.get(0).unwrap().tick, 3);
+        assert!(blackbox.verify().is_ok());
     }
 
     #[test]
