@@ -10,7 +10,7 @@ compile no code, spawn no tasks, and reserve no static RAM.
 | --- | --- | --- | --- |
 | `firmware` | required for images | — | Bare-metal firmware entry points |
 | `shell` | **off** | `kernel/shell` | UART RX task, shell task, line editor/parser, demo producer/consumer tasks, shell command handlers |
-| `usb-storage` | **off** | `kernel/usb-storage`, `mps2-an386/usb-storage` | Simulated USB block device, FAT files, and storage task (storage layer added by v1.2 item 3) |
+| `usb-storage` | **off** | `kernel/usb-storage`, `mps2-an386/usb-storage` | Simulated USB block device, no-heap FAT files, dedicated storage task, and `usb-image` host tool |
 | `robot` | on | `kernel/robot` | Simulated robot task, controller, motors, and safe-stop path |
 | `blackbox` | on | `kernel/blackbox` | Persistent robot black box and replay support (implies the kernel robot feature) |
 | `capi` | on | optional `capi` dependency | C ABI crate and C demo archive (built only when enabled) |
@@ -82,9 +82,47 @@ generated table is written to `target/feature-check/report.md`):
 
 The `usb-storage` row above is the feature-split baseline: at that commit the
 feature flag existed but its storage layer had not yet been added, so the
-image matched the core exactly. The final per-build sizes after the storage,
-shell-file, and stack/tickless items are recorded in the v1.2 results section
-of [BENCHMARKS.md](../BENCHMARKS.md) and [MEMORY.md](../MEMORY.md).
+image matched the core exactly. After the storage implementation, the
+`usb-storage` build is 59,420 bytes of flash and 16,396 bytes of static RAM;
+`shell+usb-storage` is 74,916 / 29,920 and `all` is 88,648 / 37,420. The final
+per-build sizes after the shell-file, stack, and tickless items are recorded in
+the v1.2 results section of [BENCHMARKS.md](../BENCHMARKS.md) and
+[MEMORY.md](../MEMORY.md).
+
+## USB storage (item 3)
+
+`usb-storage` adds three pieces without a heap or `std`:
+
+- `kernel::storage` defines the `BlockDevice` sector trait, `Storage<D>` media
+  state (`Ejected`/`Mounted`), and allocation-free `list`, `read`, `write`,
+  `copy`, `remove`, `mkdir`, and `stats` operations over the `fatfs 0.3.6`
+  crate. Paths are bounded, `.`/`..` components are rejected, and directory
+  listings hide the FAT `.`/`..` links. Missing, ejected, full, read-only, and
+  damaged media return `StorageError` values instead of panicking. A local
+  patch in `third_party/fatfs` replaces two corrupted-volume `panic!` paths
+  with `Invalid...` I/O errors that map to `StorageError::Damaged`.
+- `platforms/mps2-an386/src/usb_disk.rs` implements `BlockDevice` over ARM
+  semihosting using one hard-coded host file, `nano-rx-usb.img` (15 bytes,
+  NUL-terminated in a static). No API accepts a host path, and the image is
+  opened `r+b` so a missing file fails instead of being created. Real USB
+  hardware is not implemented; QEMU's MPS2 machine has no USB controller.
+- `firmware/src/usb_app.rs` owns a dedicated low-priority storage task and a
+  fixed-size request/response protocol. All FAT work runs in that task; clients
+  wait on kernel events. The task is spawned only when `usb-storage` is
+  enabled.
+
+Create the simulated stick image on the host with the workspace tool (default
+1 MiB, range 64 KiB..1 GiB):
+
+```powershell
+cargo run --locked -p usb-image -- .\nano-rx-usb.img 1024
+```
+
+The firmware is run with QEMU semihosting enabled
+(`-semihosting-config enable=on,target=native`) and the image in the current
+directory. The image tool and kernel storage layer are host-tested; QEMU
+execution of the simulated stick is **NOT RUN** here because `qemu-system-arm`
+is not installed. Real USB hardware is not implemented.
 
 ## Notes
 

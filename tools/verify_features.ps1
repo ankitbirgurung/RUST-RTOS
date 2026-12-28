@@ -114,12 +114,17 @@ foreach ($variant in $variants) {
     $images[$variant.Name] = Build-Image -Variant $variant.Name -Features $variant.Features -BinName $variant.Bin
 }
 
+$usbMarkers = @('usb_storage_task', 'SemihostingDisk', 'STACK_USB_STORAGE')
+$shellMarkers = @('task_shell', 'task_demo_producer', 'task_demo_consumer', 'shell_timer_callback', 'kernel5shell')
+$robotMarkers = @('robot_task', 'blackbox_app', 'kernel8blackbox')
 $allFeatureMarkers = @(
     'task_shell',
     'task_demo_producer',
     'task_demo_consumer',
     'shell_timer_callback',
     'kernel5shell',
+    'usb_storage_task',
+    'SemihostingDisk',
     'robot_task',
     'blackbox_app',
     'kernel8blackbox',
@@ -128,23 +133,24 @@ $allFeatureMarkers = @(
 )
 
 Assert-Markers $images['core'] @() $allFeatureMarkers
-Assert-Markers $images['shell'] @('task_shell', 'task_demo_producer', 'task_demo_consumer', 'shell_timer_callback', 'kernel5shell') @('robot_task', 'blackbox_app', 'kernel8blackbox', 'kernel8selftest', 'nano_rx_abi_version')
-Assert-Markers $images['usb-storage'] @() @('task_shell', 'kernel5shell', 'robot_task', 'blackbox_app', 'kernel8blackbox', 'kernel8selftest', 'nano_rx_abi_version')
-Assert-Markers $images['robot'] @('robot_task') @('task_shell', 'kernel5shell', 'blackbox_app', 'kernel8blackbox', 'kernel8selftest', 'nano_rx_abi_version')
-Assert-Markers $images['blackbox'] @('robot_task', 'blackbox_app', 'kernel8blackbox') @('task_shell', 'kernel5shell', 'kernel8selftest', 'nano_rx_abi_version')
-Assert-Markers $images['selftests'] @('kernel8selftest') @('task_shell', 'kernel5shell', 'robot_task', 'blackbox_app', 'kernel8blackbox', 'nano_rx_abi_version')
-Assert-Markers $images['shell+usb-storage'] @('task_shell', 'kernel5shell') @('robot_task', 'blackbox_app', 'kernel8blackbox', 'kernel8selftest', 'nano_rx_abi_version')
-Assert-Markers $images['all'] @('task_shell', 'kernel5shell', 'robot_task', 'blackbox_app', 'kernel8blackbox', 'kernel8selftest') @('nano_rx_abi_version')
-Assert-Markers $images['selftests-only'] @('kernel8selftest') @('task_shell', 'robot_task', 'blackbox_app', 'kernel8blackbox', 'nano_rx_abi_version')
-Assert-Markers $images['capi'] @('kernel8selftest', 'nano_rx_abi_version', 'nano_rx_task_create') @('task_shell', 'kernel5shell', 'robot_task', 'blackbox_app', 'kernel8blackbox')
+Assert-Markers $images['shell'] $shellMarkers @('usb_storage_task', 'SemihostingDisk', 'robot_task', 'blackbox_app', 'kernel8blackbox', 'kernel8selftest', 'nano_rx_abi_version')
+Assert-Markers $images['usb-storage'] $usbMarkers @('task_shell', 'kernel5shell', 'robot_task', 'blackbox_app', 'kernel8blackbox', 'kernel8selftest', 'nano_rx_abi_version')
+Assert-Markers $images['robot'] @('robot_task') @('task_shell', 'kernel5shell', 'usb_storage_task', 'SemihostingDisk', 'blackbox_app', 'kernel8blackbox', 'kernel8selftest', 'nano_rx_abi_version')
+Assert-Markers $images['blackbox'] @('robot_task', 'blackbox_app', 'kernel8blackbox') @('task_shell', 'kernel5shell', 'usb_storage_task', 'SemihostingDisk', 'kernel8selftest', 'nano_rx_abi_version')
+Assert-Markers $images['selftests'] @('kernel8selftest') @('task_shell', 'kernel5shell', 'usb_storage_task', 'SemihostingDisk', 'robot_task', 'blackbox_app', 'kernel8blackbox', 'nano_rx_abi_version')
+Assert-Markers $images['shell+usb-storage'] ($shellMarkers + $usbMarkers) @('robot_task', 'blackbox_app', 'kernel8blackbox', 'kernel8selftest', 'nano_rx_abi_version')
+Assert-Markers $images['all'] ($shellMarkers + $usbMarkers + $robotMarkers + @('kernel8selftest')) @('nano_rx_abi_version')
+Assert-Markers $images['selftests-only'] @('kernel8selftest') @('task_shell', 'usb_storage_task', 'SemihostingDisk', 'robot_task', 'blackbox_app', 'kernel8blackbox', 'nano_rx_abi_version')
+Assert-Markers $images['capi'] @('kernel8selftest', 'nano_rx_abi_version', 'nano_rx_task_create') @('task_shell', 'kernel5shell', 'usb_storage_task', 'SemihostingDisk', 'robot_task', 'blackbox_app', 'kernel8blackbox')
 
 # Static task stacks and feature-owned RAM must exist only in builds that enable them.
 $coreSymbols = Get-Symbols -Elf $images['core'].Elf
-foreach ($marker in @('STACK_SHELL', 'STACK_DEMO_PRODUCER', 'STACK_DEMO_CONSUMER', 'STACK_ROBOT', 'BLACKBOX')) {
+foreach ($marker in @('STACK_SHELL', 'STACK_DEMO_PRODUCER', 'STACK_DEMO_CONSUMER', 'STACK_ROBOT', 'STACK_USB_STORAGE', 'BLACKBOX')) {
     Assert-True (-not (Has-Symbol $coreSymbols $marker)) "core: unexpected feature static '$marker'"
 }
 Assert-True (Has-Symbol (Get-Symbols -Elf $images['shell'].Elf) 'STACK_SHELL') 'shell: missing STACK_SHELL'
 Assert-True (Has-Symbol (Get-Symbols -Elf $images['robot'].Elf) 'STACK_ROBOT') 'robot: missing STACK_ROBOT'
+Assert-True (Has-Symbol (Get-Symbols -Elf $images['usb-storage'].Elf) 'STACK_USB_STORAGE') 'usb-storage: missing STACK_USB_STORAGE'
 Assert-True (Has-Symbol (Get-Symbols -Elf $images['blackbox'].Elf) 'BLACKBOX') 'blackbox: missing BLACKBOX'
 
 $rows = @()
@@ -172,17 +178,17 @@ foreach ($name in @('core', 'shell', 'usb-storage', 'robot', 'blackbox', 'selfte
 }
 
 # A disabled feature must not add code or RAM. The core build must be the
-# smallest product image, and the placeholder usb-storage flag must add nothing
-# until the storage implementation lands (its own symbols are checked then).
+# smallest product image, and each enabled feature must add its own code/RAM
+# (the usb-storage build includes the FAT layer and storage task).
 $coreRow = $rows | Where-Object { $_.Variant -eq 'core' } | Select-Object -First 1
-foreach ($name in @('shell', 'robot', 'blackbox', 'selftests', 'shell+usb-storage', 'all')) {
+foreach ($name in @('shell', 'usb-storage', 'robot', 'blackbox', 'selftests', 'shell+usb-storage', 'all')) {
     $row = $rows | Where-Object { $_.Variant -eq $name } | Select-Object -First 1
     Assert-True ($row.Text -ge $coreRow.Text) "${name}: .text ($($row.Text)) smaller than core ($($coreRow.Text))"
     Assert-True ($row.Ram -ge $coreRow.Ram) "${name}: static RAM ($($row.Ram)) smaller than core ($($coreRow.Ram))"
 }
 $usbRow = $rows | Where-Object { $_.Variant -eq 'usb-storage' } | Select-Object -First 1
-Assert-True ($usbRow.Text -eq $coreRow.Text) "usb-storage placeholder changed .text without implementation"
-Assert-True ($usbRow.Ram -eq $coreRow.Ram) "usb-storage placeholder changed RAM without implementation"
+Assert-True ($usbRow.Text -gt $coreRow.Text) "usb-storage added no .text code"
+Assert-True ($usbRow.Ram -gt $coreRow.Ram) "usb-storage added no static RAM"
 
 $report = New-Object System.Collections.Generic.List[string]
 $report.Add('# NANO-RX v1.2 feature-build verification')
@@ -195,7 +201,7 @@ foreach ($row in $rows) {
     $report.Add(('| {0} | `{1}` | {2} | {3} | {4} | {5} | {6} | {7} | {8} |' -f $row.Variant, $row.Features, $row.Flash, $row.Text, $row.Rodata, $row.Data, $row.Bss, $row.Uninit, $row.Ram))
 }
 $report.Add('')
-$report.Add('Symbol checks: feature tasks, shell parser, black-box storage, self-tests, and C ABI symbols appear only in builds that enable them; `shell` and `usb-storage` are independent features.')
+$report.Add('Symbol checks: feature tasks, shell parser, USB storage task/device/FAT symbols, black-box storage, self-tests, and C ABI symbols appear only in builds that enable them; `shell` and `usb-storage` are independent features.')
 $reportPath = Join-Path $outDir 'report.md'
 [System.IO.File]::WriteAllLines($reportPath, $report)
 Write-Host ''

@@ -11,4 +11,8 @@ shell = []
 robot = []
 blackbox = ["robot"]
 selftests = []
-usb-storage = []
+usb-storage = ["dep:fatfs", "dep:core_io"]
+
+[dependencies]
+core_io = { version = "0.1", optional = true }
+fatfs = { version = "0.3.6", default-features = false, features = ["core_io"], optional = true }

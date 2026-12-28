@@ -20,6 +20,8 @@ pub mod timer;
 pub mod timer0;
 pub mod timer1;
 pub mod uart;
+#[cfg(feature = "usb-storage")]
+pub mod usb_disk;
 pub mod vectors;
 
 pub use vectors::__INTERRUPTS;

@@ -53,6 +53,8 @@ const WORKER_PRIORITY: preempt::Priority = 1;
 const SHELL_PRIORITY: preempt::Priority = 3;
 #[cfg(feature = "shell")]
 const DEMO_PRIORITY: preempt::Priority = 2;
+#[cfg(feature = "usb-storage")]
+const USB_STORAGE_PRIORITY: preempt::Priority = 1;
 
 const HEARTBEAT_SLEEP_TICKS: u32 = 250;
 const WORKER_SLEEP_TICKS: u32 = 40;
@@ -78,6 +80,8 @@ static mut STACK_DEMO_PRODUCER: AlignedStack = AlignedStack([0; 1024]);
 static mut STACK_DEMO_CONSUMER: AlignedStack = AlignedStack([0; 1024]);
 #[cfg(feature = "robot")]
 static mut STACK_ROBOT: AlignedStack = AlignedStack([0; 1024]);
+#[cfg(feature = "usb-storage")]
+static mut STACK_USB_STORAGE: AlignedStack = AlignedStack([0; 1024]);
 
 static HEARTBEAT_COUNT: AtomicU32 = AtomicU32::new(0);
 static WORKER_COUNT: AtomicU32 = AtomicU32::new(0);
@@ -1033,6 +1037,24 @@ fn main() -> ! {
         .is_err()
         {
             fail(6);
+        }
+    }
+    #[cfg(feature = "usb-storage")]
+    {
+        // SAFETY: as above, `STACK_USB_STORAGE` is borrowed once for the
+        // dedicated storage task, which is the only context that performs
+        // filesystem I/O.
+        let stack_usb_storage: &'static mut [u32] =
+            unsafe { &mut (*core::ptr::addr_of_mut!(STACK_USB_STORAGE)).0 };
+        if preempt::spawn(
+            stack_usb_storage,
+            qemu_m3::usb_app::usb_storage_task,
+            6,
+            USB_STORAGE_PRIORITY,
+        )
+        .is_err()
+        {
+            fail(7);
         }
     }
 

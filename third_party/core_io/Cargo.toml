@@ -1,0 +1,14 @@
+[package]
+name = "core_io"
+version = "0.1.20210325"
+edition = "2021"
+license = "MIT OR Apache-2.0"
+description = "Minimal no_std Read/Write/Seek traits used by fatfs 0.3 without a heap or alloc"
+publish = false
+
+[lib]
+name = "core_io"
+path = "src/lib.rs"
+test = false
+doctest = false
+bench = false

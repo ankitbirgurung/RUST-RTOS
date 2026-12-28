@@ -47,6 +47,8 @@ pub mod selftest;
 #[cfg(feature = "shell")]
 pub mod shell;
 pub mod stack;
+#[cfg(feature = "usb-storage")]
+pub mod storage;
 pub mod task;
 pub mod time;
 pub mod timer;
@@ -94,6 +96,10 @@ pub use stack::{
     stack_peak_words, StackBounds, StackCheckError, StackGuard, IDLE_TASK_ID, MIN_STACK_WORDS,
     MIN_USABLE_STACK_WORDS, MPU_GUARD_ALIGNMENT, MPU_GUARD_BYTES, MPU_GUARD_WORDS, STACK_CANARY,
     STACK_FILL_PATTERN,
+};
+#[cfg(feature = "usb-storage")]
+pub use storage::{
+    BlockDevice, BlockError, MediaState, Storage, StorageError, StorageStats, BLOCK_SIZE,
 };
 pub use task::{Task, TaskAction, TaskContext, TaskId, TaskState};
 pub use time::{Clock, Tick};

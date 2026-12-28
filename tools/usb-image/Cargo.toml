@@ -1,0 +1,18 @@
+[package]
+name = "usb-image"
+version = "1.2.0"
+edition = "2021"
+license = "MIT OR Apache-2.0"
+publish = false
+
+[lib]
+name = "usb_image"
+path = "src/lib.rs"
+
+[[bin]]
+name = "usb-image"
+path = "src/main.rs"
+
+[dependencies]
+core_io = "0.1"
+fatfs = { version = "0.3.6", default-features = false, features = ["core_io"] }

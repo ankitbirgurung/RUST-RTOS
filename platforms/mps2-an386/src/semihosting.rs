@@ -15,6 +15,28 @@ const SYS_EXIT: u32 = 0x18;
 const SYS_EXIT_EXTENDED: u32 = 0x20;
 const ADP_STOPPED_APPLICATION_EXIT: u32 = 0x20026;
 
+/// Performs one 32-bit ARM semihosting operation.
+///
+/// `operation` is the semihosting call number and `argument` is either an
+/// immediate value or a pointer to the operation's parameter block.
+#[cfg(feature = "usb-storage")]
+pub(crate) fn call(operation: u32, argument: u32) -> u32 {
+    let mut result = operation;
+    // SAFETY: `bkpt 0xAB` with r0 = operation and r1 = argument is the
+    // documented 32-bit Cortex-M semihosting ABI. The caller owns the
+    // parameter block and keeps it alive for the duration of the call; the
+    // operation may read or write the pointed-to memory.
+    unsafe {
+        asm!(
+            "bkpt 0xAB",
+            inout("r0") result,
+            in("r1") argument,
+            options(nostack)
+        );
+    }
+    result
+}
+
 /// Terminates the emulated run with the given exit status.
 ///
 /// Status 0 uses the classic `SYS_EXIT` call with

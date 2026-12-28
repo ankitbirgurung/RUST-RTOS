@@ -36,5 +36,10 @@ path = "tests/sleep_wake_tests.rs"
 name = "diagnostics_tests"
 path = "tests/diagnostics_tests.rs"
 
+[[test]]
+name = "storage_tests"
+path = "tests/storage_tests.rs"
+
 [dependencies]
-kernel = { workspace = true, features = ["selftests"] }
+kernel = { workspace = true, features = ["selftests", "usb-storage"] }
+usb-image = { path = "../../tools/usb-image" }

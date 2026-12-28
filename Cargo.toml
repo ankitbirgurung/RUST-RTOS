@@ -1,5 +1,6 @@
 [workspace]
 resolver = "2"
+exclude = ["third_party/core_io", "third_party/fatfs"]
 members = [
     "kernel",
     "arch/cortex-m",
@@ -8,6 +9,7 @@ members = [
     "capi",
     "tests/runtime",
     "tools/replay",
+    "tools/usb-image",
 ]
 
 [workspace.dependencies]
@@ -17,6 +19,16 @@ kernel = { path = "kernel", default-features = false }
 cortex-m-arch = { path = "arch/cortex-m" }
 mps2-an386 = { path = "platforms/mps2-an386", default-features = false }
 capi = { path = "capi" }
+
+# The published core_io 0.1 release requires a 2018-era nightly compiler. This
+# local patch provides the small stable-Rust no_std I/O subset fatfs 0.3 uses.
+[patch.crates-io]
+core_io = { path = "third_party/core_io" }
+# fatfs 0.3.6 panics on two corrupted-volume paths (FAT32 special cluster in a
+# freed chain and writing at an offset without an allocated cluster). The local
+# patch returns `Invalid...` I/O errors instead so damaged media is reported
+# without panicking. The crate code and version are otherwise unchanged.
+fatfs = { path = "third_party/fatfs" }
 
 [profile.release]
 opt-level = "z"
