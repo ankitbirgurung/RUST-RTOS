@@ -260,7 +260,8 @@ The preemptive runtime serializes all shared scheduler state (thread context,
 kernel-aware interrupt queue sends, `PendSV`, CPU accounting, and task
 snapshots) with `cortex_m_arch::interrupt::critical_section`, which raises
 `BASEPRI` to `BASEPRI_THRESHOLD = 0x80` and restores the previous value on
-drop. The guard is nested-safe: it never weakens an already stronger mask
+drop, followed by an `ISB` so the restored mask takes effect before the caller
+continues. The guard is nested-safe: it never weakens an already stronger mask
 (`BASEPRI` nonzero and `<= 0x80`), and `KernelCriticalSection::keep_masked()`
 hands the mask to the start-first-task assembly. Because urgent interrupts
 (`0x40`) remain enabled during these sections, urgent handlers must not enter

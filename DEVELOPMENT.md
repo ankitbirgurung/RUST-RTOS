@@ -11,7 +11,9 @@ As of 2026-12-27:
   (`SysTick`, `UART0RX`, `UART0TX`, `Timer0`) use `0x80`, and `PendSV` uses
   `0xFF`. Preemptive runtime critical sections use `BASEPRI = 0x80` instead of
   `PRIMASK`, so urgent interrupts are never masked while kernel-aware
-  interrupts and `PendSV` are masked. Every interrupt in use has an explicit
+  interrupts and `PendSV` are masked. Restoring `BASEPRI` when a
+  `KernelCriticalSection` drops is followed by `ISB` so the restored mask takes
+  effect before the caller continues. Every interrupt in use has an explicit
   priority set at boot (`arch/cortex-m/src/boot.rs` for core exceptions and
   `platforms/mps2-an386/src/lib.rs` for MPS2 external interrupts). The
   cooperative compatibility executor keeps its original `PRIMASK` critical

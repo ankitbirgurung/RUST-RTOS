@@ -48,7 +48,9 @@ context and returns an `UrgentContext` error instead of corrupting state.
    ```
 
    The critical section writes `BASEPRI = effective_mask(previous)` and restores
-   `previous` on drop. It never weakens a mask that was already stronger.
+   `previous` on drop, then executes `ISB` so the restored priority takes effect
+   before the caller continues. It never weakens a mask that was already
+   stronger.
 
 2. How urgent context is detected (`arch/cortex-m/src/interrupt.rs`):
 

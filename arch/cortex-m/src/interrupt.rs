@@ -23,6 +23,7 @@
 //! implements at least three priority bits), so the same byte values read
 //! back unchanged on every supported implementation.
 
+use cortex_m::asm;
 use cortex_m::interrupt::InterruptNumber;
 use cortex_m::peripheral::scb::SystemHandler;
 use cortex_m::peripheral::{NVIC, SCB};
@@ -115,6 +116,10 @@ impl Drop for KernelCriticalSection {
             unsafe {
                 basepri::write(self.previous);
             }
+            // Ensure the restored mask takes effect before the caller continues
+            // (and before any following code can rely on a pending interrupt
+            // being delivered). See the Armv7-M exception priority rules.
+            asm::isb();
         }
     }
 }
