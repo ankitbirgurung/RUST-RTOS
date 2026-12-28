@@ -1,2 +1,3 @@
-﻿pub mod shell;
+﻿#[cfg(feature = "shell")]
+pub mod shell;
 
