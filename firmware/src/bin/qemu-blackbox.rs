@@ -170,7 +170,7 @@ fn second_boot() -> ! {
     let records_ok = count == expected_len
         && records[0].flags & RECORD_FLAG_ARM_REQUEST != 0
         && records[0].pre_armed()
-        && records[0].pre_safe_state() == None
+        && records[0].pre_safe_state().is_none()
         && records[0].pre_last_command_tick() == Some(0)
         && records[1].flags & RECORD_FLAG_ARM_REQUEST == 0
         && records[1].pre_armed()

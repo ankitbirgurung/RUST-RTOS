@@ -13,10 +13,13 @@ and one firmware package built as twenty-three images:
    urgent-context rejection);
    `kernel::shell` tests line editing and command parsing (including `version`,
    `reboot`, `shutdown`, `demo`, `events`/`event`, `timers`/`timer`,
-   `watchdog`, and `blackbox` subcommands); `kernel::safety`, `kernel::robot`,
-   `kernel::blackbox`, and `kernel::replay` cover safe state, the simulated
-   two-wheeled robot, persistent black-box recording, and replay/what-if;
-   `tools/replay` has unit tests for dump parsing and CLI behavior; the async
+   `watchdog`, and `blackbox` subcommands including `clear`); `kernel::safety`,
+   `kernel::robot`, `kernel::blackbox`, and `kernel::replay` cover safe state
+   (including snapshot/restore), the simulated two-wheeled robot, persistent
+   black-box recording (including pre-step safety state, failure-only freeze,
+   and clearing), and replay/what-if (including wrapped rings and driving
+   sensor failures); `tools/replay` has unit tests for dump/transcript parsing,
+   checksum verification, and CLI behavior; the async
    executor tests cover the no-heap fixed-capacity executor and wake-set
    polling; the executor tests cover the cooperative compatibility path.
 2. **Firmware self-tests** in `kernel` and `platforms/mps2-an386` are real
@@ -46,10 +49,13 @@ and one firmware package built as twenty-three images:
    `qemu-mpu-guard`, `qemu-mpu-recursion`, `qemu-mpu-local-arrays`,
    `qemu-watchdog`, `robot_motor`, `qemu-safe-state`, `qemu-robot`, and
    `qemu-blackbox`), checks output and exit code, drives `nano-rx` through
-   serial stdin/stdout with a timeout, runs `tools/blackbox_demo.ps1`, and
-   writes all build and QEMU output to one log (`target/qemu-results.log` by
-   default). It can use a copied directory of ELF files without building
-   (`-FirmwareDir <dir>` or `-SkipBuild`). **It has not been executed against
+   serial stdin/stdout with a timeout (including `blackbox clear`, a long
+   wrap that is replayed with `nano-replay` requiring 64 records, and an
+   unfrozen black box after normal reset), runs `tools/blackbox_demo.ps1` and
+   replays the captured demo dump with every record matching, and writes all
+   build and QEMU output to one log (`target/qemu-results.log` by default). It
+   can use a copied directory of ELF files without building (`-FirmwareDir
+   <dir>` or `-SkipBuild`). **It has not been executed against
    QEMU in this environment** because QEMU is not installed; it writes
    `overall: NOT RUN` to the log and exits with an error.
 
@@ -61,7 +67,7 @@ Run all workspace tests from the repository root:
 cargo test --workspace --locked
 ```
 
-This runs **171 tests**: 125 unit tests inside `kernel`, 4 unit tests in
+This runs **180 tests**: 131 unit tests inside `kernel`, 7 unit tests in
 `tools/replay` (`nano-replay`), and 42 integration tests in `tests/runtime/`.
 The integration package has no library or binary; it declares seven test
 targets:
@@ -76,7 +82,7 @@ targets:
 | `tests/runtime/tests/sleep_wake_tests.rs` | Exact deadline expiry, simultaneous sleeping wake-ups in round-robin order, mixed timer/notification wake-ups, idle with only waiting tasks, zero-tick sleep as yield, and deadline anchored at action application rather than poll start. |
 | `tests/runtime/tests/timer_tests.rs` | Tick/ms conversion and saturation, `MAX_SLEEP_TICKS` clamp, wraparound-safe deadline arithmetic, a full sleep across the `u32` wrap, the exact-deadline boundary, mixed long/short deadlines, `MAX_SLEEP_TICKS`/`2^31`/`u32::MAX` boundary clamping, and a `2^31`-tick sleep request clamped through the executor. |
 
-The 125 `kernel` unit tests are:
+The 131 `kernel` unit tests are:
 
 | Module | Count | Focus |
 | --- | ---: | --- |
@@ -88,20 +94,22 @@ The 125 `kernel` unit tests are:
 | `kernel::mutex::tests` | 2 | Owner/waiter bitmask round trips and rejection of out-of-range task IDs. |
 | `kernel::event::tests` | 3 | Latched event bits with explicit clear, `Any`/`All` condition checks, and waiter bitmask round trips with out-of-range ID rejection. |
 | `kernel::queue::tests` | 2 | FIFO ring-buffer behavior with wrap-around and full/empty handling, and separate send/receive waiter masks with out-of-range ID rejection. |
-| `kernel::shell::tests` | 6 | Printable ASCII storage/echo up to 64 bytes, echo suppression for excess bytes, backspace/delete editing without underflow (discarding excess bytes before erasing visible text), CR/LF/CRLF single termination, overlong-line flagging and backspace recovery, and exact command parsing (including `version`, `reboot`, `shutdown`, `demo start|stop|status`, `events`/`event set|clear|wait|status`, `timers`/`timer start|stop`, `watchdog register|kick|unregister`, and `blackbox`/`blackbox dump`/`blackbox demo`, with decimal and `0x` masks) with whitespace trimming and unknown commands. |
+| `kernel::shell::tests` | 6 | Printable ASCII storage/echo up to 64 bytes, echo suppression for excess bytes, backspace/delete editing without underflow (discarding excess bytes before erasing visible text), CR/LF/CRLF single termination, overlong-line flagging and backspace recovery, and exact command parsing (including `version`, `reboot`, `shutdown`, `demo start|stop|status`, `events`/`event set|clear|wait|status`, `timers`/`timer start|stop`, `watchdog register|kick|unregister`, and `blackbox`/`blackbox dump`/`blackbox clear`/`blackbox demo`, with decimal and `0x` masks) with whitespace trimming and unknown commands. |
 | `kernel::stack::tests` | 9 | Stack-bounds validation, usable `[low + 4, high)` PSP range, intact-canary/in-bounds acceptance, corrupted-canary and out-of-bounds failures, fill-pattern peak word counting above the canary, the 80-word minimum usable stack and 208-word total minimum (128 MPU guard words + 1 canary + 52 initial-frame + 26 PendSV-save + 1 alignment-slack word), and MPU guard geometry covering local arrays up to 256 bytes with frame overhead, 512-byte alignment, and guarded-slice rejection of short or misaligned stacks. |
-| `kernel::safety::tests` | 6 | Boot-safe gating until armed, emergency stop forcing zero output, command timeout latching and requiring clear+arm, timeout wraparound, fatal reasons latching until an explicit new boot state, and reason round trips with unknown values mapping to `Fault`. |
+| `kernel::safety::tests` | 7 | Boot-safe gating until armed, emergency stop forcing zero output, command timeout latching and requiring clear+arm, timeout wraparound, fatal reasons latching until an explicit new boot state, reason round trips with unknown values mapping to `Fault`, and snapshot/restore of armed, latched, and last-command-tick state. |
 | `kernel::robot::tests` | 6 | Simulated drivers starting off/clamping/stopping, two-wheel plant encoder and distance updates, boot-safe deterministic controller commands, emergency-stop/sensor-fault/timeout latching, sensor fault stopping a running loop, and repeatable closed-loop convergence. |
-| `kernel::blackbox::tests` | 7 | Ring chronological order and wraparound, record/input conversion, checksum corruption detection for records/header/geometry, freeze latching the first failure and rejecting further pushes, `.uninit`/reset preservation and corruption clearing, bounded RAM/CRC cost reporting, and stable complete dump formatting. |
-| `kernel::replay::tests` | 5 | Exact recorded output replay, command/output/safe-state checks, changed gain and changed timeout reporting the first differing decision, and handling fault/freeze records. |
+| `kernel::blackbox::tests` | 9 | Ring chronological order and wraparound, record/input conversion, checksum corruption detection for records/header/geometry and pre-step safety state, freeze latching the first failure and rejecting further pushes, failure-only freeze mapping for boot/reset, `.uninit`/reset preservation and corruption clearing, clearing to unfreeze and record again, bounded RAM/CRC cost reporting, and stable complete dump formatting. |
+| `kernel::replay::tests` | 8 | Exact recorded output replay, command/output/safe-state checks, changed gain and changed timeout reporting the first differing decision, handling fault/freeze records, wrapped rings replaying exactly after several wraps and with a latched safe state/last command tick, and driving steps with changing outputs before a sensor failure replaying exactly. |
 | `kernel::scheduler::tests` | 9 | Running state until apply, no double selection, capacity exhaustion, invalid slot/state errors, zero-tick sleep as yield, pending notification preserved across sleep, oversized sleep clamping and deadline ordering. |
 | `kernel::time::tests` | 5 | Tick units, clamping to `MAX_SLEEP_TICKS`, wraparound ordering, exact deadline, maximum sleep not immediately expired. |
 | `kernel::watchdog::tests` | 5 | Register/check-in deadline refresh and expiry, invalid timeout/duplicate/capacity rejection, unregister/check-in/info missing-entry errors, slot-order polling with `u32` tick wraparound, and clear. |
 | `kernel::motor::tests` | 7 | Simulated encoder/plant stepping, command clamping, and delta reporting; saturating proportional controller output and limits; extreme-error overflow safety; latched emergency stop forcing zero output until cleared; fixed-rate loop scheduling, lateness, and missed deadlines; unstarted and wrapped-deadline behavior; and the full progress/latch/coast-to-rest demo scenario. |
 
-The 4 `tools/replay` unit tests cover dump parsing and exact replay, detecting a
-recorded output mismatch, rejecting truncated/inconsistent dumps, and parsing
-what-if overrides to report the first difference.
+The 7 `tools/replay` unit tests cover dump parsing and exact replay, detecting a
+recorded output mismatch in a checksum-valid dump, rejecting truncated or
+inconsistent dumps, rejecting altered dumps through header and record checksums
+(including pre-step fields), accepting a dump inside a full terminal transcript,
+and parsing what-if overrides to report the first difference.
 
 `tests/runtime/tests/common/mod.rs` provides:
 
@@ -313,12 +321,13 @@ passed, 0 failed, 0 skipped before running its scenario.
   fault and verifies `Fault` with zero outputs; it also checks self-tests and
   zero kernel errors, prints `QEMU-ROBOT RESULT: PASS`, and exits 0.
 - `qemu-blackbox`: first boot records 8 normal steps plus one sensor-fault step
-  into a capacity-16 `.uninit` black box, freezes it with `SensorFailure`,
-  verifies checksums and that pushes are rejected while frozen, then resets.
-  Second boot restores the box through `init`, verifies records/freeze reason
-  survived, replays the recorded inputs exactly, checks a changed gain reports
-  first difference index 0, and exercises the dump writer. It prints
-  `QEMU-BLACKBOX RESULT: PASS` and exits 0.
+  (storing the pre-step safety state in each record) into a capacity-16
+  `.uninit` black box, freezes it with `SensorFailure`, verifies checksums and
+  that pushes are rejected while frozen, then resets. Second boot restores the
+  box through `init`, verifies records, freeze reason, and the recorded
+  pre-step safety state survived, replays the recorded inputs exactly, checks a
+  changed gain reports first difference index 0, and exercises the dump writer.
+  It prints `QEMU-BLACKBOX RESULT: PASS` and exits 0.
 - `robot_motor`: one task runs a fixed-rate (5-tick) closed-loop position
   controller against the simulated motor/encoder plant. On iteration 6 it
   enters a kernel-aware `BASEPRI` critical section and pends urgent Timer1 as
@@ -369,17 +378,24 @@ passed, 0 failed, 0 skipped before running its scenario.
   (kernel diagnostics plus UART loss counters), `demo start|stop|status`,
   `events`/`event set|clear|wait|status`, `timers`/`timer start <ticks>
   [periodic]|stop`, `watchdog register|kick|unregister`, `blackbox`/`blackbox
-  dump`, `blackbox demo`, `reboot`, and `shutdown`. The robot task records into
-  the persistent `.uninit` `BlackBox<64>` and freezes it on failure;
-  `blackbox demo` injects a sensor fault, crashes/resets, and dumps after
-  reboot. The producer/consumer demo uses a `Queue<8>` and a `Mutex`; the demo
+  dump`, `blackbox clear`, `blackbox demo`, `reboot`, and `shutdown`. The robot
+  task records each step and its pre-step safety state into the persistent
+  `.uninit` `BlackBox<64>` and freezes it on failure; boot and normal reset do
+  not freeze it, and `blackbox clear` clears records and a latched failure so
+  the robot runs and records again. `blackbox demo` drives with changing
+  outputs, injects a sensor fault, freezes as `SensorFailure`, crashes/resets,
+  and dumps after reboot. The producer/consumer demo uses a `Queue<8>` and a `Mutex`; the demo
   tasks never write to UART. `reboot` resets the Cortex-M and
   returns to a fresh prompt; `shutdown` exits QEMU with semihosting status 0.
   MPS2 `timer::init` resets both the platform tick counter and the preemptive
   kernel tick baseline on every timer restart, and CPU accounting rejects
   backwards wrapped deltas. The serial harness checks the short boot, commands,
-  demo progress, reboot, and shutdown, including `tasks` immediately after boot
-  and after reboot followed by `uptime` to verify percentages and tick totals.
+  `blackbox clear`, a long run that wraps the ring and is replayed with
+  `nano-replay` (64 records required), demo progress, reboot (with the black box
+  still unfrozen), and shutdown, including `tasks` immediately after boot and
+  after reboot followed by `uptime` to verify percentages and tick totals. The
+  harness also runs `tools/blackbox_demo.ps1` and replays the real demo dump
+  with every record matching.
 
 ## Host-side image verification
 
@@ -514,8 +530,8 @@ with failure if any image timed out, exited non-zero, or missed its marker.
 | `robot_motor.elf` | Exit 0 | Same boot checks plus `ROBOT-MOTOR RESULT: PASS` after verifying the fixed-rate 5-tick control loop, closed-loop progress before the stop, urgent Timer1 execution inside the kernel `BASEPRI` critical section with `BASEPRI` still `0x80`, a single latched emergency stop, zero post-stop commands, and the simulated plant coasting to zero velocity. |
 | `qemu-safe-state.elf` | Exit 0 | Same boot checks plus `QEMU-SAFE-STATE RESULT: PASS` after verifying boot-safe zero output and safe-state latching after emergency stop, command timeout, UsageFault, panic, watchdog expiry, and reset across four boots. |
 | `qemu-robot.elf` | Exit 0 | Same boot checks plus `QEMU-ROBOT RESULT: PASS` after verifying the deterministic 30-step checksum (`0x3A67_8A06`), distance 505 mm, left position 295, non-zero outputs, and sensor-fault `Fault` with zero outputs. |
-| `qemu-blackbox.elf` | Exit 0 | Same boot checks plus `QEMU-BLACKBOX RESULT: PASS` after verifying `.uninit` reset preservation, frozen-record rejection, exact replay, changed-gain first difference at index 0, and dump formatting. |
-| `nano-rx.elf` | Product run; exits 0 on `shutdown` | Short boot checks (`NANO-RX 1.1.0 (2026)`, `Boot self-tests: 12 passed, 0 failed`, `NANO-RX READY`, prompt, no per-test `[PASS]` lines), then `tasks` immediately after boot and after reboot followed by `uptime`; fail if any of the seven percentages exceeds 100% or task plus idle ticks exceed uptime. Serial-driven replies for backspace-edited `help`, `version`, `errors` (0 kernel errors, 0 dropped/overrun), `demo` usage, `events`/`event set|clear|wait` (including a timeout), `timers`/`timer start` one-shot and periodic/`timer stop`, `watchdog register|status|kick|unregister`, `blackbox` dump, `bogus` (unknown), and an 80-character line (too long). `demo start` must be acknowledged; polling `demo status` must show running, nonzero produced/consumed, and a checksum; `demo stop` then status must show stopped with nonzero counters. `reboot` must return to a fresh banner and prompt; `shutdown` must exit QEMU with status 0. Echo stops at 64 bytes; excess characters are not echoed. After the product run the harness executes `tools/blackbox_demo.ps1` and requires `BLACKBOX DEMO: PASS`. |
+| `qemu-blackbox.elf` | Exit 0 | Same boot checks plus `QEMU-BLACKBOX RESULT: PASS` after verifying `.uninit` reset preservation, recorded pre-step safety state, frozen-record rejection, exact replay, changed-gain first difference at index 0, and dump formatting. |
+| `nano-rx.elf` | Product run; exits 0 on `shutdown` | Short boot checks (`NANO-RX 1.1.0 (2026)`, `Boot self-tests: 12 passed, 0 failed`, `NANO-RX READY`, prompt, no per-test `[PASS]` lines), then `tasks` immediately after boot and after reboot followed by `uptime`; fail if any of the seven percentages exceeds 100% or task plus idle ticks exceed uptime. Serial-driven replies for backspace-edited `help`, `version`, `errors` (0 kernel errors, 0 dropped/overrun), `demo` usage, `events`/`event set|clear|wait` (including a timeout), `timers`/`timer start` one-shot and periodic/`timer stop`, `watchdog register|status|kick|unregister`, `blackbox` dump, `blackbox clear`, `bogus` (unknown), and an 80-character line (too long). A long run wraps the 64-record ring, saves `target\qemu-long-run-dump.txt`, and must replay with all 64 records matching. `demo start` must be acknowledged; polling `demo status` must show running, nonzero produced/consumed, and a checksum; `demo stop` then status must show stopped with nonzero counters. `reboot` must return to a fresh banner and prompt with the black box still unfrozen; `shutdown` must exit QEMU with status 0. Echo stops at 64 bytes; excess characters are not echoed. After the product run the harness executes `tools/blackbox_demo.ps1` (saving `target\qemu-demo-dump.txt`), replays that real dump requiring every record to match, and requires `BLACKBOX DEMO: PASS`. |
 
 The harness starts `nano-rx` with stdin/stdout pipes, sends commands one
 byte at a time with a short delay (QEMU's Windows stdio backend can drop input
@@ -530,7 +546,8 @@ an explicit copied `-FirmwareDir` with `-LogPath`, `-SkipBuild`, and the
 `-NoBuild` alias); each writes a log with
 `overall: NOT RUN (QEMU executable not found)` and exits with an error, and the
 copied-directory and no-build paths record `skip build: True` without
-building. It has not run any image. Final static flash/RAM/stack measurements for all 23 images are
+building. The script syntax is checked and its long-run/demo `nano-replay`
+checks are structurally present, but it has not run any image or replay. Final static flash/RAM/stack measurements for all 23 images are
 in [MEMORY.md](../MEMORY.md) and [BENCHMARKS.md](../BENCHMARKS.md); they are
 host-side ELF measurements with no runtime or real-time claim. The user
 reported that an external QEMU 8.2.2 run on the

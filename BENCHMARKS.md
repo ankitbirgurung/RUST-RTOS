@@ -79,29 +79,29 @@ image measurements only; no runtime or real-time claim is made.
 
 | Image | `.vector_table` | `.text` | `.rodata` | `.data` | `.bss` | `.uninit` | Flat `.bin` | ELF on disk |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| `qemu-m3` | 192 | 19024 | 4412 | 108 | 2600 | 0 | 23736 (`0x5CB8`) | 585720 |
-| `qemu-preempt-yield` | 192 | 18096 | 4092 | 108 | 10820 | 0 | 22488 (`0x57D8`) | 556468 |
-| `qemu-preempt-slice` | 192 | 18328 | 4232 | 108 | 10812 | 0 | 22860 (`0x594C`) | 558020 |
-| `qemu-preempt-sleep` | 192 | 18036 | 4140 | 108 | 10832 | 0 | 22476 (`0x57CC`) | 560848 |
-| `qemu-preempt-overflow` | 192 | 17512 | 3912 | 112 | 10792 | 0 | 21728 (`0x54E0`) | 552748 |
-| `qemu-preempt-priority` | 192 | 18612 | 4120 | 112 | 19060 | 0 | 23036 (`0x59FC`) | 567808 |
-| `qemu-preempt-mutex` | 192 | 21040 | 4108 | 140 | 19528 | 0 | 25480 (`0x6388`) | 611968 |
-| `qemu-preempt-queue` | 192 | 19436 | 4068 | 108 | 10860 | 0 | 23804 (`0x5CFC`) | 596256 |
-| `qemu-preempt-isr-sleep` | 192 | 18548 | 4044 | 108 | 10824 | 0 | 22892 (`0x596C`) | 579696 |
-| `nano-rx` | 192 | 34068 | 7292 | 128 | 28284 | 3128 | 41680 (`0xA2D0`) | 871096 |
-| `qemu-capi` | 192 | 29944 | 3928 | 108 | 15360 | 0 | 34172 (`0x857C`) | 704404 |
-| `qemu-irq-priority` | 192 | 23360 | 4100 | 120 | 11356 | 0 | 27772 (`0x6C7C`) | 691168 |
-| `qemu-async-exec` | 192 | 18904 | 4188 | 108 | 6740 | 0 | 23392 (`0x5B60`) | 598044 |
-| `qemu-events-timeouts` | 192 | 22988 | 4024 | 120 | 10828 | 0 | 27324 (`0x6ABC`) | 669788 |
-| `qemu-timers-exit` | 192 | 20904 | 4048 | 124 | 18992 | 0 | 25268 (`0x62B4`) | 630732 |
-| `qemu-mpu-guard` | 192 | 18016 | 3896 | 108 | 10796 | 0 | 22212 (`0x56C4`) | 561320 |
-| `qemu-mpu-recursion` | 192 | 17676 | 3936 | 108 | 7212 | 0 | 21912 (`0x5598`) | 561620 |
-| `qemu-mpu-local-arrays` | 192 | 18316 | 4120 | 108 | 7216 | 4 | 22736 (`0x58D0`) | 567324 |
-| `qemu-watchdog` | 192 | 18256 | 3952 | 112 | 11300 | 4 | 22512 (`0x57F0`) | 570940 |
-| `robot_motor` | 192 | 18588 | 4232 | 108 | 6704 | 0 | 23120 (`0x5A50`) | 566500 |
-| `qemu-safe-state` | 192 | 18820 | 4188 | 108 | 6704 | 8 | 23308 (`0x5B0C`) | 573880 |
-| `qemu-robot` | 192 | 17532 | 3488 | 108 | 2576 | 0 | 21320 (`0x5348`) | 528172 |
-| `qemu-blackbox` | 192 | 22940 | 4460 | 108 | 2576 | 824 | 27700 (`0x6C34`) | 582076 |
+| `qemu-m3` | 192 | 19024 | 4412 | 108 | 2600 | 0 | 23736 (`0x5CB8`) | 585864 |
+| `qemu-preempt-yield` | 192 | 18096 | 4092 | 108 | 10820 | 0 | 22488 (`0x57D8`) | 556612 |
+| `qemu-preempt-slice` | 192 | 18328 | 4232 | 108 | 10812 | 0 | 22860 (`0x594C`) | 558164 |
+| `qemu-preempt-sleep` | 192 | 18036 | 4140 | 108 | 10832 | 0 | 22476 (`0x57CC`) | 560992 |
+| `qemu-preempt-overflow` | 192 | 17512 | 3912 | 112 | 10792 | 0 | 21728 (`0x54E0`) | 552892 |
+| `qemu-preempt-priority` | 192 | 18612 | 4120 | 112 | 19060 | 0 | 23036 (`0x59FC`) | 567952 |
+| `qemu-preempt-mutex` | 192 | 21040 | 4108 | 140 | 19528 | 0 | 25480 (`0x6388`) | 612112 |
+| `qemu-preempt-queue` | 192 | 19436 | 4068 | 108 | 10860 | 0 | 23804 (`0x5CFC`) | 596404 |
+| `qemu-preempt-isr-sleep` | 192 | 18548 | 4044 | 108 | 10824 | 0 | 22892 (`0x596C`) | 579840 |
+| `nano-rx` | 192 | 35452 | 7576 | 128 | 28748 | 3384 | 43348 (`0xA954`) | 882848 |
+| `qemu-capi` | 192 | 29944 | 3928 | 108 | 15360 | 0 | 34172 (`0x857C`) | 704548 |
+| `qemu-irq-priority` | 192 | 23360 | 4100 | 120 | 11356 | 0 | 27772 (`0x6C7C`) | 691312 |
+| `qemu-async-exec` | 192 | 18904 | 4188 | 108 | 6740 | 0 | 23392 (`0x5B60`) | 598192 |
+| `qemu-events-timeouts` | 192 | 22988 | 4024 | 120 | 10828 | 0 | 27324 (`0x6ABC`) | 669932 |
+| `qemu-timers-exit` | 192 | 20904 | 4048 | 124 | 18992 | 0 | 25268 (`0x62B4`) | 630880 |
+| `qemu-mpu-guard` | 192 | 18016 | 3896 | 108 | 10796 | 0 | 22212 (`0x56C4`) | 561464 |
+| `qemu-mpu-recursion` | 192 | 17676 | 3936 | 108 | 7212 | 0 | 21912 (`0x5598`) | 561768 |
+| `qemu-mpu-local-arrays` | 192 | 18316 | 4120 | 108 | 7216 | 4 | 22736 (`0x58D0`) | 567468 |
+| `qemu-watchdog` | 192 | 18256 | 3952 | 112 | 11300 | 4 | 22512 (`0x57F0`) | 571088 |
+| `robot_motor` | 192 | 18588 | 4232 | 108 | 6704 | 0 | 23120 (`0x5A50`) | 566648 |
+| `qemu-safe-state` | 192 | 18820 | 4188 | 108 | 6704 | 8 | 23308 (`0x5B0C`) | 574040 |
+| `qemu-robot` | 192 | 17772 | 3488 | 108 | 2592 | 0 | 21560 (`0x5438`) | 534164 |
+| `qemu-blackbox` | 192 | 23728 | 4672 | 108 | 2592 | 888 | 28700 (`0x701C`) | 592832 |
 
 The flat `.bin` is the code-region image:
 `.vector_table + .text + .rodata + .data` (the `.data` load image lives in the
@@ -123,7 +123,7 @@ are recorded by `tools/package.ps1` and summarized below.
 | `qemu-preempt-mutex` | 25480 | 19668 | 4174636 | 25480 | 4168824 | 25340 | 140 | 19528 | 45008 |
 | `qemu-preempt-queue` | 23804 | 10968 | 4183336 | 23804 | 4170500 | 23696 | 108 | 10860 | 34664 |
 | `qemu-preempt-isr-sleep` | 22892 | 10932 | 4183372 | 22892 | 4171412 | 22784 | 108 | 10824 | 33716 |
-| `nano-rx` | 41680 | 31540 | 4162764 | 41680 | 4152624 | 41552 | 128 | 31412 | 73092 |
+| `nano-rx` | 43348 | 32260 | 4162044 | 43348 | 4150956 | 43220 | 128 | 32132 | 75480 |
 | `qemu-capi` | 34172 | 15468 | 4178836 | 34172 | 4160132 | 34064 | 108 | 15360 | 49532 |
 | `qemu-irq-priority` | 27772 | 11476 | 4182828 | 27772 | 4166532 | 27652 | 120 | 11356 | 39128 |
 | `qemu-async-exec` | 23392 | 6848 | 4187456 | 23392 | 4170912 | 23284 | 108 | 6740 | 30132 |
@@ -135,14 +135,14 @@ are recorded by `tools/package.ps1` and summarized below.
 | `qemu-watchdog` | 22512 | 11416 | 4182888 | 22512 | 4171792 | 22400 | 112 | 11304 | 33816 |
 | `robot_motor` | 23120 | 6812 | 4187492 | 23120 | 4171184 | 23012 | 108 | 6704 | 29824 |
 | `qemu-safe-state` | 23308 | 6820 | 4187484 | 23308 | 4170996 | 23200 | 108 | 6712 | 30020 |
-| `qemu-robot` | 21320 | 2684 | 4191620 | 21320 | 4172984 | 21212 | 108 | 2576 | 23896 |
-| `qemu-blackbox` | 27700 | 3508 | 4190796 | 27700 | 4166604 | 27592 | 108 | 3400 | 31100 |
+| `qemu-robot` | 21560 | 2700 | 4191604 | 21560 | 4172744 | 21452 | 108 | 2592 | 24152 |
+| `qemu-blackbox` | 28700 | 3588 | 4190716 | 28700 | 4165604 | 28592 | 108 | 3480 | 32180 |
 
 Notes:
 
 - `llvm-size -B` includes `.vector_table` and `.rodata` in `text`; its `bss`
-  column combines `.bss` and `.uninit` (so `nano-rx` shows 31412,
-  `qemu-blackbox` shows 3400, `qemu-safe-state` shows 6712,
+  column combines `.bss` and `.uninit` (so `nano-rx` shows 32132,
+  `qemu-blackbox` shows 3480, `qemu-safe-state` shows 6712,
   `qemu-mpu-local-arrays` shows 7220, and `qemu-watchdog` shows 11304).
 - `.data` is the kernel `DIAGNOSTICS` block (108 bytes) plus nonzero-initialized
   image state: `qemu-preempt-overflow` and `qemu-preempt-priority` add a 4-byte
@@ -154,9 +154,9 @@ Notes:
   8-byte `BLACKBOX_LOCK` mutex, the 4-byte `SHELL_TIMER` handle, and the
   8-byte `DEMO_LOCK` mutex (128 bytes); and `qemu-watchdog` adds a 4-byte
   task-ID atomic (112 bytes).
-- Five images have `.uninit`: `nano-rx` 3,128 bytes (`BlackBox<64>` 3,124
-  bytes + 4-byte demo stage), `qemu-blackbox` 824 bytes (capacity-16 black box
-  820 bytes + 4-byte stage), `qemu-safe-state` 8 bytes (stage/reason),
+- Five images have `.uninit`: `nano-rx` 3,384 bytes (`BlackBox<64>` 3,380
+  bytes + 4-byte demo stage), `qemu-blackbox` 888 bytes (capacity-16 black box
+  884 bytes + 4-byte stage), `qemu-safe-state` 8 bytes (stage/reason),
   `qemu-mpu-local-arrays` 4 bytes (stage), and `qemu-watchdog` 4 bytes (reset
   marker). Every other image has `.uninit = 0`.
 - `qemu-mpu-recursion` and `qemu-mpu-local-arrays` each have a 4,096-byte
@@ -179,8 +179,8 @@ release archive:
 
 | Artifact | Size | SHA-256 |
 | --- | ---: | --- |
-| Stripped `nano-rx.elf` | 158,620 bytes | `73ccb8213df646d9da31d3dfbd5526cb52feaa1df893743f846ad9b0aceeaae8` |
-| `nano-rx-v1.1.0.zip` (ELF + licenses + `RUNNING.md`) | 43,561 bytes | `d764e9409786972de57f746cc96704461b5f9eae391f8e208afb001307ed4af4` |
+| Stripped `nano-rx.elf` | 159,112 bytes | `358af01499b89b82f36cebddfe984ee997602ca70fa3e8ced115fb08fd3591e4` |
+| `nano-rx-v1.1.0.zip` (ELF + licenses + `RUNNING.md`) | 44,997 bytes | `3e11c261cfcc47f8d1fcb0328ea3a01a0a59d4f11c3668362b8eca8afa4133de` |
 
 The stripped ELF still carries its ELF headers and symbol/relocation metadata,
 so its file size is not the flash image size; the `.bin` sizes in the tables
@@ -200,7 +200,7 @@ sources and profile as the `.bin` above and contains no DWARF debug sections.
 | `qemu-preempt-mutex` | `0x0000_0000` | `0x0000_00C0` | `0x0000_52F0` | `0x2000_0000` / `0x0000_62FC` | `0x2000_0200` |
 | `qemu-preempt-queue` | `0x0000_0000` | `0x0000_00C0` | `0x0000_4CAC` | `0x2000_0000` / `0x0000_5C90` | `0x2000_0200` |
 | `qemu-preempt-isr-sleep` | `0x0000_0000` | `0x0000_00C0` | `0x0000_4934` | `0x2000_0000` / `0x0000_5900` | `0x2000_0200` |
-| `nano-rx` | `0x0000_0000` | `0x0000_00C0` | `0x0000_85D4` | `0x2000_0000` / `0x0000_A250` | `0x2000_0200` |
+| `nano-rx` | `0x0000_0000` | `0x0000_00C0` | `0x0000_8B3C` | `0x2000_0000` / `0x0000_A8D4` | `0x2000_0200` |
 | `qemu-capi` | `0x0000_0000` | `0x0000_00C0` | `0x0000_75B8` | `0x2000_0000` / `0x0000_8510` | `0x2000_0200` |
 | `qemu-irq-priority` | `0x0000_0000` | `0x0000_00C0` | `0x0000_5C00` | `0x2000_0000` / `0x0000_6C04` | `0x2000_0200` |
 | `qemu-async-exec` | `0x0000_0000` | `0x0000_00C0` | `0x0000_4A98` | `0x2000_0000` / `0x0000_5AF4` | `0x2000_0200` |
@@ -212,8 +212,8 @@ sources and profile as the `.bin` above and contains no DWARF debug sections.
 | `qemu-watchdog` | `0x0000_0000` | `0x0000_00C0` | `0x0000_4810` | `0x2000_0000` / `0x0000_5780` | `0x2000_0200` |
 | `robot_motor` | `0x0000_0000` | `0x0000_00C0` | `0x0000_495C` | `0x2000_0000` / `0x0000_59E4` | `0x2000_0200` |
 | `qemu-safe-state` | `0x0000_0000` | `0x0000_00C0` | `0x0000_4A44` | `0x2000_0000` / `0x0000_5AA0` | `0x2000_0200` |
-| `qemu-robot` | `0x0000_0000` | `0x0000_00C0` | `0x0000_453C` | `0x2000_0000` / `0x0000_52DC` | `0x2000_0200` |
-| `qemu-blackbox` | `0x0000_0000` | `0x0000_00C0` | `0x0000_5A5C` | `0x2000_0000` / `0x0000_6BC8` | `0x2000_0200` |
+| `qemu-robot` | `0x0000_0000` | `0x0000_00C0` | `0x0000_462C` | `0x2000_0000` / `0x0000_53CC` | `0x2000_0200` |
+| `qemu-blackbox` | `0x0000_0000` | `0x0000_00C0` | `0x0000_5D70` | `0x2000_0000` / `0x0000_6FB0` | `0x2000_0200` |
 
 ### Static stack reservations
 
@@ -235,7 +235,7 @@ toward `__ebss`.
 | `qemu-preempt-mutex` | 4 x 4096 = 16384 | 1536 | 17920 | 4174636 | Four 4 KiB task stacks |
 | `qemu-preempt-queue` | 2 x 4096 = 8192 | 1536 | 9728 | 4183336 | Two 4 KiB task stacks |
 | `qemu-preempt-isr-sleep` | 2 x 4096 = 8192 | 1536 | 9728 | 4183372 | Two 4 KiB task stacks |
-| `nano-rx` | 6 x 4096 = 24576 | 1536 | 26112 | 4162764 | Shell, heartbeat, worker, demo producer, demo consumer, robot |
+| `nano-rx` | 6 x 4096 = 24576 | 1536 | 26112 | 4162044 | Shell, heartbeat, worker, demo producer, demo consumer, robot |
 | `qemu-capi` | 2 x 4096 + 2 x 1024 + 2 x 832 = 11904 | 1536 | 13440 | 4178836 | LOW/HIGH 4 KiB; ephemeral/holder 256 words; minimum-stack task and validation stack 208 words (128 guard + 80 usable) |
 | `qemu-irq-priority` | 2 x 4096 = 8192 | 1536 | 9728 | 4182828 | One task stack plus one reserved for the urgent-spawn rejection check |
 | `qemu-async-exec` | 1 x 4096 = 4096 | 1536 | 5632 | 4187456 | One executor task stack |
@@ -247,8 +247,8 @@ toward `__ebss`.
 | `qemu-watchdog` | 2 x 4096 = 8192 | 1536 | 9728 | 4182888 | Keeper and critical tasks; 4-byte `.uninit` marker separate |
 | `robot_motor` | 1 x 4096 = 4096 | 1536 | 5632 | 4187492 | One 4 KiB control task stack |
 | `qemu-safe-state` | 1 x 4096 = 4096 | 1536 | 5632 | 4187484 | One 4 KiB watchdog task stack; 8-byte `.uninit` stage/reason words separate |
-| `qemu-robot` | 0 | 1536 | 1536 | 4191620 | Single-threaded scenario on MSP; runtime cell still contains the idle stack |
-| `qemu-blackbox` | 0 | 1536 | 1536 | 4190796 | Single-threaded scenario on MSP; runtime cell still contains the idle stack; `.uninit` black box separate |
+| `qemu-robot` | 0 | 1536 | 1536 | 4191604 | Single-threaded scenario on MSP; runtime cell still contains the idle stack |
+| `qemu-blackbox` | 0 | 1536 | 1536 | 4190716 | Single-threaded scenario on MSP; runtime cell still contains the idle stack; `.uninit` black box separate |
 
 **Runtime stack high-water marks are not measured.** The kernel fills each
 usable stack with `0xA5A5_A5A5` at spawn and can report the peak touched words
@@ -271,7 +271,7 @@ from these static numbers.
 | `qemu-preempt-mutex.bin` | `03cc8036b29b0873ef040aa4724c50738067de405d6b90761c64e864f6f67b01` |
 | `qemu-preempt-queue.bin` | `91dff87b95353248f3d9d8489ea4b8b71d540d8ce8a9483c4cdc2d00c975ba58` |
 | `qemu-preempt-isr-sleep.bin` | `266f358efeacb3a0437ec3b3e39eaa8da08fe6d15975cbc54c1b905222043edf` |
-| `nano-rx.bin` | `d27b3be8a684a6323241937813590d9ba2c7de5aa2ab16c3bca1386854b248ea` |
+| `nano-rx.bin` | `1942d56322ddaad9248cf2a916fc488c480d17bc5e4ac6bde0e5c17c0c71818e` |
 | `qemu-capi.bin` | `dfd2ffdfc80f5b37d1ab87f279205b8e039c3434a0146ca7788191d3136362ce` |
 | `qemu-irq-priority.bin` | `3f5c805d1fb3e9bed35c2782179079209a95477e373c91897ba5e7c99917082e` |
 | `qemu-async-exec.bin` | `294b359fed97131b290b712bf4c820108ff2ec18f4590c004ae5178407de271f` |
@@ -282,9 +282,9 @@ from these static numbers.
 | `qemu-mpu-local-arrays.bin` | `1a6bab6121364f072084a6576ec20560591b294d6252b4adefc556f5e3296b6a` |
 | `qemu-watchdog.bin` | `5c279adb4f5efe67f942518a2d24fd50d9ee3b61b87db1f235a497752fe944e8` |
 | `robot_motor.bin` | `920952f4e55368d0914bec44ebaa351d152343d2c1c5af0ffdfe70ceb83aa138` |
-| `qemu-safe-state.bin` | `04842a7e03cf71d83e8719875b0a69c61d537a31565549b012c6e3d6783c5eab` |
-| `qemu-robot.bin` | `0f60a8f37cb9d35617e3f27288fcbd897fdae4d0a13e8b44b3232558c3f864f2` |
-| `qemu-blackbox.bin` | `4e8f42f917da8d939ba26a51b953c8b1918791e42946799bd1625f717b80a47a` |
+| `qemu-safe-state.bin` | `adb0c4bbe3ccc25a8c01c068972aeb54896b2bfe2096686136219b61ce8dbeff` |
+| `qemu-robot.bin` | `ddefef69957d6de040837f5290c082f1fa14c60b4246b2bad419a6794e1a3f84` |
+| `qemu-blackbox.bin` | `55e7abf5c234db340acccfb0bba74fe77c664e8c23fd994a1a61117ac7330f17` |
 
 The hashes identify the binaries built for this report; they will change
 whenever source, linker inputs, or toolchain versions change. QEMU runs the
@@ -298,23 +298,23 @@ The product black box is a fixed-capacity ring in persistent `.uninit` RAM:
 
 | Quantity | Value |
 | --- | ---: |
-| `BlackBox<64>` total | 3,124 bytes |
+| `BlackBox<64>` total | 3,380 bytes |
 | Header | 52 bytes |
-| Record | 48 bytes |
+| Record | 52 bytes |
 | Capacity | 64 records |
-| `.uninit` with demo stage word | 3,128 bytes |
+| `.uninit` with demo stage word | 3,384 bytes |
 | Header CRC bytes (`HEADER_CRC_BYTES`) | 46 |
-| Record CRC bytes (`RECORD_CRC_BYTES`) | 47 |
-| Append push CRC bytes (header + record) | 93 |
-| Worst-case full-ring push CRC bytes (header + 64 records) | 3,054 |
+| Record CRC bytes (`RECORD_CRC_BYTES`) | 52 |
+| Append push CRC bytes (header + record) | 98 |
+| Worst-case full-ring push CRC bytes (header + 64 records) | 3,374 |
 
 The CPU cost is reported only as bounded CRC work: an append pushes one record
-and re-protects the header (93 bytes), and a full-ring push may rewrite all 64
-records plus the header (46 + 64 * 47 = 3,054 bytes). No runtime CPU time,
+and re-protects the header (98 bytes), and a full-ring push may rewrite all 64
+records plus the header (46 + 64 * 52 = 3,374 bytes). No runtime CPU time,
 jitter, or interrupt-impact figure is claimed because QEMU is `NOT RUN` here.
 
-`qemu-blackbox` uses a capacity-16 box: header 52 + 16 * 48 = 820 bytes, plus
-a 4-byte stage marker, for 824 bytes of `.uninit`.
+`qemu-blackbox` uses a capacity-16 box: header 52 + 16 * 52 = 884 bytes, plus
+a 4-byte stage marker, for 888 bytes of `.uninit`.
 
 ## Timing and runtime behavior
 
@@ -520,11 +520,13 @@ exits 0. This is a deterministic functional check, not a real-time or motion
 prediction claim; the image has not been executed here.
 
 `qemu-blackbox` uses the 1 ms tick only for recording steps. First boot records
-8 normal steps plus one sensor-fault step into a capacity-16 `.uninit` black box
-and freezes it; second boot restores it across reset, verifies exact replay, a
-changed gain first difference at index 0, and dump formatting. It prints
-`QEMU-BLACKBOX RESULT: PASS` and exits 0. This is a functional persistence and
-replay check; the image has not been executed here.
+8 normal steps plus one sensor-fault step (storing the pre-step safety state in
+each record) into a capacity-16 `.uninit` black box and freezes it; second boot
+restores it across reset, verifies records/freeze reason and the recorded
+pre-step safety state, exact replay, a changed gain first difference at index
+0, and dump formatting. It prints `QEMU-BLACKBOX RESULT: PASS` and exits 0.
+This is a functional persistence and replay check; the image has not been
+executed here.
 
 `qemu-async-exec` uses the same 1 ms tick for the watchdog and for timer
 bookkeeping. Its single executor task runs `AsyncExecutor<2>` with two pinned
@@ -549,8 +551,9 @@ static event group and software timer handle:
 `event set/clear/wait/status` drives latched bits with optional bounded waits,
 `timer start <ticks> [periodic]`/`timer stop` arms or stops the shell timer and
 `timers` lists bound slots, `watchdog register/kick/unregister` manages the
-shell task's watchdog entry, and `blackbox`/`blackbox dump`/`blackbox demo`
-print the persistent dump or run the sensor-failure, crash, reboot, and dump
+shell task's watchdog entry, and `blackbox`/`blackbox dump`/`blackbox clear`/
+`blackbox demo` print the persistent dump, clear a failure record so the robot
+runs again, or run the driving sensor-failure, crash, reboot, and dump
 sequence. CPU ticks are attributed at each `PendSV` switch
 to the outgoing task or idle; `tasks` reports each task's ticks and share plus
 idle, so the heartbeat/worker/demo tasks and idle should all show nonzero counts
@@ -558,9 +561,12 @@ after a short run. Echo stops once the 64-byte line buffer is full; excess
 printable bytes are counted but not echoed, and backspace discards excess bytes
 before erasing visible text. The automated serial test runs QEMU with
 `-icount shift=0,sleep=off`, paces input bytes 2 ms apart, waits for each
-reply, checks the event/timer/watchdog replies, demo progress, `reboot` back to
-a working prompt, and `shutdown` exiting QEMU with status 0 (within the overall
-30 s timeout). The interactive `tools/run_shell.ps1` helper does not pass
+reply, checks the event/timer/watchdog replies, `blackbox clear`, a long run
+that wraps the 64-record ring and replays the captured dump, demo progress,
+`reboot` back to a working prompt with an unfrozen black box, and `shutdown`
+exiting QEMU with status 0 (within the overall 30 s timeout). It also runs
+`tools/blackbox_demo.ps1` and replays the captured demo dump, requiring every
+record to match. The interactive `tools/run_shell.ps1` helper does not pass
 `-icount`. These are expected behaviors, not measurements; the serial transcript
 has not been observed here.
 

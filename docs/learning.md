@@ -619,7 +619,7 @@ compile and run inside the critical section.
    ticks so HIGH's `nano_rx_mutex_lock_timeout(..., 2)` must time out and
    unwind priority inheritance. On the host, add a parser case for
    `event wait 0x80000000 5` and explain why `event set 0` must return
-   `NANO_RX_ERR_INVALID_ARGUMENT`. Host tests (171) and the C layout probe
+   `NANO_RX_ERR_INVALID_ARGUMENT`. Host tests (180) and the C layout probe
    pass; QEMU execution of `qemu-capi` and the shell commands is **NOT RUN**
    here because `qemu-system-arm` is not installed.
 
@@ -683,51 +683,65 @@ Change `ROBOT_DEFAULT_TARGET_DISTANCE_MM` in a host test and compute how the
 
 1. **Fixed ring with checksummed header and records.**
    `kernel::blackbox::BlackBox<const N: usize>` stores a 52-byte header and `N`
-   48-byte records. The header holds magic, version, record size, capacity,
-   count, head, next sequence, frozen flag and reason, header CRC, records CRC,
-   and geometry. Each record stores sequence, tick, left/right encoder
-   position/rate/velocity, distance, flags, arm request, command, motor
-   outputs, and safe state. CRC-32 covers header/records; `init()` validates
-   storage across reset (`.uninit`) and clears corrupt or incompatible data.
+   52-byte records (format version 2). The header holds magic, version, record
+   size, capacity, count, head, next sequence, frozen flag and reason, header
+   CRC, records CRC, and geometry. Each record stores sequence, tick, left/right
+   encoder position/rate/velocity, distance, flags, arm request, command, motor
+   outputs, safe state, the pre-step safety reason, and the pre-step last command
+   tick (plus pre-armed/pre-last-command flags). CRC-32 covers header and
+   records; `init()` validates storage across reset (`.uninit`) and clears
+   corrupt or incompatible data.
 
-2. **Freezing preserves evidence.** `push()` rejects new records once frozen;
-   `freeze(reason)` latches the first failure reason. In `nano-rx` the robot
-   task records every 5 ticks into `BlackBox<64>` (3,124 bytes; 3,128 bytes
+2. **Freezing preserves evidence, and normal reset does not freeze.** `push()`
+   rejects new records once frozen; `freeze(reason)` latches the first failure
+   reason, while boot and normal reset map to no freeze so the motors stay gated
+   without freezing the recorder. `clear()` removes records and a latched
+   failure so the robot runs and records again. In `nano-rx` the robot task
+   records every 5 ticks into `BlackBox<64>` (3,380 bytes; 3,384 bytes
    `.uninit` with the 4-byte demo stage word), serialized by a kernel mutex,
-   while the safe-state hook freezes it directly. The measured cost is RAM
-   3,124 bytes and bounded CRC work: header 46 bytes, record 47 bytes, append
-   push 93 bytes, worst-case full-ring push 46 + 64 * 47 = 3,054 bytes. No
-   runtime CPU figure is claimed while QEMU is `NOT RUN`.
+   while the safe-state hook freezes it directly on failure. The measured cost
+   is RAM 3,380 bytes and bounded CRC work: header 46 bytes, record 52 bytes,
+   append push 98 bytes, worst-case full-ring push 46 + 64 * 52 = 3,374 bytes.
+   No runtime CPU figure is claimed while QEMU is `NOT RUN`.
 
 3. **Reset survival is tested explicitly.** `qemu-blackbox` records 8 normal
-   steps plus a sensor-fault step into a capacity-16 box (824 bytes `.uninit`),
-   freezes on `SensorFailure`, resets, then verifies records, freeze reason,
-   checksums, rejection of further pushes, exact replay, changed-gain first
-   difference, and dump formatting before `QEMU-BLACKBOX RESULT: PASS`.
+   steps plus a sensor-fault step (with pre-step safety state) into a
+   capacity-16 box (888 bytes `.uninit`), freezes on `SensorFailure`, resets,
+   then verifies records, freeze reason, recorded pre-step state, checksums,
+   rejection of further pushes, exact replay, changed-gain first difference, and
+   dump formatting before `QEMU-BLACKBOX RESULT: PASS`.
 
 ### Exercise
 
-Compute `memory_bytes()` for `BlackBox<64>` from the 52-byte header and 48-byte
+Compute `memory_bytes()` for `BlackBox<64>` from the 52-byte header and 52-byte
 records, then fill a capacity-4 box with five pushes and list the retained
 sequence numbers in chronological order.
 
 ## v1.1.0 item 4: Shell dump and host replay
 
 1. **A stable text format is the interface.** `blackbox` and `blackbox dump`
-   print `BLACKBOX v1`, a header line, a settings line, one record line per
-   stored step, and `BLACKBOX END`. The host `nano-replay` CLI
-   (`tools/replay`) parses that text, prints the timeline, and replays each
-   recorded input through the shared `RobotController`.
+   print `BLACKBOX v2`, a header line, a settings line, one record line per
+   stored step (including `pre_armed`, `pre_safe`, and `pre_last_cmd`), and
+   `BLACKBOX END`. `blackbox clear` clears records and a latched failure so the
+   robot runs and records again. The host `nano-replay` CLI (`tools/replay`)
+   extracts the dump even from a full terminal transcript, verifies both the
+   header and record CRC-32 checksums and rejects altered dumps, prints the
+   timeline, and replays each recorded input through the shared
+   `RobotController`.
 
-2. **Exact replay checks decisions, not guesses.** `kernel::replay` compares
-   recomputed motor outputs and safe-state values against the recorded values
-   and reports the first mismatch. If everything matches, replay confirms the
-   shared controller would make the same decisions from the recorded inputs.
+2. **Exact replay checks decisions, not guesses.** `kernel::replay` seeds the
+   controller from the pre-step safety state in the oldest surviving record
+   (armed flag, latched reason, last command tick), so replay remains exact
+   after the ring wraps. It compares recomputed motor outputs and safe-state
+   values against the recorded values and reports the first mismatch. If
+   everything matches, replay confirms the shared controller would make the
+   same decisions from the recorded inputs.
 
 ### Exercise
 
-Delete one record line from a captured dump and run `nano-replay`; explain
-whether the parser or replay should reject it and why.
+Delete one record line from a captured dump and run `nano-replay`; explain why
+the checksum and geometry checks reject it before replay. Then alter a
+`pre_armed` or `pre_safe` field and explain why the record checksum catches it.
 
 ## v1.1.0 item 5: What-if replay
 
@@ -752,23 +766,29 @@ does not tell you where the robot would actually have gone.
 
 ## v1.1.0 item 6: One-command failure demo
 
-1. **The failure sequence is scripted end to end.** `blackbox demo` injects a
-   distance-sensor failure, freezes the box with `SensorFailure`, sets the
-   persistent `DEMO_STAGE_CRASHED` word, and panics. After reset the next boot
-   sees that stage word and prints `BLACKBOX DEMO DUMP BEGIN`/`END` around the
-   automatic dump.
+1. **The failure sequence is scripted end to end.** `blackbox demo` restarts
+   only the simulated plant, drives four steps with changing nonzero outputs,
+   then injects a distance-sensor failure so the final step records zero output
+   and latches `Fault`, maps that sensor-caused failure to
+   `BlackBoxFreezeReason::SensorFailure`, sets the persistent
+   `DEMO_STAGE_CRASHED` word, and panics. After reset the next boot sees that
+   stage word and prints `BLACKBOX DEMO DUMP BEGIN`/`END` around the automatic
+   dump.
 
 2. **One host command drives and checks it.** `tools/blackbox_demo.ps1` starts
-   `nano-rx`, sends `blackbox demo`, waits for the crash and reboot, captures
-   the dump block, checks `freeze_reason=SensorFailure` and the dump format,
-   runs `nano-replay` on the captured dump, and prints `BLACKBOX DEMO: PASS`.
-   `tools/test_qemu.ps1` runs it after the interactive product checks.
+   `nano-rx`, sends `blackbox demo`, waits for the robot to drive with changing
+   nonzero outputs, fail, crash, and reboot, captures the `BLACKBOX v2` dump
+   block, checks `freeze_reason=SensorFailure`, the final zero-output fault
+   record, and the dump format, runs `nano-replay` on the captured dump
+   requiring every record to match, and prints `BLACKBOX DEMO: PASS`.
+   `tools/test_qemu.ps1` runs it after the interactive product checks and also
+   replays the captured long-run dump (64 records) and demo dump itself.
 
 ### Exercise
 
 Change the demo script's timeout to be too short and explain which check fails
-first. Then add a check that the captured dump contains at least one record
-with the sensor-fault flag.
+first. Then explain why the final record must show zero outputs and
+`safe=Fault` even though the freeze reason is `SensorFailure`.
 
 ## v1.1.0 item 7: Enlarged guard and local arrays
 

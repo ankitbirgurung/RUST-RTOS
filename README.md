@@ -59,17 +59,26 @@ deterministic robot simulation, the persistent robot black box, and the C ABI.
   ticks; a sensor fault or command timeout latches the safe state.
 - **Robot black box:** `kernel::blackbox` is a fixed-capacity, checksummed ring
   buffer of inputs, commands, motor outputs, ticks, and safe-state reasons
-  (CRC-32 header and record stream). It lives in persistent `.uninit` RAM so it
-  survives reset, restores valid evidence on the next boot, and freezes on
-  failure so later steps cannot overwrite the evidence. The product image uses
-  `BlackBox<64>` (3,124 bytes plus a 4-byte demo stage marker).
+  (CRC-32 header and record stream). Each record also stores the controller
+  safety state immediately before the step (armed flag, latched reason, last
+  command tick), so replay can be seeded from the oldest surviving record after
+  the ring wraps. It lives in persistent `.uninit` RAM so it survives reset,
+  restores valid evidence on the next boot, and freezes only on failures so
+  later steps cannot overwrite the evidence; boot and normal reset keep the
+  motors gated without freezing the recorder. The product image uses
+  `BlackBox<64>` (3,380 bytes plus a 4-byte demo stage marker).
 - **Shell dump, replay, what-if, and demo:** `blackbox`/`blackbox dump` print a
-  stable text dump; `blackbox demo` injects a sensor failure, records/freezes
-  it, crashes, reboots, and dumps automatically. The host `nano-replay` tool
-  prints the timeline, replays recorded inputs through the shared controller,
-  and checks outputs match; `--gain` and other overrides run what-if mode and
-  report the first differing decision (without predicting subsequent motion).
-  `tools/blackbox_demo.ps1` runs the whole failure sequence in one command.
+  stable `BLACKBOX v2` text dump; `blackbox clear` clears records and a latched
+  failure so the robot runs and records again; `blackbox demo` drives with
+  changing nonzero outputs, injects a sensor failure, freezes the box as
+  `SensorFailure`, crashes, reboots, and dumps automatically. The host
+  `nano-replay` tool verifies both header and record checksums, rejects altered
+  dumps, accepts a dump embedded in a full terminal transcript, prints the
+  timeline, replays recorded inputs through the shared controller from the
+  oldest record's pre-step safety state, and requires every decision to match;
+  `--gain` and other overrides run what-if mode and report the first differing
+  decision (without predicting subsequent motion). `tools/blackbox_demo.ps1`
+  runs the whole failure sequence in one command.
 - **Software timers and task lifecycle:** static-safe one-shot and periodic
   software timers fire from the scheduler switch path, and a preemptive task
   can exit cleanly to release its task slot for safe reuse (exit is rejected
@@ -177,7 +186,7 @@ and writes `target\dist\nano-rx-v1.1.0.zip` containing:
 | `robot_motor.elf` | Simulated encoder, fixed-rate control loop, and urgent latched emergency stop |
 | `qemu-safe-state.elf` | Safe state at boot and after emergency stop, command timeout, CPU fault, panic, watchdog expiry, and reset |
 | `qemu-robot.elf` | Deterministic 30-step two-wheel robot simulation, shared controller checksum, and sensor-fault safe state |
-| `qemu-blackbox.elf` | Persistent `.uninit` black box survives reset; exact replay, what-if first difference, and dump formatting |
+| `qemu-blackbox.elf` | Persistent `.uninit` black box survives reset; pre-step safety state, exact replay, what-if first difference, and dump formatting |
 | `qemu-preempt-priority.elf` | Fixed-priority selection and preemption |
 | `qemu-preempt-mutex.elf` | Blocking mutex, nested locks, and transitive priority inheritance |
 | `qemu-preempt-queue.elf` | Blocking queue and interrupt-safe send |
@@ -225,7 +234,8 @@ backspace/delete, and limits a command line to 64 bytes.
 | `watchdog` | List critical-task watchdog entries. |
 | `watchdog register <ticks>` / `kick` / `unregister` | Register the shell task, check in, or remove its watchdog entry. |
 | `blackbox` / `blackbox dump` | Dump the persistent, checksummed robot black box (header, control settings, and recorded steps). |
-| `blackbox demo` | Inject a distance-sensor failure, record and freeze it, crash, reboot, and dump the black box automatically. |
+| `blackbox clear` | Clear the persistent black box, including a latched failure, so the robot runs and records again. |
+| `blackbox demo` | Drive the robot with changing outputs, inject a distance-sensor failure, freeze the box as `SensorFailure`, crash, reboot, and dump the black box automatically. |
 | `reboot` | Request a Cortex-M system reset; the image boots back to a working prompt. |
 | `shutdown` | Exit QEMU with semihosting status 0. |
 
@@ -241,9 +251,13 @@ Save a shell `blackbox` dump to a file, then run the host replay tool:
 cargo run --locked -p nano-replay -- .\target\blackbox-dump.txt
 ```
 
-The tool prints the recorded timeline, replays the same inputs through the
-shared deterministic controller, and checks that every replayed command, motor
-output, and safe state matches the recording.
+The tool verifies the dump's header and record CRC-32 checksums, rejects
+altered dumps, and accepts either a standalone dump or a full terminal
+transcript containing one. It prints the recorded timeline, seeds replay from
+the pre-step controller safety state stored in the oldest record (so wrapped
+rings replay exactly), replays the same inputs through the shared deterministic
+controller, and requires every replayed command, motor output, and safe state
+to match the recording.
 
 What-if mode changes control settings for the same recorded inputs:
 
@@ -262,16 +276,20 @@ differing decision is a deterministic comparison of the control logic.
 ### One-command black-box demo
 
 The host script runs the whole incident sequence in one command: it boots
-`nano-rx.elf` under QEMU, types `blackbox demo`, waits for the injected sensor
-failure, crash, reset, and automatic post-reboot dump, saves the dump to
+`nano-rx.elf` under QEMU, types `blackbox demo`, waits for the robot to drive
+with changing nonzero outputs and then fail, crash, reset, and dump
+automatically with `freeze_reason=SensorFailure`, saves the dump to
 `target\blackbox-demo.txt`, and replays it with `nano-replay`:
 
 ```powershell
 powershell -NoProfile -ExecutionPolicy Bypass -File .\tools\blackbox_demo.ps1
 ```
 
-The demo prints `BLACKBOX DEMO: PASS` only after the replay reports matching
-outputs. `tools\test_qemu.ps1` runs the same demo as part of its QEMU test pass.
+The demo prints `BLACKBOX DEMO: PASS` only after the dump shows changing
+nonzero driving outputs and a final zero-output fault, and the replay reports
+every record matched. `tools\test_qemu.ps1` runs the same demo and also drives
+a long run that wraps the 64-record ring; it passes both real captured dumps to
+`nano-replay` and requires every record to match.
 
 ## Repository layout
 
@@ -315,10 +333,11 @@ tools/                  Build, run, QEMU harness, and release packaging scripts
   stops/clears Timer1 and writes static atomics.
 - **Black-box scope.** The recorder keeps a fixed ring (64 steps in `nano-rx`)
   in persistent RAM; it does not persist across power loss or survive corrupt
-  RAM, and after freezing it rejects new records until a fresh run. What-if
-  replay uses only the recorded sensor inputs and cannot predict how the robot
-  would then have moved. QEMU execution is **NOT RUN** here, so no runtime CPU
-  or stack high-water figures are claimed for the recorder.
+  RAM. Boot and normal reset do not freeze it; after a failure it rejects new
+  records until `blackbox clear` or a fresh run. What-if replay uses only the
+  recorded sensor inputs and cannot predict how the robot would then have
+  moved. QEMU execution is **NOT RUN** here, so no runtime CPU or stack
+  high-water figures are claimed for the recorder.
 - **Small fixed-footprint system.** There is no heap, filesystem, networking,
   or dynamic module loading. The shell has a fixed 64-byte line buffer and a
   64-byte UART receive queue.
