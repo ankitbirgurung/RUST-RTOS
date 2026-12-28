@@ -211,12 +211,12 @@ pub extern "C" fn robot_task(_arg: u32) -> ! {
         if DEMO_REQUEST.swap(false, Ordering::AcqRel) {
             // Start the demo from a known approach so the recorded evidence
             // shows the robot driving with changing nonzero outputs before
-            // the sensor failure is injected.
+            // the sensor failure is injected. Keep the controller and its
+            // safety state continuous so replay from the oldest record stays
+            // exact; only the simulated plant restarts at the initial distance.
             demo_requested = true;
             demo_steps_remaining = DEMO_DRIVE_STEPS;
             robot = SimulatedTwoWheelRobot::new(ROBOT_INITIAL_DISTANCE_MM);
-            controller = RobotController::new(settings);
-            arm_next = true;
         }
         if is_frozen() {
             // Preserve the frozen evidence and keep the simulated motors off

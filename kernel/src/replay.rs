@@ -264,6 +264,47 @@ mod tests {
     }
 
     #[test]
+    fn driving_steps_change_outputs_before_a_sensor_failure_replays_exactly() {
+        let settings = ControlSettings::default_settings();
+        let mut robot = SimulatedTwoWheelRobot::new(800);
+        let mut controller = RobotController::new(settings);
+        let mut records = std::vec::Vec::new();
+        let mut driving_outputs = std::vec::Vec::new();
+        let mut tick = 0u32;
+        assert!(controller.arm(tick));
+        // Four normal driving steps, matching the product demo's approach.
+        for index in 0..4 {
+            let pre_state = controller.safety_snapshot();
+            let inputs = RobotInputs::from_sensors(tick, robot.sensors());
+            let decision = controller.step(&inputs);
+            assert!(!decision.output.is_zero());
+            driving_outputs.push(decision.output);
+            records.push(record_from(&inputs, &decision, index == 0, pre_state));
+            robot.apply_outputs(decision.output);
+            robot.step();
+            tick += 5;
+        }
+        assert!(driving_outputs.windows(2).any(|pair| pair[0] != pair[1]));
+        assert!(driving_outputs.iter().all(|output| !output.is_zero()));
+
+        // Inject the distance-sensor failure while the robot is driving.
+        robot.inject_sensor_fault();
+        let pre_state = controller.safety_snapshot();
+        let inputs = RobotInputs::from_sensors(tick, robot.sensors());
+        let decision = controller.step(&inputs);
+        assert_eq!(decision.safe_state, Some(SafeStateReason::Fault));
+        assert!(decision.output.is_zero());
+        records.push(record_from(&inputs, &decision, false, pre_state));
+
+        let report = replay_records(&records, settings);
+        assert_eq!(report.total, 5);
+        assert_eq!(report.matched, 5);
+        assert!(report.outputs_match());
+        assert!(records[4].sensor_fault());
+        assert!(records[4].output().is_zero());
+    }
+
+    #[test]
     fn wrapped_ring_replays_exactly_after_several_wraps() {
         let settings = ControlSettings::default_settings();
         let mut robot = SimulatedTwoWheelRobot::new(800);

@@ -279,6 +279,68 @@ function Send-QemuShellText {
     }
 }
 
+function Invoke-NanoReplayCheck {
+    param(
+        [Parameter(Mandatory = $true)][string]$DumpPath,
+        [Parameter(Mandatory = $true)][string]$Label,
+        [int]$ExpectedRecords = 0
+    )
+
+    if (-not (Test-Path -LiteralPath $DumpPath)) {
+        return [pscustomobject]@{
+            Passed  = $false
+            Failure = "${Label}: dump file not found: $DumpPath"
+            Output  = ''
+        }
+    }
+
+    $cargoArgs = @('run', '--locked', '--quiet', '-p', 'nano-replay', '--', $DumpPath)
+    Push-Location $repoRoot
+    try {
+        $previousErrorAction = $ErrorActionPreference
+        $ErrorActionPreference = 'Continue'
+        $replayOutput = @()
+        $replayExitCode = 1
+        try {
+            $replayOutput = @(& cargo @cargoArgs 2>&1)
+            $replayExitCode = $LASTEXITCODE
+        }
+        finally {
+            $ErrorActionPreference = $previousErrorAction
+        }
+    }
+    finally {
+        Pop-Location
+    }
+
+    $text = ($replayOutput | ForEach-Object { [string]$_ }) -join "`n"
+    $failure = ''
+    if ($replayExitCode -ne 0) {
+        $failure = "${Label}: nano-replay exited with code $replayExitCode for $DumpPath"
+    } else {
+        $match = [regex]::Match($text, 'replay:\s+records=(\d+)\s+matched=(\d+)\s+outputs_match=true')
+        if (-not $match.Success) {
+            $failure = "${Label}: nano-replay did not report outputs_match=true for $DumpPath"
+        } else {
+            $records = [int]$match.Groups[1].Value
+            $matched = [int]$match.Groups[2].Value
+            if ($records -le 0) {
+                $failure = "${Label}: nano-replay replayed no records"
+            } elseif ($matched -ne $records) {
+                $failure = "${Label}: nano-replay matched $matched of $records records"
+            } elseif ($ExpectedRecords -gt 0 -and $records -ne $ExpectedRecords) {
+                $failure = "${Label}: nano-replay replayed $records records, expected $ExpectedRecords"
+            }
+        }
+    }
+
+    return [pscustomobject]@{
+        Passed  = [string]::IsNullOrEmpty($failure)
+        Failure = $failure
+        Output  = $text
+    }
+}
+
 function Get-CpuAccountingFailure {
     param(
         [Parameter(Mandatory = $true)][string]$TasksText,
@@ -358,6 +420,7 @@ function Invoke-QemuShellTest {
 
     $passed = $false
     $failure = ''
+    $longRunDump = ''
     $overallDeadline = [DateTime]::UtcNow.AddSeconds($Timeout)
     $remaining = {
         param([int]$CapMs)
@@ -599,6 +662,39 @@ function Invoke-QemuShellTest {
             }
         }
 
+        # Long run: let the robot record several full ring wraps, then dump the
+        # persistent black box so the outer harness can replay every record.
+        $longRunTicks = 1000
+        if ([string]::IsNullOrEmpty($failure)) {
+            $from = $state.Output.Length
+            Send-QemuShellText -State $state -Text "event wait 0x8 $longRunTicks`n"
+            $waitPattern = 'Event wait:\s+timeout after {0} ticks' -f $longRunTicks
+            if (-not (Wait-QemuShellText -State $state -Pattern $waitPattern -TimeoutMs (& $remaining 15000) -From $from)) {
+                $failure = 'long-run wait did not complete before timeout'
+            } else {
+                $from = $state.Output.Length
+                Send-QemuShellText -State $state -Text "blackbox`n"
+                if (-not (Wait-QemuShellText -State $state -Pattern '(?s)BLACKBOX v2\r?\n.*?BLACKBOX END' -TimeoutMs (& $remaining 10000) -From $from)) {
+                    $failure = 'long-run blackbox dump missing'
+                } else {
+                    $slice = Get-QemuShellOutputSlice -State $state -From $from
+                    $dumpMatch = [regex]::Match($slice, '(?s)BLACKBOX v2\r?\n.*?BLACKBOX END')
+                    if (-not $dumpMatch.Success) {
+                        $failure = 'long-run blackbox dump block could not be extracted'
+                    } else {
+                        $longRunDump = $dumpMatch.Value -replace "`r`n", "`n"
+                        if ($longRunDump -notmatch 'header .*count=64\b') {
+                            $failure = 'long-run dump did not retain a full 64-record ring'
+                        } elseif ($longRunDump -notmatch 'frozen=0 freeze_reason=None') {
+                            $failure = 'long-run dump was unexpectedly frozen'
+                        } elseif ($longRunDump -notmatch 'next_sequence=(6[5-9]|[7-9]\d|\d{3,})\b') {
+                            $failure = 'long-run dump did not wrap the ring'
+                        }
+                    }
+                }
+            }
+        }
+
         # Reboot must return to a fresh boot banner and a working prompt.
         if ([string]::IsNullOrEmpty($failure)) {
             $from = $state.Output.Length
@@ -637,6 +733,17 @@ function Invoke-QemuShellTest {
             Send-QemuShellText -State $state -Text "version`n"
             if (-not (Wait-QemuShellText -State $state -Pattern '(?s)NANO-RX 1\.1\.0.*Release\s*:\s*2026' -TimeoutMs (& $remaining 5000) -From $from)) {
                 $failure = 'prompt after reboot did not answer version'
+            }
+        }
+
+        # A normal reset is a safe state, not a failure: the persistent
+        # recorder must stay unfrozen and keep the long-run records.
+        if ([string]::IsNullOrEmpty($failure)) {
+            $from = $state.Output.Length
+            Send-QemuShellText -State $state -Text "blackbox`n"
+            $pattern = '(?s)BLACKBOX v2\r?\nheader .*frozen=0 freeze_reason=None.*BLACKBOX END'
+            if (-not (Wait-QemuShellText -State $state -Pattern $pattern -TimeoutMs (& $remaining 5000) -From $from)) {
+                $failure = 'blackbox was frozen or missing after a normal reboot'
             }
         }
 
@@ -680,9 +787,10 @@ function Invoke-QemuShellTest {
     $output = $state.Output.ToString()
     $process.Dispose()
     return [pscustomobject]@{
-        Passed  = $passed
-        Failure = $failure
-        Output  = $output
+        Passed      = $passed
+        Failure     = $failure
+        Output      = $output
+        LongRunDump = $longRunDump
     }
 }
 
@@ -737,13 +845,33 @@ try {
     }
     $shellResult = Invoke-QemuShellTest -Elf $shellElf -Timeout $TimeoutSeconds
     $shellOutput = $shellResult.Output
+    $shellFailure = $shellResult.Failure
     if ($shellResult.Passed) {
+        $longRunDumpPath = Join-Path $repoRoot 'target\qemu-long-run-dump.txt'
+        if ([string]::IsNullOrEmpty($shellResult.LongRunDump)) {
+            $shellFailure = 'long-run dump missing from product serial test'
+        } else {
+            $longRunDir = Split-Path -Parent $longRunDumpPath
+            if (-not [string]::IsNullOrWhiteSpace($longRunDir) -and -not (Test-Path -LiteralPath $longRunDir)) {
+                New-Item -ItemType Directory -Force -Path $longRunDir | Out-Null
+            }
+            [System.IO.File]::WriteAllText(
+                $longRunDumpPath,
+                $shellResult.LongRunDump.TrimEnd() + "`n",
+                (New-Object System.Text.UTF8Encoding($false))
+            )
+            $longRunReplay = Invoke-NanoReplayCheck -DumpPath $longRunDumpPath -Label 'long-run' -ExpectedRecords 64
+            $shellOutput = $shellOutput.TrimEnd() + "`n" + $longRunReplay.Output.TrimEnd()
+            if (-not $longRunReplay.Passed) {
+                $shellFailure = $longRunReplay.Failure
+            }
+        }
+    }
+    if ([string]::IsNullOrEmpty($shellFailure)) {
         $shellStatus = 'PASS'
     } else {
         $failed = $true
-        if (-not [string]::IsNullOrEmpty($shellResult.Failure)) {
-            $shellOutput = $shellOutput.TrimEnd() + "`nERROR: " + $shellResult.Failure
-        }
+        $shellOutput = $shellOutput.TrimEnd() + "`nERROR: " + $shellFailure
     }
 }
 catch {
@@ -756,7 +884,7 @@ Write-Host $shellOutput.TrimEnd()
 Write-Host "----- end $shellName output -----"
 
 $logLines.Add("===== $shellName =====")
-$logLines.Add("product serial test (commands, demo, reboot, shutdown), timeout: $TimeoutSeconds s")
+$logLines.Add("product serial test (commands, demo, long-run replay, reboot, shutdown), timeout: $TimeoutSeconds s")
 $logLines.Add("status: $shellStatus")
 $logLines.Add($shellOutput.TrimEnd())
 $logLines.Add("")
@@ -765,11 +893,19 @@ $logLines.Add("")
 $demoName = 'blackbox-demo'
 $demoStatus = 'FAIL'
 $demoOutput = ''
+$demoDumpPath = Join-Path $repoRoot 'target\qemu-demo-dump.txt'
 try {
     $demoScript = Join-Path $PSScriptRoot 'blackbox_demo.ps1'
-    $demoOutput = @(& $demoScript -Qemu $qemuPath -FirmwareDir $FirmwareDir -SkipBuild -TimeoutSeconds $TimeoutSeconds *>&1) -join "`n"
+    $demoOutput = @(& $demoScript -Qemu $qemuPath -FirmwareDir $FirmwareDir -SkipBuild -TimeoutSeconds $TimeoutSeconds -DumpPath $demoDumpPath *>&1) -join "`n"
     if ($demoOutput -match 'BLACKBOX DEMO: PASS') {
-        $demoStatus = 'PASS'
+        $demoReplay = Invoke-NanoReplayCheck -DumpPath $demoDumpPath -Label 'demo'
+        $demoOutput = $demoOutput.TrimEnd() + "`n" + $demoReplay.Output.TrimEnd()
+        if ($demoReplay.Passed) {
+            $demoStatus = 'PASS'
+        } else {
+            $demoOutput = $demoOutput.TrimEnd() + "`nERROR: " + $demoReplay.Failure
+            $failed = $true
+        }
     } else {
         $failed = $true
     }
@@ -784,7 +920,7 @@ Write-Host $demoOutput.TrimEnd()
 Write-Host "----- end $demoName output -----"
 
 $logLines.Add("===== $demoName =====")
-$logLines.Add("one-command demo (sensor failure, crash, reboot, dump, replay), timeout: $TimeoutSeconds s")
+$logLines.Add("one-command demo (sensor failure, crash, reboot, dump, nano-replay), timeout: $TimeoutSeconds s")
 $logLines.Add("status: $demoStatus")
 $logLines.Add($demoOutput.TrimEnd())
 $logLines.Add("")
@@ -796,4 +932,4 @@ Write-Host "Saved QEMU results to $LogPath"
 if ($failed) {
     throw "one or more QEMU images failed; see $LogPath"
 }
-Write-Host "PASS all QEMU images: booted, self-tests READY, scenario PASS, and nano-rx commands/demo/blackbox demo/reboot/shutdown passed"
+Write-Host "PASS all QEMU images: booted, self-tests READY, scenario PASS, and nano-rx commands/demo/blackbox clear/long-run replay/blackbox demo/reboot/shutdown passed"
