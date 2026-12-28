@@ -26,6 +26,7 @@ pub mod notification;
 pub mod platform;
 pub mod preempt;
 pub mod queue;
+pub mod safety;
 pub mod scheduler;
 pub mod selftest;
 pub mod shell;
@@ -54,6 +55,7 @@ pub use notification::IrqSignal;
 pub use platform::Platform;
 pub use preempt::{PreemptScheduler, TaskExitError, TaskInfo};
 pub use queue::{MessageQueue, QueueError, ReceiveOutcome, SendOutcome, MAX_QUEUE_WAITERS};
+pub use safety::{SafeState, SafeStateReason};
 pub use scheduler::Schedule;
 pub use stack::{
     stack_peak_words, StackBounds, StackCheckError, StackGuard, IDLE_TASK_ID, MIN_STACK_WORDS,

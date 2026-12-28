@@ -74,6 +74,7 @@ fn configure_fpu_stacking(fpu: &mut FPU) {
 /// starts again from its reset vector. Interrupts are masked first so no
 /// handler can race the reset sequence.
 pub fn system_reset() -> ! {
+    fault::notify_safe_state(kernel::safety::SafeStateReason::Reset);
     cortex_m::interrupt::disable();
     cortex_m::asm::dsb();
     SCB::sys_reset()

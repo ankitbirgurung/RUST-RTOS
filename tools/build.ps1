@@ -37,7 +37,8 @@ $images = @(
     'qemu-mpu-guard',
     'qemu-mpu-recursion',
     'qemu-watchdog',
-    'robot_motor'
+    'robot_motor',
+    'qemu-safe-state'
 )
 
 Push-Location $repoRoot

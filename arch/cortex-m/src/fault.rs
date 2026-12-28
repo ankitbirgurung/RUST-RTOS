@@ -21,6 +21,7 @@ use cortex_m::peripheral::SCB;
 use cortex_m_rt::ExceptionFrame;
 
 use kernel::diag::{ErrorCode, FaultCode, KernelError, DIAGNOSTICS};
+use kernel::safety::SafeStateReason;
 use kernel::stack::{StackCheckError, STACK_CANARY};
 
 /// Captured fault state passed to the firmware's fault reporter.
@@ -224,6 +225,7 @@ static STACK_OVERFLOW_REPORTER: AtomicPtr<()> = AtomicPtr::new(core::ptr::null_m
 static WATCHDOG_REPORTER: AtomicPtr<()> = AtomicPtr::new(core::ptr::null_mut());
 static PANIC_REPORTER: AtomicPtr<()> = AtomicPtr::new(core::ptr::null_mut());
 static FATAL_EXIT: AtomicPtr<()> = AtomicPtr::new(core::ptr::null_mut());
+static SAFE_STATE_HOOK: AtomicPtr<()> = AtomicPtr::new(core::ptr::null_mut());
 
 /// Installs the firmware's `[FAULT]` reporter.
 ///
@@ -267,6 +269,30 @@ pub fn set_fatal_exit(hook: fn(u32) -> !) {
     FATAL_EXIT.store(hook as *mut (), Ordering::Release);
 }
 
+/// Installs the firmware's motor safe-state hook.
+///
+/// The hook runs on every fatal path (fault, stack overflow, panic, watchdog
+/// timeout) before any reporter or exit hook, and from
+/// [`crate::boot::system_reset`] with [`SafeStateReason::Reset`]. Firmware uses
+/// it to latch its [`kernel::safety::SafeState`] and drive motor outputs off.
+/// It must be short and must not block on interrupts or allocate.
+pub fn set_safe_state_hook(hook: fn(SafeStateReason)) {
+    SAFE_STATE_HOOK.store(hook as *mut (), Ordering::Release);
+}
+
+/// Notifies the installed safe-state hook, if any.
+pub(crate) fn notify_safe_state(reason: SafeStateReason) {
+    let pointer = SAFE_STATE_HOOK.load(Ordering::Acquire);
+    if !pointer.is_null() {
+        // SAFETY: `set_safe_state_hook` is the only writer and stores a valid
+        // `fn(SafeStateReason)` pointer; see `set_fatal_exit` for the pointer
+        // representation argument.
+        let hook: fn(SafeStateReason) =
+            unsafe { core::mem::transmute::<*mut (), fn(SafeStateReason)>(pointer) };
+        hook(reason);
+    }
+}
+
 /// Enables `MemManage`, `BusFault`, and `UsageFault` so they are reported
 /// individually instead of escalating to `HardFault`.
 pub fn enable_configurable_faults(scb: &mut SCB) {
@@ -307,6 +333,7 @@ fn fatal_exit(code: u32) -> ! {
 /// Records the panic in diagnostics, prints through the installed reporter if
 /// any, and exits or parks the core. It never returns.
 pub fn panic(info: &PanicInfo<'_>) -> ! {
+    notify_safe_state(SafeStateReason::Panic);
     DIAGNOSTICS.record_fault(KernelError::new(ErrorCode::Panic, 0));
 
     let pointer = PANIC_REPORTER.load(Ordering::Acquire);
@@ -329,6 +356,7 @@ pub fn panic(info: &PanicInfo<'_>) -> ! {
 /// with the offending task ID. Then invokes the installed overflow reporter (if
 /// any) and the fatal-exit hook with status 1. Never returns.
 pub fn report_stack_overflow(info: &StackOverflowInfo) -> ! {
+    notify_safe_state(SafeStateReason::Fault);
     DIAGNOSTICS.record_fault(KernelError::new(info.code, info.task_id));
 
     let pointer = STACK_OVERFLOW_REPORTER.load(Ordering::Acquire);
@@ -354,6 +382,7 @@ pub fn report_stack_overflow(info: &StackOverflowInfo) -> ! {
 /// again from its reset vector. A reporter that exits the emulator directly
 /// does not return to this reset path.
 pub fn report_watchdog_timeout(info: &WatchdogTimeoutInfo) -> ! {
+    notify_safe_state(SafeStateReason::WatchdogExpiry);
     DIAGNOSTICS.record_fault(KernelError::new(info.code, info.task_id));
 
     let pointer = WATCHDOG_REPORTER.load(Ordering::Acquire);
@@ -373,6 +402,7 @@ pub fn report_watchdog_timeout(info: &WatchdogTimeoutInfo) -> ! {
 const CFSR_MSTKERR: u32 = 1 << 4;
 
 fn capture_and_report(code: ErrorCode, exception: &'static str, frame: *const ExceptionFrame) -> ! {
+    notify_safe_state(SafeStateReason::Fault);
     // SAFETY: the SCB register block is a fixed memory-mapped peripheral; all
     // accesses below are reads of status registers.
     let scb = unsafe { &*SCB::PTR };
