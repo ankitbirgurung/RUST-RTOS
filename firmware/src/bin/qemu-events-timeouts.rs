@@ -109,7 +109,7 @@ extern "C" fn task_low(_arg: u32) -> ! {
         fail_timeout();
     }
     HOLDER_LOCKED.store(true, Ordering::SeqCst);
-    let _ = preempt::sleep(12);
+    let _ = preempt::sleep(30);
     if MUTEX.unlock().is_err() {
         fail_timeout();
     }
@@ -207,7 +207,7 @@ extern "C" fn task_high(_arg: u32) -> ! {
         fail(10);
     }
 
-    // Let LOW lock the mutex and start its 12-tick hold.
+    // Let LOW lock the mutex and start its 30-tick hold.
     let _ = preempt::sleep(2);
     if !HOLDER_LOCKED.load(Ordering::SeqCst) {
         fail(11);
@@ -240,7 +240,7 @@ extern "C" fn task_high(_arg: u32) -> ! {
     }
 
     // Wait for LOW to release the mutex, then confirm immediate acquisition.
-    let _ = preempt::sleep(20);
+    let _ = preempt::sleep(40);
     if !HOLDER_DONE.load(Ordering::SeqCst) {
         fail(17);
     }
