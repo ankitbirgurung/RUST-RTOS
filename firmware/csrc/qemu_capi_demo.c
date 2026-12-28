@@ -656,7 +656,7 @@ static void task_high(uint32_t arg) {
     expect_status(nano_rx_event_set(&g_event, 0x5u), NANO_RX_OK, 0x604u);
     expect_status(nano_rx_event_wait_timeout(&g_event, 0x4u,
                                              NANO_RX_EVENT_ALL, 0u, &bits),
-                  NANO_RX_ERR_TIMEOUT, 0x605u);
+                  NANO_RX_OK, 0x605u);
     expect_status(nano_rx_event_wait(&g_event, 0x1u, NANO_RX_EVENT_ANY,
                                      &bits),
                   NANO_RX_OK, 0x606u);
