@@ -24,6 +24,8 @@ pub const BLACKBOX_CAPACITY: usize = 64;
 pub const ROBOT_CONTROL_PERIOD_TICKS: u32 = 5;
 /// Initial simulated distance to the target in millimetres.
 pub const ROBOT_INITIAL_DISTANCE_MM: i32 = 800;
+/// Normal driving steps recorded before the demo injects its sensor failure.
+pub const DEMO_DRIVE_STEPS: u32 = 4;
 
 /// Wrapper that lets the single persistent black box live in a `static`.
 struct PersistentBlackBox(UnsafeCell<BlackBox<BLACKBOX_CAPACITY>>);
@@ -196,6 +198,7 @@ pub extern "C" fn robot_task(_arg: u32) -> ! {
     let mut controller = RobotController::new(settings);
     let mut arm_next = true;
     let mut demo_requested = false;
+    let mut demo_steps_remaining = 0u32;
 
     loop {
         if CLEAR_REQUEST.swap(false, Ordering::AcqRel) {
@@ -203,10 +206,17 @@ pub extern "C" fn robot_task(_arg: u32) -> ! {
             controller = RobotController::new(settings);
             arm_next = true;
             demo_requested = false;
+            demo_steps_remaining = 0;
         }
         if DEMO_REQUEST.swap(false, Ordering::AcqRel) {
+            // Start the demo from a known approach so the recorded evidence
+            // shows the robot driving with changing nonzero outputs before
+            // the sensor failure is injected.
             demo_requested = true;
-            robot.inject_sensor_fault();
+            demo_steps_remaining = DEMO_DRIVE_STEPS;
+            robot = SimulatedTwoWheelRobot::new(ROBOT_INITIAL_DISTANCE_MM);
+            controller = RobotController::new(settings);
+            arm_next = true;
         }
         if is_frozen() {
             // Preserve the frozen evidence and keep the simulated motors off
@@ -215,6 +225,9 @@ pub extern "C" fn robot_task(_arg: u32) -> ! {
             let _ = preempt::sleep(50);
             continue;
         }
+        if demo_requested && demo_steps_remaining == 0 {
+            robot.inject_sensor_fault();
+        }
 
         let tick = preempt::now();
         if arm_next {
@@ -222,6 +235,7 @@ pub extern "C" fn robot_task(_arg: u32) -> ! {
         }
         let sensors = robot.sensors();
         let inputs = RobotInputs::from_sensors(tick, sensors);
+        let sensor_fault = !inputs.distance.valid;
         let pre_state = controller.safety_snapshot();
         let decision = controller.step(&inputs);
         let mut record = BlackBoxRecord::from_decision(&inputs, &decision);
@@ -233,16 +247,24 @@ pub extern "C" fn robot_task(_arg: u32) -> ! {
                 return true;
             }
             let _ = blackbox.push(record);
-            if let Some(reason) = decision.safe_state {
-                if let Some(freeze_reason) = BlackBoxFreezeReason::from_safe_state(reason) {
-                    let _ = blackbox.freeze(freeze_reason);
-                    return true;
+            let freeze_reason = match decision.safe_state {
+                Some(SafeStateReason::Fault) if sensor_fault => {
+                    Some(BlackBoxFreezeReason::SensorFailure)
                 }
+                Some(reason) => BlackBoxFreezeReason::from_safe_state(reason),
+                None => None,
+            };
+            if let Some(freeze_reason) = freeze_reason {
+                let _ = blackbox.freeze(freeze_reason);
+                return true;
             }
             false
         })
         .unwrap_or(true);
 
+        if demo_requested && demo_steps_remaining > 0 {
+            demo_steps_remaining -= 1;
+        }
         robot.apply_outputs(decision.output);
         robot.step();
         arm_next = false;

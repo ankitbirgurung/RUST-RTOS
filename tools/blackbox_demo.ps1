@@ -271,6 +271,30 @@ $dumpText = $match.Groups[1].Value -replace "`r`n", "`n"
 if (-not $dumpText.StartsWith('BLACKBOX v2')) {
     throw 'captured dump does not start with BLACKBOX v2'
 }
+if ($dumpText -notmatch 'freeze_reason=SensorFailure') {
+    throw 'captured dump does not record freeze_reason=SensorFailure'
+}
+$recordLines = @([regex]::Matches($dumpText, '(?m)^record .*$') | ForEach-Object { $_.Value })
+if ($recordLines.Count -lt 3) {
+    throw "captured dump has too few records ($($recordLines.Count))"
+}
+$outputs = New-Object System.Collections.Generic.List[string]
+foreach ($recordLine in $recordLines) {
+    $outputMatch = [regex]::Match($recordLine, 'out=(-?\d+),(-?\d+)')
+    if (-not $outputMatch.Success) {
+        throw "captured dump has a record without motor outputs: $recordLine"
+    }
+    if ($outputMatch.Groups[1].Value -ne '0' -or $outputMatch.Groups[2].Value -ne '0') {
+        $outputs.Add($outputMatch.Groups[1].Value + ',' + $outputMatch.Groups[2].Value)
+    }
+}
+$distinctOutputs = @($outputs | Select-Object -Unique)
+if ($distinctOutputs.Count -lt 2) {
+    throw 'captured dump does not show changing nonzero motor outputs before failure'
+}
+if ($recordLines[-1] -notmatch 'out=0,0 safe=Fault') {
+    throw 'captured dump final record is not a zero-output fault step'
+}
 
 $dumpDir = Split-Path -Parent $DumpPath
 if (-not [string]::IsNullOrWhiteSpace($dumpDir) -and -not (Test-Path -LiteralPath $dumpDir)) {
@@ -302,8 +326,14 @@ Write-Host $replayText.TrimEnd()
 if ($replayExitCode -ne 0) {
     throw "nano-replay exited with code $replayExitCode for $DumpPath"
 }
-if ($replayText -notmatch 'outputs_match=true') {
+$replayMatch = [regex]::Match($replayText, 'replay:\s+records=(\d+)\s+matched=(\d+)\s+outputs_match=true')
+if (-not $replayMatch.Success) {
     throw "nano-replay did not report matching outputs for $DumpPath"
+}
+$replayedRecords = [int]$replayMatch.Groups[1].Value
+$matchedRecords = [int]$replayMatch.Groups[2].Value
+if ($replayedRecords -le 0 -or $matchedRecords -ne $replayedRecords) {
+    throw "nano-replay matched $matchedRecords of $replayedRecords records for $DumpPath"
 }
 
 Write-Host "Dump saved to: $DumpPath"

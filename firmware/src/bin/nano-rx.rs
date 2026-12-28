@@ -307,7 +307,7 @@ fn handle_blackbox_demo() {
         with_console(|console| {
             let _ = writeln!(
                 console,
-                "Blackbox demo: injecting sensor failure, then crashing and rebooting..."
+                "Blackbox demo: injecting sensor failure while driving, then crashing and rebooting..."
             );
         });
     } else {
