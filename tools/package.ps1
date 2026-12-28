@@ -176,8 +176,14 @@ needed; ``shutdown`` exits QEMU through semihosting with status 0.
 | ``timer start <ticks> [periodic]`` / ``timer stop`` | Start a one-shot or periodic shell timer, or stop it. |
 | ``watchdog`` | List critical-task watchdog entries. |
 | ``watchdog register <ticks>`` / ``kick`` / ``unregister`` | Register the shell task, check in, or remove its watchdog entry. |
+| ``blackbox`` / ``blackbox dump`` | Dump the persistent, checksummed robot black box (header, control settings, and recorded steps). |
+| ``blackbox demo`` | Inject a distance-sensor failure, record and freeze it, crash, reboot, and dump the black box automatically. |
 | ``reboot`` | Request a Cortex-M system reset and return to a fresh boot prompt. |
 | ``shutdown`` | Exit QEMU with semihosting status 0. |
+
+Save a ``blackbox`` dump to a file and replay it on the host with the
+``nano-replay`` tool in the source repository (``cargo run --locked -p
+nano-replay -- <dump.txt>``); ``--gain`` and other overrides run what-if mode.
 
 ## Limitations
 
@@ -186,6 +192,9 @@ needed; ``shutdown`` exits QEMU through semihosting with status 0.
 - It provides no real-time guarantees: timing is tick-based, CPU percentages
   are derived from context-switch tick accounting, and QEMU virtual time is not
   a wall-clock measurement.
+- The simulated robot and motor drivers are deterministic models, not
+  hardware drivers. The black box is a fixed 64-step ring buffer in persistent
+  RAM; once frozen it rejects new records until a fresh QEMU run.
 - The shell is single-line, fixed-buffer, and has no heap, filesystem, or
   networking.
 "@

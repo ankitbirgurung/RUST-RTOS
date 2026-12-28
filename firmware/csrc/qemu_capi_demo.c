@@ -3,7 +3,7 @@
  *
  * All scheduling, mutex, queue, event, timer, watchdog, task-exit, and
  * interrupt-context operations in this file go through the public C ABI
- * (version 4) in include/nano_rx.h. The Rust side of the image only performs
+ * (version 5) in include/nano_rx.h. The Rust side of the image only performs
  * boot self-tests, timer/NVIC setup, and the final PASS/FAIL report. The
  * Timer0 interrupt handler in Rust calls qemu_capi_timer0_isr() below, which
  * uses nano_rx_queue_send_from_isr() and the non-blocking event operations,
@@ -643,7 +643,7 @@ static void task_high(uint32_t arg) {
         }
     }
 
-    /* Extended ABI v4 checks: events, bounded waits, timers, watchdog, exit. */
+    /* Extended ABI checks: events, bounded waits, timers, watchdog, exit. */
     uint32_t bits = 0u;
     expect_status(nano_rx_event_clear(&g_event, 0xFFFFFFFFu), NANO_RX_OK,
                   0x600u);

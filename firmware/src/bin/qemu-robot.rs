@@ -11,7 +11,7 @@
 
 use core::fmt::Write;
 
-use cortex_m_rt::entry;
+use cortex_m_rt::{entry, exception};
 use kernel::diag::DIAGNOSTICS;
 use kernel::robot::{
     ControlSettings, MotorOutput, RobotController, RobotInputs, SimulatedTwoWheelRobot,
@@ -19,10 +19,22 @@ use kernel::robot::{
 };
 use kernel::safety::SafeStateReason;
 use kernel::selftest::KERNEL_CASES;
+use mps2_an386::interrupt;
 use mps2_an386::selftest::CASES as PLATFORM_CASES;
 use mps2_an386::semihosting;
 use mps2_an386::timer;
 use mps2_an386::uart::with_console;
+
+#[exception]
+fn SysTick() {
+    let now = timer::on_systick();
+    let _ = cortex_m_arch::preempt::on_tick(now);
+}
+
+#[cortex_m_rt::interrupt]
+fn TIMER0() {
+    mps2_an386::selftest::timer0_isr();
+}
 
 const INITIAL_DISTANCE_MM: i32 = 800;
 const STEPS: u32 = 30;

@@ -5,28 +5,32 @@ complete runnable product image for QEMU's `mps2-an386` machine. It is built
 around a preemptive fixed-priority scheduler, has no heap, and keeps the
 hardware-independent kernel free of `unsafe` code.
 
-The v1.0.0 product image is **`nano-rx.elf`**. It boots to a short banner and
+The v1.1.0 product image is **`nano-rx.elf`**. It boots to a short banner and
 the `nano-rx> ` prompt, then stays running until you type `shutdown` or stop
-QEMU. The same firmware package also builds eighteen regression and demo
+QEMU. The same firmware package also builds twenty-two regression and demo
 images that test the scheduler, mutex, queue, events and timeouts, software
 timers and task exit, interrupt priorities and paths, async executor, stack
-protection and exception-stacking overflow handling, watchdog reset, robot
-motor control, and C ABI.
+protection and exception-stacking overflow handling, local-array guard
+coverage, watchdog reset, robot motor control, safe-state supervision,
+deterministic robot simulation, the persistent robot black box, and the C ABI.
 
 ## Features
 
 - **Preemptive scheduler:** static tasks with fixed priorities, equal-priority
   round-robin, `PendSV` context switching, tick-based sleep, and a built-in
   `WFI` idle context.
-- **MPU stack guards:** every task stack and the idle stack reserve a 128-byte
-  no-access MPU guard region at the low end, large enough to hold a worst-case
-  hardware exception frame (up to 108 bytes including alignment padding).
-  `PendSV` reprograms the active guard on each switch, and a downward overflow
-  faults in `MemManage` before corrupting memory below the stack. Exception
-  stacking that hits the guard sets `MSTKERR` and is reported as `MemManage`
-  without reading the missing stacked frame; the switch-time canary/bounds
-  check remains as an after-the-fact detector for deliberate canary damage or
-  a very large local frame that skips over the guard.
+- **MPU stack guards:** every task stack and the idle stack is 512-byte
+  aligned and reserves a 512-byte (128-word) no-access MPU guard region at the
+  low end, followed by the canary at word 128. The guard holds a worst-case
+  hardware exception frame (up to 108 bytes including alignment padding) and
+  local frames up to 256 bytes plus compiler overhead. `PendSV` reprograms the
+  active guard on each switch, and a downward overflow faults in `MemManage`
+  before corrupting memory below the stack. Exception stacking that hits the
+  guard sets `MSTKERR` and is reported as `MemManage` without reading the
+  missing stacked frame; the switch-time canary/bounds check remains as an
+  after-the-fact detector for deliberate canary damage or a very large local
+  frame that skips over the guard. The minimum stack is 208 words (832 bytes:
+  128 guard + 80 usable).
 - **Synchronization:** blocking mutex with nested locking (up to four distinct
   mutexes per task) and transitive priority inheritance through the ownership
   chain, plus a fixed-capacity message queue with blocking task calls and
@@ -43,6 +47,29 @@ motor control, and C ABI.
   emergency-stop interrupt runs inside a kernel-aware critical section, latches
   the stop using only platform/atomic operations and no kernel calls, and the
   control task drives zero output and verifies the plant coasts to a stop.
+- **Motor safe state:** a hardware-independent `SafeState` supervisor latches
+  a reason at boot and on emergency stop, fault, panic, watchdog expiry, reset,
+  or command timeout. While latched it forces motor outputs to zero; a
+  transient operator latch must be cleared and explicitly armed again, and the
+  Cortex-M fatal paths call an installed hook before reporting/resetting.
+- **Simulated two-wheeled robot:** shared safe Rust in `kernel::robot` provides
+  motor, encoder, and distance-sensor driver traits with deterministic
+  simulated implementations, a two-wheel plant, and an integer controller used
+  identically on target and host. The product image runs a robot task every 5
+  ticks; a sensor fault or command timeout latches the safe state.
+- **Robot black box:** `kernel::blackbox` is a fixed-capacity, checksummed ring
+  buffer of inputs, commands, motor outputs, ticks, and safe-state reasons
+  (CRC-32 header and record stream). It lives in persistent `.uninit` RAM so it
+  survives reset, restores valid evidence on the next boot, and freezes on
+  failure so later steps cannot overwrite the evidence. The product image uses
+  `BlackBox<64>` (3,124 bytes plus a 4-byte demo stage marker).
+- **Shell dump, replay, what-if, and demo:** `blackbox`/`blackbox dump` print a
+  stable text dump; `blackbox demo` injects a sensor failure, records/freezes
+  it, crashes, reboots, and dumps automatically. The host `nano-replay` tool
+  prints the timeline, replays recorded inputs through the shared controller,
+  and checks outputs match; `--gain` and other overrides run what-if mode and
+  report the first differing decision (without predicting subsequent motion).
+  `tools/blackbox_demo.ps1` runs the whole failure sequence in one command.
 - **Software timers and task lifecycle:** static-safe one-shot and periodic
   software timers fire from the scheduler switch path, and a preemptive task
   can exit cleanly to release its task slot for safe reuse (exit is rejected
@@ -63,13 +90,14 @@ motor control, and C ABI.
   editor, diagnostics, producer/consumer demo, event-group commands, software
   timer commands, watchdog status/register/kick/unregister commands, `reboot`,
   and `shutdown`.
-- **C ABI:** a versioned (ABI v4) C interface in
+- **C ABI:** a versioned (ABI v5) C interface in
   [`include/nano_rx.h`](include/nano_rx.h) implemented by the [`capi`](capi/)
   crate and exercised by `qemu-capi`. Thirty functions cover task
   create/start/exit, sleep/yield, mutex/queue operations with bounded timeouts,
   event groups, one-shot/periodic software timers, and critical-task watchdog
   registration; kernel calls from urgent context return
-  `NANO_RX_ERR_URGENT_CONTEXT`.
+  `NANO_RX_ERR_URGENT_CONTEXT`. ABI v5 requires 512-byte stack alignment and at
+  least 208 words per task stack.
 - **Compatibility path:** the original cooperative executor remains available
   and is exercised by `qemu-m3`.
 - **Self-tests and diagnostics:** required kernel/platform self-tests run at
@@ -125,7 +153,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\tools\package.ps1
 
 This builds the product ELF with `--remap-path-prefix`, strips debug
 information, verifies the ELF contains no local `C:\Users` or repository path,
-and writes `target\dist\nano-rx-v1.0.0.zip` containing:
+and writes `target\dist\nano-rx-v1.1.0.zip` containing:
 
 - `nano-rx.elf`
 - `LICENSE-MIT`
@@ -144,8 +172,12 @@ and writes `target\dist\nano-rx-v1.0.0.zip` containing:
 | `qemu-preempt-overflow.elf` | Stack-canary overflow detection (after-the-fact) |
 | `qemu-mpu-guard.elf` | MPU stack-guard switching and `MemManage` fault before corruption |
 | `qemu-mpu-recursion.elf` | Real recursive stack growth, `MSTKERR` exception-stacking fault, and unchanged memory below the guard |
+| `qemu-mpu-local-arrays.elf` | Local arrays 8-256 bytes each hit the 512-byte guard across resets, with an unchanged 512-byte sentinel below |
 | `qemu-watchdog.elf` | Critical-task watchdog timeout, report, and system reset |
 | `robot_motor.elf` | Simulated encoder, fixed-rate control loop, and urgent latched emergency stop |
+| `qemu-safe-state.elf` | Safe state at boot and after emergency stop, command timeout, CPU fault, panic, watchdog expiry, and reset |
+| `qemu-robot.elf` | Deterministic 30-step two-wheel robot simulation, shared controller checksum, and sensor-fault safe state |
+| `qemu-blackbox.elf` | Persistent `.uninit` black box survives reset; exact replay, what-if first difference, and dump formatting |
 | `qemu-preempt-priority.elf` | Fixed-priority selection and preemption |
 | `qemu-preempt-mutex.elf` | Blocking mutex, nested locks, and transitive priority inheritance |
 | `qemu-preempt-queue.elf` | Blocking queue and interrupt-safe send |
@@ -166,7 +198,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\tools\test_qemu.ps1
 
 See [tests/README.md](tests/README.md) and [DEVELOPMENT.md](DEVELOPMENT.md) for
 the detailed test matrix, image verification rules, and QEMU harness behavior.
-Final static flash/RAM/stack measurements for all 19 images are in
+Final static flash/RAM/stack measurements for all 23 images are in
 [MEMORY.md](MEMORY.md) and [BENCHMARKS.md](BENCHMARKS.md); they are host-side
 ELF measurements, and QEMU execution is **NOT RUN** in this environment.
 
@@ -267,20 +299,26 @@ tools/                  Build, run, QEMU harness, and release packaging scripts
   never masked by kernel critical sections, so they must not call kernel
   functions, touch kernel state, or print to the console. Kernel-aware
   handlers (priority `0x80`) may call only the non-blocking `*_from_isr` APIs.
-- **MPU scope.** The MPU guard protects only the 128-byte region immediately
+- **MPU scope.** The MPU guard protects only the 512-byte region immediately
   below each task stack (and the idle stack). It does not isolate tasks from
   each other or protect other memory; urgent handlers still must not touch
-  kernel state. A very large local frame can still skip over the guard in one
-  stack-pointer adjustment and write below it without touching guard
-  addresses; the switch-time canary/bounds check remains the after-the-fact
-  fallback for that case.
+  kernel state. Local arrays up to 256 bytes are covered, but a very large
+  local frame can still skip over the guard in one stack-pointer adjustment
+  and write below it without touching guard addresses; the switch-time
+  canary/bounds check remains the after-the-fact fallback for that case.
 - **Watchdog scope.** The critical-task watchdog is a software watchdog polled
   from the 1 ms SysTick tick hook; it is not an independent hardware watchdog.
   It resets the core through `SYSRESETREQ` after reporting the missed check-in.
-- **Motor demo scope.** `robot_motor` is a simulated control-loop demonstration
-  on QEMU, not a hardware motor driver or a real-time performance claim. The
-  urgent emergency-stop handler only stops/clears Timer1 and writes static
-  atomics.
+- **Motor and robot scope.** `robot_motor` and the product robot task use
+  simulated motor, encoder, and distance-sensor models, not hardware drivers or
+  a real-time performance claim. The urgent emergency-stop handler only
+  stops/clears Timer1 and writes static atomics.
+- **Black-box scope.** The recorder keeps a fixed ring (64 steps in `nano-rx`)
+  in persistent RAM; it does not persist across power loss or survive corrupt
+  RAM, and after freezing it rejects new records until a fresh run. What-if
+  replay uses only the recorded sensor inputs and cannot predict how the robot
+  would then have moved. QEMU execution is **NOT RUN** here, so no runtime CPU
+  or stack high-water figures are claimed for the recorder.
 - **Small fixed-footprint system.** There is no heap, filesystem, networking,
   or dynamic module loading. The shell has a fixed 64-byte line buffer and a
   64-byte UART receive queue.
@@ -310,5 +348,5 @@ Copyright 2026 Ankit Bir Gurung.
 - [BENCHMARKS.md](BENCHMARKS.md): measured image sizes, hashes, and timing
   notes.
 - [docs/learning.md](docs/learning.md): plain-language notes, key code lines,
-  and one exercise for each stage and v1.0.0 feature through the C ABI and shell
-  commands.
+  and one exercise for each stage, v1.0.0 feature, and v1.1.0 black-box/robot
+  feature.

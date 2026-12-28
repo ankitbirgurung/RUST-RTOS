@@ -14,17 +14,29 @@
 
 use core::fmt::Write;
 
-use cortex_m_rt::entry;
+use cortex_m_rt::{entry, exception};
 use kernel::blackbox::{BlackBox, BlackBoxFreezeReason, BlackBoxRecord, RECORD_FLAG_ARM_REQUEST};
 use kernel::diag::DIAGNOSTICS;
 use kernel::replay::replay_records;
 use kernel::robot::{ControlSettings, RobotController, RobotInputs, SimulatedTwoWheelRobot};
 use kernel::safety::SafeStateReason;
 use kernel::selftest::KERNEL_CASES;
+use mps2_an386::interrupt;
 use mps2_an386::selftest::CASES as PLATFORM_CASES;
 use mps2_an386::semihosting;
 use mps2_an386::timer;
 use mps2_an386::uart::with_console;
+
+#[exception]
+fn SysTick() {
+    let now = timer::on_systick();
+    let _ = cortex_m_arch::preempt::on_tick(now);
+}
+
+#[cortex_m_rt::interrupt]
+fn TIMER0() {
+    mps2_an386::selftest::timer0_isr();
+}
 
 const CAPACITY: usize = 16;
 const STEPS: usize = 8;

@@ -1,10 +1,11 @@
-# Learning Notes: Urgent Interrupts, Async Executor, and v1.0.0 Features
+# Learning Notes: Urgent Interrupts, Async Executor, and v1.0.0/v1.1.0 Features
 
-These notes explain the v0.2.0 stages and the v1.0.0 additions in plain language
-and point to the few code lines that matter most. Each section ends with one
-small exercise you can try on the host or in a QEMU image. The last section
-covers how flash, RAM, and stack numbers are measured without making
-real-time claims.
+These notes explain the v0.2.0 stages, the v1.0.0 additions, and the v1.1.0
+motor safe-state, simulated robot, black-box, replay, and stack-guard work in
+plain language and point to the few code lines that matter most. Each section
+ends with one small exercise you can try on the host or in a QEMU image. The
+last section covers how flash, RAM, and stack numbers are measured without
+making real-time claims.
 
 ## Stage 1: Urgent Interrupts
 
@@ -396,35 +397,39 @@ wait on B, and HIGH wait on C. Print each task's effective priority while the
 chain is blocked, then unlock A and B from LOW in either order and confirm the
 boosts unwind only as each wait edge disappears.
 
-## v1.0.0 item 5: MPU stack guards
+## v1.0.0 item 5 / v1.1.0 item 7: MPU stack guards and local arrays
 
 1. **A guard is geometry, not a separate allocation.** Every task stack is a
-   static 128-byte-aligned `[u32]` slice. The low 32 words (128 bytes) are
-   reserved as the no-access MPU guard; word 32 is the canary
+   static 512-byte-aligned `[u32]` slice. The low 128 words (512 bytes) are
+   reserved as the no-access MPU guard; word 128 is the canary
    (`0xDEAD_BEEF`), and the usable stack is the remaining words above it. That
-   is why the minimum total is 112 words: 32 guard + 1 canary + 52-word initial
-   frame + 26-word full PendSV save + 1 alignment-slack word (80 usable
+   is why the minimum total is 208 words: 128 guard + 1 canary + 52-word
+   initial frame + 26-word full PendSV save + 1 alignment-slack word (80 usable
    words). `kernel::stack::StackGuard` records the guard base and size,
    `StackBounds::from_guarded_slice` derives the usable bounds excluding the
-   guard, and the idle stack gets the same 128-byte guard. Existing 4 KiB
-   arrays keep their size; 128 bytes of each become the guard.
+   guard, and the idle stack gets the same 512-byte guard. Existing 4 KiB
+   arrays keep their size; 512 bytes of each become the guard. v1.1.0 item 7
+   enlarged the guard from 128 to 512 bytes (and the C ABI minimum from 112 to
+   208 words, ABI version 5) so local frames up to 256 bytes plus compiler
+   overhead hit the guard rather than skipping over it.
 
 2. **One MPU region follows the running task.** Cortex-M4 has eight MPU
    regions; NANO-RX uses only region 0. `arch/cortex-m/src/mpu.rs` programs
-   region 0 with the guard's 128-byte-aligned base, size encoding `6`
-   (128 bytes), no access (AP = 0), and execute-never, then enables the MPU
+   region 0 with the guard's 512-byte-aligned base, size encoding `8`
+   (512 bytes), no access (AP = 0), and execute-never, then enables the MPU
    with `PRIVDEFENA = 1` so the privileged default map still covers all other
-   memory. The 128-byte guard is large enough to hold a worst-case hardware
-   exception frame (up to 108 bytes including alignment padding), so an
-   interrupt taken near the bottom of the usable stack fails exception
-   stacking inside the guard instead of writing below it. `try_start` enables
-   the MPU with the first task's guard, and `nano_rx_pendsv_switch` reprograms
-   region 0 for the incoming task (or the idle stack) on every switch while
-   kernel-aware interrupts and `PendSV` are masked. The guard catches a
-   downward overflow into that 128-byte region before the write completes; it
-   does not isolate the rest of memory, and a very large local frame can
-   subtract more than 128 bytes in one step and skip over the guard without
-   touching it.
+   memory. The 512-byte guard is large enough to hold a worst-case hardware
+   exception frame (up to 108 bytes including alignment padding) and local
+   frames up to 256 bytes plus compiler overhead, so an interrupt taken near
+   the bottom of the usable stack fails exception stacking inside the guard
+   instead of writing below it, and a local-array write that reaches the guard
+   faults before modifying memory. `try_start` enables the MPU with the first
+   task's guard, and `nano_rx_pendsv_switch` reprograms region 0 for the
+   incoming task (or the idle stack) on every switch while kernel-aware
+   interrupts and `PendSV` are masked. The guard catches a downward overflow
+   into that 512-byte region before the write completes; it does not isolate
+   the rest of memory, and a very large local frame can subtract more than 512
+   bytes in one step and skip over the guard without touching it.
 
 3. **The fault path is `MemManage`, not the canary check.** A store to the
    guard raises `MemManage` (priority 0) with `CFSR.DACCVIOL` (bit 1) and
@@ -439,15 +444,20 @@ boosts unwind only as each wait edge disappears.
    ...)` in `DIAGNOSTICS`. The `PendSV` canary/PSP check still exists for a
    damaged canary in usable memory, an out-of-bounds saved PSP, or a large
    frame that skipped the guard; that path is deliberately after the fact, and
-   `qemu-preempt-overflow` keeps testing it by writing word 32 (above the
+   `qemu-preempt-overflow` keeps testing it by writing word 128 (above the
    guard). The custom reporter in `qemu-mpu-guard` validates the MemManage
    fields, the active guard, diagnostics, and self-tests, and prints
    `QEMU-MPU-GUARD RESULT: PASS` only if the guard write faulted before
    changing memory. `qemu-mpu-recursion` exercises real recursive growth into
    the guard: its task recurses with a small frame, parks PSP 16 bytes above
    the guard, and lets SysTick stacking fail with `MSTKERR`; the reporter
-   verifies the `MemManage` report and that a sentinel region below the guard
-   is unchanged before printing `QEMU-MPU-RECURSION RESULT: PASS`.
+   verifies the `MemManage` report and that a 128-word sentinel region below
+   the guard is unchanged before printing `QEMU-MPU-RECURSION RESULT: PASS`.
+   `qemu-mpu-local-arrays` (v1.1.0 item 7) runs local byte arrays of 8, 16, 32,
+   64, 128, 192, and 256 bytes across resets; every size must fault in
+   `MemManage` with `DACCVIOL`/`MMARVALID` and `MMFAR` inside the 512-byte
+   guard while the sentinel below stays unchanged, then print
+   `QEMU-MPU-LOCAL-ARRAYS RESULT: PASS`.
 
 4. **Try it:** in `qemu-mpu-guard`, task B verifies its guard and yields; task
    A verifies that `PendSV` reprogrammed region 0 to A's guard, then writes the
@@ -458,16 +468,16 @@ boosts unwind only as each wait edge disappears.
    `minimum_stack_holds_guard_canary_initial_frame_and_pendsv_save`,
    `guard_region_geometry_and_guarded_slice_bounds`, and
    `guard_rejects_bad_alignment_size_and_small_bounds`. QEMU execution of
-   either image is **NOT RUN** here because `qemu-system-arm` is not
+   these images is **NOT RUN** here because `qemu-system-arm` is not
    installed.
 
 ### Exercise
 
 Change one task's static stack declaration to `#[repr(align(8))]` and confirm
 `spawn` rejects it with the alignment error before any frame is written. Then
-restore 128-byte alignment, make task A write to `guard_base + 4` instead of
-the base, and explain why the MPU still faults with `MMFAR` at the guard base
-(the region covers all 128 bytes, not just the first word).
+restore 512-byte alignment, make task A write to `guard_base + 4` instead of
+the base, and explain why the MPU still faults with `MMFAR` inside the guard
+(the region covers all 512 bytes, not just the first word).
 ## v1.0.0 item 6: Critical-task watchdog reset
 
 1. **A software watchdog needs a time base and a policy, not a peripheral.**
@@ -567,7 +577,7 @@ Then make the urgent handler read `preempt::now()` (a kernel call) and explain
 why that violates the urgent-context rule even though the handler would still
 compile and run inside the critical section.
 
-## v1.0.0 item 8: C ABI v4 and useful shell commands
+## v1.0.0 item 8: C ABI and useful shell commands
 
 1. **The C ABI is a thin, validated skin over the kernel.** `capi/src/lib.rs`
    exports `extern "C"` functions that check context first (urgent, then
@@ -576,10 +586,13 @@ compile and run inside the critical section.
    That ordering is why an urgent Timer1 hook gets
    `NANO_RX_ERR_URGENT_CONTEXT` even when it passes a valid pointer, and why a
    kernel-aware Timer0 hook gets `NANO_RX_ERR_INTERRUPT_CONTEXT` for
-   task-only calls. The C header (`include/nano_rx.h`, ABI version 4) is the
+   task-only calls. The C header (`include/nano_rx.h`, ABI version 5) is the
    contract: 30 functions, opaque storage sized by build-time `_Static_assert`
-   checks, and status codes `-15..-19` for timeout, duplicate/missing watchdog
-   entries, invalid timers, and exiting while holding a mutex.
+   checks, status codes `-15..-19` for timeout, duplicate/missing watchdog
+   entries, invalid timers, and exiting while holding a mutex, a 208-word
+   minimum stack, and 512-byte stack alignment. ABI version 5 only changed
+   the minimum stack/alignment requirement; version 4 added the timeout,
+   event, timer, task-exit, and watchdog functions.
 
 2. **New operations reuse the kernel's existing objects.** The event group is
    `kernel::event::Event` (latched bits plus waiter masks), the software timer
@@ -606,9 +619,179 @@ compile and run inside the critical section.
    ticks so HIGH's `nano_rx_mutex_lock_timeout(..., 2)` must time out and
    unwind priority inheritance. On the host, add a parser case for
    `event wait 0x80000000 5` and explain why `event set 0` must return
-   `NANO_RX_ERR_INVALID_ARGUMENT`. Host tests (142) and the C layout probe
+   `NANO_RX_ERR_INVALID_ARGUMENT`. Host tests (171) and the C layout probe
    pass; QEMU execution of `qemu-capi` and the shell commands is **NOT RUN**
    here because `qemu-system-arm` is not installed.
+
+## v1.1.0 item 1: Motor safe state
+
+1. **Safe state is a latch, not a boolean.** `kernel::safety::SafeState` starts
+   latched with reason `Boot` and stores one `SafeStateReason`: `Boot`,
+   `EmergencyStop`, `Fault`, `Panic`, `WatchdogExpiry`, `Reset`, or
+   `CommandTimeout`. `arm()` succeeds only from `Boot`, so a reboot or reset
+   cannot silently re-enable motors. While a reason is latched, `gate()` and
+   `apply()` return `0` for every command.
+
+2. **Only operator faults are clearable.** `clear_operator_latch()` clears
+   only `EmergencyStop` or `CommandTimeout` and leaves the state unarmed;
+   fatal reasons (`Fault`, `Panic`, `WatchdogExpiry`, `Reset`) stay latched
+   until a fresh boot. `record_command(now)` starts the command timeout and
+   `check_timeout(now)` latches `CommandTimeout` when the deadline passes.
+
+3. **Fatal paths call a hook.** The Cortex-M fault, panic, watchdog, and reset
+   paths call an installed safe-state hook before reporting/resetting. In
+   `nano-rx` that hook forces zero motor output and freezes the persistent black
+   box directly without taking a mutex (a fatal path must not block).
+   `qemu-safe-state` runs four boots via `.uninit` stage/reason words and checks
+   boot-safe output, emergency stop and operator clear/re-arm, command timeout,
+   a real `UsageFault`, panic, watchdog expiry, and reset, printing
+   `QEMU-SAFE-STATE RESULT: PASS`.
+
+### Exercise
+
+Add a host test that arms `SafeState`, latches `EmergencyStop`, clears it, and
+asserts the state is still unarmed until `arm()` is called. Then latch `Fault`
+and confirm `clear_operator_latch()` returns false and `gate(500)` is still
+zero.
+
+## v1.1.0 item 2: Simulated two-wheeled robot
+
+1. **Drivers are traits; the simulation is deterministic.** `kernel::robot`
+   defines motor, encoder, and distance-sensor traits with simulated
+   implementations (`SimulatedMotorDriver`, `SimulatedDistanceSensor`,
+   `SimulatedTwoWheelRobot`). All arithmetic is integer, so target and host run
+   the same code and produce the same result. No floating point, heap, or
+   hardware peripheral is involved.
+
+2. **One controller owns safety.** `RobotController` holds `ControlSettings`
+   (defaults: target 500 mm, gain 2, damping 1, balance 1, timeout 25 ticks,
+   max command 1000) and a `SafeState`. `step(inputs)` records the command
+   time, gates output through the safe state, computes a bounded left/right
+   command from distance, encoder velocity, and balance, and latches `Fault`
+   on a distance-sensor fault or `CommandTimeout` on timeout. The 30-step
+   closed loop from 800 mm has checksum `0x3A67_8A06`, distance 505 mm, and
+   left position 295; `qemu-robot` verifies those and then injects a sensor
+   fault to confirm zero outputs, printing `QEMU-ROBOT RESULT: PASS`.
+
+### Exercise
+
+Change `ROBOT_DEFAULT_TARGET_DISTANCE_MM` in a host test and compute how the
+30-step final distance and checksum change. Then inject a sensor fault on step
+10 and explain why every later decision stays at zero until a fresh boot.
+
+## v1.1.0 item 3: Persistent robot black box
+
+1. **Fixed ring with checksummed header and records.**
+   `kernel::blackbox::BlackBox<const N: usize>` stores a 52-byte header and `N`
+   48-byte records. The header holds magic, version, record size, capacity,
+   count, head, next sequence, frozen flag and reason, header CRC, records CRC,
+   and geometry. Each record stores sequence, tick, left/right encoder
+   position/rate/velocity, distance, flags, arm request, command, motor
+   outputs, and safe state. CRC-32 covers header/records; `init()` validates
+   storage across reset (`.uninit`) and clears corrupt or incompatible data.
+
+2. **Freezing preserves evidence.** `push()` rejects new records once frozen;
+   `freeze(reason)` latches the first failure reason. In `nano-rx` the robot
+   task records every 5 ticks into `BlackBox<64>` (3,124 bytes; 3,128 bytes
+   `.uninit` with the 4-byte demo stage word), serialized by a kernel mutex,
+   while the safe-state hook freezes it directly. The measured cost is RAM
+   3,124 bytes and bounded CRC work: header 46 bytes, record 47 bytes, append
+   push 93 bytes, worst-case full-ring push 46 + 64 * 47 = 3,054 bytes. No
+   runtime CPU figure is claimed while QEMU is `NOT RUN`.
+
+3. **Reset survival is tested explicitly.** `qemu-blackbox` records 8 normal
+   steps plus a sensor-fault step into a capacity-16 box (824 bytes `.uninit`),
+   freezes on `SensorFailure`, resets, then verifies records, freeze reason,
+   checksums, rejection of further pushes, exact replay, changed-gain first
+   difference, and dump formatting before `QEMU-BLACKBOX RESULT: PASS`.
+
+### Exercise
+
+Compute `memory_bytes()` for `BlackBox<64>` from the 52-byte header and 48-byte
+records, then fill a capacity-4 box with five pushes and list the retained
+sequence numbers in chronological order.
+
+## v1.1.0 item 4: Shell dump and host replay
+
+1. **A stable text format is the interface.** `blackbox` and `blackbox dump`
+   print `BLACKBOX v1`, a header line, a settings line, one record line per
+   stored step, and `BLACKBOX END`. The host `nano-replay` CLI
+   (`tools/replay`) parses that text, prints the timeline, and replays each
+   recorded input through the shared `RobotController`.
+
+2. **Exact replay checks decisions, not guesses.** `kernel::replay` compares
+   recomputed motor outputs and safe-state values against the recorded values
+   and reports the first mismatch. If everything matches, replay confirms the
+   shared controller would make the same decisions from the recorded inputs.
+
+### Exercise
+
+Delete one record line from a captured dump and run `nano-replay`; explain
+whether the parser or replay should reject it and why.
+
+## v1.1.0 item 5: What-if replay
+
+1. **Changed settings show the first differing decision.** `replay_records`
+   accepts altered `ControlSettings` (the host CLI exposes `--gain`,
+   `--damping`, `--balance`, `--target-mm`, `--max-command`, and `--timeout`)
+   and returns the first index where the recomputed decision differs from the
+   recording.
+
+2. **It cannot predict subsequent motion.** What-if replay feeds the recorded
+   sensor inputs through the changed controller. In reality a different
+   command would have moved the simulated robot differently, so later recorded
+   inputs would not be the inputs the changed controller would have seen. The
+   tool reports the first difference and stops short of claiming a new
+   trajectory; the docs and output state this limitation.
+
+### Exercise
+
+Run what-if replay with `--gain 4` on a dump and find the first differing
+record. Then explain why replaying the remaining recorded steps with that gain
+does not tell you where the robot would actually have gone.
+
+## v1.1.0 item 6: One-command failure demo
+
+1. **The failure sequence is scripted end to end.** `blackbox demo` injects a
+   distance-sensor failure, freezes the box with `SensorFailure`, sets the
+   persistent `DEMO_STAGE_CRASHED` word, and panics. After reset the next boot
+   sees that stage word and prints `BLACKBOX DEMO DUMP BEGIN`/`END` around the
+   automatic dump.
+
+2. **One host command drives and checks it.** `tools/blackbox_demo.ps1` starts
+   `nano-rx`, sends `blackbox demo`, waits for the crash and reboot, captures
+   the dump block, checks `freeze_reason=SensorFailure` and the dump format,
+   runs `nano-replay` on the captured dump, and prints `BLACKBOX DEMO: PASS`.
+   `tools/test_qemu.ps1` runs it after the interactive product checks.
+
+### Exercise
+
+Change the demo script's timeout to be too short and explain which check fails
+first. Then add a check that the captured dump contains at least one record
+with the sensor-fault flag.
+
+## v1.1.0 item 7: Enlarged guard and local arrays
+
+1. **Why enlarge the guard?** A 128-byte guard could be skipped by a local frame
+   larger than 128 bytes in a single stack-pointer adjustment, landing in
+   accessible memory below the guard without ever touching it. v1.1.0 aligns
+   stacks to 512 bytes, makes the no-access guard 128 words (512 bytes), moves
+   the canary to word 128, raises the C ABI minimum to 208 words (ABI version
+   5), and updates the idle stack reservation to 384 words (1,536 bytes).
+
+2. **What the image proves.** `qemu-mpu-local-arrays` recurses with local byte
+   arrays of 8, 16, 32, 64, 128, 192, and 256 bytes across resets. Each stage
+   must fault in `MemManage` with `DACCVIOL`/`MMARVALID` and `MMFAR` inside the
+   guard, leave the 128-word sentinel below the guard unchanged, and reset into
+   the next size; after 256 bytes it prints `QEMU-MPU-LOCAL-ARRAYS RESULT:
+   PASS`.
+
+### Exercise
+
+Add a 384-byte local array stage to `qemu-mpu-local-arrays` on a host test and
+explain why a single 384-byte frame may still skip the 512-byte guard depending
+on compiler stack adjustment, while the switch-time canary/bounds check remains
+the fallback.
 
 ## v1.0.0 item 9: Measuring flash, RAM, and stacks honestly
 
@@ -623,13 +806,14 @@ compile and run inside the critical section.
 
 2. **Static stack reservations are not stack usage.** Each task stack is a
    fixed static array (4 KiB for most tasks; 256 words for the C demo's
-   ephemeral/holder tasks; 112 words minimum for the C minimum-stack task and
-   validation stack), aligned to 128 bytes. The first 32 words (128 bytes) are
-   the MPU guard, word 32 is the canary, and the rest is the usable stack. The runtime's idle stack is
-   288 words (1,152 bytes total: 32 guard words + 256-word slice). Adding those
-   arrays gives a configured reservation, not a high-water mark. The kernel
-   fills usable stacks with `0xA5A5_A5A5` and `task_info`/`tasks` can report
-   how deep each task actually went, but that requires a running target.
+   ephemeral/holder tasks; 208 words minimum for the C minimum-stack task and
+   validation stack), aligned to 512 bytes. The first 128 words (512 bytes)
+   are the MPU guard, word 128 is the canary, and the rest is the usable stack.
+   The runtime's idle stack is 384 words (1,536 bytes total: 128 guard words +
+   256-word slice). Adding those arrays gives a configured reservation, not a
+   high-water mark. The kernel fills usable stacks with `0xA5A5_A5A5` and
+   `task_info`/`tasks` can report how deep each task actually went, but that
+   requires a running target.
 
 3. **Never turn static numbers into real-time claims.** Without QEMU or
    hardware execution, there is no measured interrupt latency, context-switch

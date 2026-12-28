@@ -1,11 +1,11 @@
-# Developing NANO-RX (v1.0.0)
+# Developing NANO-RX (v1.1.0)
 
 ## Current verification status
 
 As of 2026-12-28:
 
-- Host workspace build, host tests (142: 100 kernel unit + 42 integration),
-  formatting, host clippy, and target clippy pass.
+- Host workspace build, host tests (171: 125 kernel unit + 4 `nano-replay` unit
+  + 42 integration), formatting, host clippy, and target clippy pass.
 - Interrupt priority levels are implemented and documented: faults and
   `SVCall` use `0x00`, urgent interrupts use `0x40`, kernel-aware interrupts
   (`SysTick`, `UART0RX`, `UART0TX`, `Timer0`) use `0x80`, and `PendSV` uses
@@ -22,32 +22,35 @@ As of 2026-12-28:
 - Kernel calls from urgent context return `UrgentContext` errors in Rust
   (`TaskContextError`, `SpawnError`, `StartError`, `MutexError`,
   `QueueError`); infallible read-only accessors return neutral values without
-  borrowing the runtime. The C ABI is version 4 and returns
+  borrowing the runtime. The C ABI is version 5 and returns
   `NANO_RX_ERR_URGENT_CONTEXT` (`-14`) from every kernel call except
   `nano_rx_abi_version()` in urgent context.
-- MPU stack guards are implemented: each task stack and the idle stack reserves
-  a 128-byte no-access MPU region at its low end, with the canary at word 32.
-  The 128-byte guard holds a worst-case hardware exception frame (up to 108
-  bytes including alignment padding). `PendSV` reprograms MPU region 0 for the
-  incoming task (or idle), and the MPU is enabled with the first task's guard
-  at `try_start` (`PRIVDEFENA` keeps the privileged default map for all other
-  memory). `qemu-mpu-guard` verifies guard switching and a `MemManage` fault
-  (`DACCVIOL`/`MMARVALID`, `MMFAR` at the guard base) before a guard write can
-  modify memory. `qemu-mpu-recursion` recurses with a small frame to the bottom
-  of the usable stack, parks PSP 16 bytes above the guard, and lets SysTick
-  exception stacking fail with `CFSR.MSTKERR`; the custom fault trampolines
-  pass a raw frame pointer, the shared capture path checks `MSTKERR` before
-  reading any stacked frame, reports `MemManage`/`ErrorCode::FaultMemManage`
-  with zeroed frame fields, and the reporter verifies that a sentinel region
-  below the guard is unchanged. A very large local frame can still skip over
-  the 128-byte guard in one stack-pointer adjustment; the switch-time
-  canary/bounds check remains the after-the-fact fallback.
-  `qemu-preempt-overflow` preserves the after-the-fact canary detector by
-  damaging the canary at word 32 without touching the guard. ABI version 3
-  introduced the MPU stack guard with `NANO_RX_MIN_STACK_WORDS = 88` and
-  `NANO_RX_STACK_ALIGNMENT = 32`; ABI version 4 raised them to
-  `NANO_RX_MIN_STACK_WORDS = 112` (32-word guard plus 80 usable words) and
-  `NANO_RX_STACK_ALIGNMENT = 128`.
+- MPU stack guards are implemented: each task stack and the idle stack is
+  512-byte aligned and reserves a 512-byte (128-word) no-access MPU region at
+  its low end, with the canary at word 128. The 512-byte guard holds a
+  worst-case hardware exception frame (up to 108 bytes including alignment
+  padding) and local frames up to 256 bytes plus compiler overhead. `PendSV`
+  reprograms MPU region 0 for the incoming task (or idle), and the MPU is
+  enabled with the first task's guard at `try_start` (`PRIVDEFENA` keeps the
+  privileged default map for all other memory). `qemu-mpu-guard` verifies guard
+  switching and a `MemManage` fault (`DACCVIOL`/`MMARVALID`, `MMFAR` at the
+  guard base) before a guard write can modify memory. `qemu-mpu-recursion`
+  recurses with a small frame to the bottom of the usable stack, parks PSP 16
+  bytes above the guard, and lets SysTick exception stacking fail with
+  `CFSR.MSTKERR`; the custom fault trampolines pass a raw frame pointer, the
+  shared capture path checks `MSTKERR` before reading any stacked frame,
+  reports `MemManage`/`ErrorCode::FaultMemManage` with zeroed frame fields, and
+  the reporter verifies that a 128-word (512-byte) sentinel region below the
+  guard is unchanged. `qemu-mpu-local-arrays` recurses with local byte arrays
+  of 8, 16, 32, 64, 128, 192, and 256 bytes across resets, verifies each hits
+  the 512-byte guard (`DACCVIOL`/`MMARVALID`, `MMFAR` inside the guard), and
+  checks that its 128-word sentinel below the guard is unchanged. A very large
+  local frame can still skip over the 512-byte guard in one stack-pointer
+  adjustment; the switch-time canary/bounds check remains the after-the-fact
+  fallback. `qemu-preempt-overflow` preserves the after-the-fact canary
+  detector by damaging the canary at word 128 without touching the guard. ABI
+  version 5 raised the C constants to `NANO_RX_MIN_STACK_WORDS = 208`
+  (128-word guard + 80 usable words) and `NANO_RX_STACK_ALIGNMENT = 512`.
 - Critical-task watchdog support is implemented: `kernel::watchdog::Watchdog<N>`
   stores fixed-capacity entries with wraparound-safe deadlines; the preemptive
   runtime registers/kicks/unregisters entries under its critical section,
@@ -65,47 +68,80 @@ As of 2026-12-28:
   no kernel code and only stops/clears Timer1, records `BASEPRI`, and sets
   static atomics. The task latches zero output and verifies the plant coasts to
   rest.
-- C ABI version 4 and product shell commands are implemented: the C ABI now
-  exposes 30 functions covering task create/start/exit, sleep/yield,
-  mutex/queue operations with bounded timeouts, event groups, one-shot/periodic
-  software timers, and critical-task watchdog registration, with new statuses
-  `-15..-19` (`TIMEOUT`, `ALREADY_REGISTERED`, `NOT_FOUND`, `INVALID_TIMER`,
-  `HOLDS_MUTEX`). `qemu-capi` now runs five C tasks (including an ephemeral
-  task that exits and a mutex holder for bounded-lock checks) and exercises
-  every function from the C demo and both interrupt hooks. The `nano-rx` shell
-  adds `events`/`event set|clear|wait|status`, `timers`/`timer
-  start <ticks> [periodic]|stop`, and `watchdog`/`watchdog
-  register|kick|unregister`; `kernel::shell` parser tests cover them (100
-  kernel unit tests total, 142 host tests including 42 integration tests).
-- Final flash/RAM/stack measurements are recorded for all 19 images in
+- Motor safe-state supervision is implemented in `kernel::safety`: `SafeState`
+  latches `Boot`, `EmergencyStop`, `Fault`, `Panic`, `WatchdogExpiry`,
+  `Reset`, or `CommandTimeout`, gates every motor command to zero, only arms
+  from `Boot`, and only clears operator-recoverable `EmergencyStop`/`CommandTimeout`
+  latches. Cortex-M fault, panic, watchdog, and reset paths call an installed
+  safe-state hook before reporting/resetting. `qemu-safe-state` exercises all
+  reasons across four boots (boot/estop/timeout, UsageFault, panic, watchdog
+  expiry, and reset) using `.uninit` stage/reason words.
+- The simulated two-wheeled robot is implemented in `kernel::robot` with
+  motor, encoder, and distance-sensor driver traits, deterministic simulated
+  implementations, a two-wheel plant, and an integer `RobotController` shared
+  by target and host. `qemu-robot` verifies a 30-step closed-loop checksum
+  (`0x3A67_8A06`, distance 505 mm, position 295), non-zero outputs, and a
+  sensor fault latching `Fault` with zero outputs.
+- The persistent black box is implemented in `kernel::blackbox`: a fixed
+  `BlackBox<N>` ring with a CRC-32-protected header and record stream, `.uninit`
+  reset preservation through `init`, and freezing that preserves evidence and
+  rejects further pushes. The product image uses `BlackBox<64>` (3,124 bytes)
+  plus a 4-byte demo stage marker in `.uninit` (3,128 bytes total), records a
+  simulated robot task every 5 ticks, and freezes on failure through the
+  safe-state hook. `kernel::replay` and the `nano-replay` host tool provide
+  timeline, exact replay, and what-if first-difference output; `qemu-blackbox`
+  records eight steps plus a sensor-fault step into a capacity-16 box
+  (824 bytes `.uninit`), verifies reset preservation, exact replay, a changed
+  gain first difference at index 0, and dump formatting.
+- Product shell black-box support is implemented: `blackbox`/`blackbox dump`
+  print the stable text dump, and `blackbox demo` injects a sensor failure,
+  freezes the recorder, crashes/resets, and dumps automatically after reboot.
+  `tools/blackbox_demo.ps1` runs that sequence and replays the captured dump
+  with `nano-replay`.
+- C ABI version 5 and product shell commands are implemented: the C ABI exposes
+  30 functions covering task create/start/exit, sleep/yield, mutex/queue
+  operations with bounded timeouts, event groups, one-shot/periodic software
+  timers, and critical-task watchdog registration, with statuses `-15..-19`
+  (`TIMEOUT`, `ALREADY_REGISTERED`, `NOT_FOUND`, `INVALID_TIMER`,
+  `HOLDS_MUTEX`). `qemu-capi` runs five C tasks (including an ephemeral task
+  that exits and a mutex holder for bounded-lock checks) and exercises every
+  function from the C demo and both interrupt hooks. The `nano-rx` shell adds
+  `events`/`event set|clear|wait|status`, `timers`/`timer
+  start <ticks> [periodic]|stop`, `watchdog`/`watchdog
+  register|kick|unregister`, and `blackbox`/`blackbox dump`/`blackbox demo`;
+  `kernel::shell` parser tests cover them (125 kernel unit tests total, 171
+  host tests including 4 replay unit tests and 42 integration tests).
+- Final flash/RAM/stack measurements are recorded for all 23 images in
   `MEMORY.md` and `BENCHMARKS.md` (static host-side ELF measurements; QEMU
   execution remains **NOT RUN** here). The docs distinguish configured static
-  stack reservations (task stacks plus the 288-word/1,152-byte idle stack,
-  including the 128-byte MPU guard in each) from runtime stack high-water marks,
-  which have not been observed because QEMU is not installed. No real-time
-  latency, context-switch, timer-jitter, CPU-share, or stack-margin claim is
-  made from static numbers.
+  stack reservations (task stacks plus the 384-word/1,536-byte idle stack,
+  including the 128-word/512-byte MPU guard in each) from runtime stack
+  high-water marks, which have not been observed because QEMU is not installed.
+  No real-time latency, context-switch, timer-jitter, CPU-share, or
+  stack-margin claim is made from static numbers. Black-box CPU cost is
+  reported only as bounded CRC work (`HEADER_CRC_BYTES = 46`,
+  `RECORD_CRC_BYTES = 47`, append push 93 bytes, worst-case full-ring push
+  46 + 64 * 47 = 3,054 bytes for `BlackBox<64>`).
 - CPU-accounting tick reset remains covered: the MPS2 `timer::init` resets the
   platform tick counter and the preemptive kernel tick baseline together on
   every timer restart; `kernel::preempt::elapsed_ticks` rejects backwards
   deltas (host-tested with a stale baseline of 7 and a next tick of 1).
-- All nineteen firmware images (`qemu-m3`, `qemu-preempt-yield`,
+- All twenty-three firmware images (`qemu-m3`, `qemu-preempt-yield`,
   `qemu-preempt-slice`, `qemu-preempt-sleep`, `qemu-preempt-overflow`,
   `qemu-preempt-priority`, `qemu-preempt-mutex`, `qemu-preempt-queue`,
   `qemu-preempt-isr-sleep`, `nano-rx`, `robot_motor`, `qemu-capi`,
   `qemu-irq-priority`, `qemu-async-exec`, `qemu-events-timeouts`,
-  `qemu-timers-exit`, `qemu-mpu-guard`, `qemu-mpu-recursion`, and
-  `qemu-watchdog`) compile for `thumbv7em-none-eabihf` and pass host-side
+  `qemu-timers-exit`, `qemu-mpu-guard`, `qemu-mpu-recursion`,
+  `qemu-mpu-local-arrays`, `qemu-watchdog`, `qemu-safe-state`, `qemu-robot`,
+  and `qemu-blackbox`) compile for `thumbv7em-none-eabihf` and pass host-side
   structural image verification. The product image is
   `target\firmware\nano-rx.elf`; it is built from the `nano-rx` binary in
   `firmware/` (source `firmware/src/bin/nano-rx.rs`).
 - `tools/package.ps1` builds the product ELF with `--remap-path-prefix`,
   strips debug sections, fails if the ELF still contains `C:\Users` or the
-  repository path, and writes `target\dist\nano-rx-v1.0.0.zip` with
-  `nano-rx.elf`, `LICENSE-MIT`, `LICENSE-APACHE`, and `RUNNING.md`. The
-  packaging script has been run locally: the stripped ELF is 155464 bytes
-  (SHA-256 `7a7e4e37ddfb8e9cae23a283231350b0ba158b771b11bd7ade9d16a799953d01`)
-  and the zip is 39201 bytes; the archive was re-opened and checked.
+  repository path, and writes `target\dist\nano-rx-v1.1.0.zip` with
+  `nano-rx.elf`, `LICENSE-MIT`, `LICENSE-APACHE`, and `RUNNING.md`. See
+  [BENCHMARKS.md](BENCHMARKS.md) for the final stripped ELF size and SHA-256.
 - The C ABI build-time layout check passes: `capi/build.rs` compiles a C11
   `_Static_assert` probe against `include/nano_rx.h` with Arm GNU GCC
   16.2.1, and Rust const asserts compare the opaque C storage to `Mutex`,
@@ -122,45 +158,48 @@ As of 2026-12-28:
   `qemu-async-exec.elf` contain strong `TIMER0`/`TIMER1` handlers as needed.
   `llvm-nm` confirms all thirty `nano_rx_*` C ABI symbols and the C demo
   symbols are in `qemu-capi.elf`, C function-pointer constants carry the Thumb
-  bit, and the C object is not linked into the other eighteen images; ELF
+  bit, and the C object is not linked into the other twenty-two images; ELF
   attributes show Cortex-M4 hard-float (`VFPv4-D16`, VFP args) for
   the C object. In `qemu-capi.elf`, the C minimum-stack task `task_min` is a
   four-instruction flag store and spin loop with no stack frame (no
-  push/sub sp/str to stack), so it fits the 112-word stack (32 guard words plus
+  push/sub sp/str to stack), so it fits the 208-word stack (128 guard words plus
   80 usable words) with room for the canary and a full PendSV save.
-- **The current v1.0.0 firmware images have not been executed in QEMU in this
+- **The current v1.1.0 firmware images have not been executed in QEMU in this
   environment.** QEMU is not installed here. `tools/test_qemu.ps1` runs the
-  eighteen exit-based images (including `qemu-irq-priority`, `qemu-mpu-guard`,
-  `qemu-mpu-recursion`, `qemu-watchdog`, `robot_motor`, `qemu-async-exec`,
-  `qemu-events-timeouts`, and `qemu-timers-exit`) with a
-  per-image timeout and drives the `nano-rx` product
-  image through serial stdin/stdout: short boot checks (`NANO-RX 1.0.0 (2026)`),
-  `tasks` immediately after boot and after `reboot` with a following `uptime`
-  (fails if any CPU percentage exceeds 100% or task plus idle ticks exceed
+  twenty-two exit-based images (including `qemu-mpu-local-arrays`,
+  `qemu-safe-state`, `qemu-robot`, `qemu-blackbox`, `qemu-irq-priority`,
+  `qemu-mpu-guard`, `qemu-mpu-recursion`, `qemu-watchdog`, `robot_motor`,
+  `qemu-async-exec`, `qemu-events-timeouts`, and `qemu-timers-exit`) with a
+  per-image timeout and drives the `nano-rx` product image through serial
+  stdin/stdout: short boot checks (`NANO-RX 1.1.0 (2026)`), `tasks` immediately
+  after boot and after `reboot` with a following `uptime` (six tasks plus
+  idle; fails if any CPU percentage exceeds 100% or task plus idle ticks exceed
   uptime), `help` via a backspace edit, `version`, `errors`, `demo` usage,
   `events`/`event set|clear|wait` (including a timeout), `timers`/`timer
   start` one-shot and periodic/`timer stop`, `watchdog
-  register|status|kick|unregister`, unknown/overlong input, `demo
+  register|status|kick|unregister`, `blackbox` dump, `blackbox demo` crash and
+  post-reboot automatic dump, unknown/overlong input, `demo
   start`/progress/`stop`/status, `reboot` back to a working prompt, and
-  `shutdown` exiting QEMU with status 0. It continues
-  after failure and writes all build and QEMU output to one log
-  (`target/qemu-results.log` by default, or `-LogPath`). Passing an explicit
-  `-FirmwareDir` (a copied directory of ELF files) or `-SkipBuild` uses the
-  existing ELFs without building. The default and copied-ELF paths have both
-  been exercised with `qemu-system-arm` missing: each writes its log
-  (including `overall: NOT RUN (QEMU executable not found)`) and fails cleanly,
-  while the copied-directory run records `skip build: True` without building.
-  Its image-execution path has not run because QEMU is unavailable.
+  `shutdown` exiting QEMU with status 0. It continues after failure and writes
+  all build and QEMU output to one log (`target/qemu-results.log` by default,
+  or `-LogPath`). Passing an explicit `-FirmwareDir` (a copied directory of
+  ELF files) or `-SkipBuild` uses the existing ELFs without building. The
+  default and copied-ELF paths have both been exercised with `qemu-system-arm`
+  missing: each writes its log (including `overall: NOT RUN (QEMU executable
+  not found)`) and fails cleanly, while the copied-directory run records
+  `skip build: True` without building. Its image-execution path has not run
+  because QEMU is unavailable.
 - **User-reported external QEMU 8.2.2 results (separate from the above):** the
   user reported that the prior stage's ten exit-based images (`qemu-m3`,
   `qemu-preempt-yield`, `qemu-preempt-slice`, `qemu-preempt-sleep`,
   `qemu-preempt-overflow`, `qemu-preempt-priority`, `qemu-preempt-mutex`,
   `qemu-preempt-queue`, `qemu-preempt-isr-sleep`, and `qemu-capi`) passed
-  three runs each on QEMU 8.2.2. That run predates the v0.1.0, v0.2.0, and v1.0.0
-  changes, including the BASEPRI priority model, the ABI v2/v3/v4 error codes,
-  events/timeouts, software timers/task exit, MPU guards, watchdog reset, robot
-  motor demo, and the shell commands. The current v1.0.0 images are
-  **NOT RUN** here or externally.
+  three runs each on QEMU 8.2.2. That run predates the v0.1.0, v0.2.0, v1.0.0,
+  and v1.1.0 changes, including the BASEPRI priority model, the ABI
+  v2/v3/v4/v5 error codes, events/timeouts, software timers/task exit, MPU
+  guards, watchdog reset, robot motor demo, safe state, simulated robot, black
+  box, and the shell commands. The current v1.1.0 images are **NOT RUN** here
+  or externally.
 - The STM32 hardware target and auxiliary firmware images were removed at the
   user's request so there is one firmware package to track and run.
 
@@ -168,11 +207,10 @@ Verification levels are kept separate:
 
 | Level | What it means here | Status |
 | --- | --- | --- |
-| Host-tested | Hardware-independent kernel logic exercised on the host with `SimClock` and `TestPlatform`, plus unit tests for diagnostics, `FaultCode`, `RuntimeDiagnostics`, the self-test framework, initial task frames (including rounded-down tops for odd-word stacks), stack bounds/canary checks, MPU guard geometry/alignment, and fill-pattern peak scan, read-only task snapshots, per-task CPU tick accounting (including rejection of a stale baseline of 7 followed by tick 1), preemptive scheduling state including fixed priorities, idle selection, real-tick wake-ups, blocking mutex state with priority inheritance, fixed-size message queues with blocking and non-blocking operations, urgent-context rejection for mutex, queue, and event operations, event/queue/mutex timeout cleanup, software timer callbacks and task exit/slot reuse, no-heap async executor wake-set/poll behavior (interrupt wake, selective polling, self-wake, coalescing, fixed capacity), watchdog registration/check-in/timeout/wraparound/clear behavior, simulated motor/encoder and controller/emergency-stop behavior, fixed-rate loop scheduling/wraparound, and shell line editing/command parsing (including `version`, `reboot`, `shutdown`, `demo`, `events`/`event`, `timers`/`timer`, and `watchdog` subcommands). | Passes (142 tests) |
-| Target-compiled | `qemu-m3`, `qemu-preempt-yield`, `qemu-preempt-slice`, `qemu-preempt-sleep`, `qemu-preempt-overflow`, `qemu-preempt-priority`, `qemu-preempt-mutex`, `qemu-preempt-queue`, `qemu-preempt-isr-sleep`, `nano-rx`, `robot_motor`, `qemu-capi`, `qemu-irq-priority`, `qemu-async-exec`, `qemu-events-timeouts`, `qemu-timers-exit`, `qemu-mpu-guard`, `qemu-mpu-recursion`, and `qemu-watchdog` compiled and linked for `thumbv7em-none-eabihf`; ELF/BIN structurally verified on host against the MPS2 map; C ABI layout probe (including ABI v4, 112-word minimum, 128-byte alignment, event/timer storage, and watchdog snapshot) and C demo compiled with Arm GNU GCC 16.2.1. | Passes |
+| Host-tested | Hardware-independent kernel logic exercised on the host with `SimClock` and `TestPlatform`, plus unit tests for diagnostics, `FaultCode`, `RuntimeDiagnostics`, the self-test framework, initial task frames (including rounded-down tops for odd-word stacks), stack bounds/canary checks, MPU guard geometry/alignment and local-array guard coverage, fill-pattern peak scan, read-only task snapshots, per-task CPU tick accounting (including rejection of a stale baseline of 7 followed by tick 1), preemptive scheduling state including fixed priorities, idle selection, real-tick wake-ups, blocking mutex state with priority inheritance, fixed-size message queues with blocking and non-blocking operations, urgent-context rejection for mutex, queue, and event operations, event/queue/mutex timeout cleanup, software timer callbacks and task exit/slot reuse, no-heap async executor wake-set/poll behavior (interrupt wake, selective polling, self-wake, coalescing, fixed capacity), watchdog registration/check-in/timeout/wraparound/clear behavior, simulated motor/encoder and controller/emergency-stop behavior, fixed-rate loop scheduling/wraparound, motor safe-state reasons/gating/timeout/recovery, deterministic two-wheel robot/controller/drivers, black-box ring/checksum/freeze/reset-preservation/dump behavior, replay/what-if decisions, `nano-replay` dump parsing/CLI, and shell line editing/command parsing (including `version`, `reboot`, `shutdown`, `demo`, `events`/`event`, `timers`/`timer`, `watchdog`, and `blackbox` subcommands). | Passes (171 tests) |
+| Target-compiled | `qemu-m3`, `qemu-preempt-yield`, `qemu-preempt-slice`, `qemu-preempt-sleep`, `qemu-preempt-overflow`, `qemu-preempt-priority`, `qemu-preempt-mutex`, `qemu-preempt-queue`, `qemu-preempt-isr-sleep`, `nano-rx`, `robot_motor`, `qemu-capi`, `qemu-irq-priority`, `qemu-async-exec`, `qemu-events-timeouts`, `qemu-timers-exit`, `qemu-mpu-guard`, `qemu-mpu-recursion`, `qemu-mpu-local-arrays`, `qemu-watchdog`, `qemu-safe-state`, `qemu-robot`, and `qemu-blackbox` compiled and linked for `thumbv7em-none-eabihf`; ELF/BIN structurally verified on host against the MPS2 map; C ABI layout probe (including ABI v5, 208-word minimum, 512-byte alignment, event/timer storage, and watchdog snapshot) and C demo compiled with Arm GNU GCC 16.2.1. | Passes |
 | Disassembly-inspected | `PendSV`/`SVCall`/start-first-task code in the built images inspected with `llvm-objdump` for the BASEPRI start transition and context save/restore; `qemu-irq-priority.elf` and `qemu-capi.elf` checked for strong `TIMER1` vectors; `qemu-capi` ABI symbols, Thumb function-pointer constants, and C object isolation checked with `llvm-nm`/`llvm-objdump`/`arm-none-eabi-readelf`; all 30 C ABI `nano_rx_*` functions confirmed in `qemu-capi.elf`; `task_min` inspected as a frameless flag-store/spin loop. | Passes (static inspection only) |
-| QEMU-verified | Current `.elf` images executed under `qemu-system-arm` and checked by `tools/test_qemu.ps1`. | **NOT RUN** for the v1.0.0 stage here (QEMU not installed). User-reported external QEMU 8.2.2 run on the prior stage: all ten exit-based images then present (`qemu-m3`, `qemu-preempt-yield`, `qemu-preempt-slice`, `qemu-preempt-sleep`, `qemu-preempt-overflow`, `qemu-preempt-priority`, `qemu-preempt-mutex`, `qemu-preempt-queue`, `qemu-preempt-isr-sleep`, and `qemu-capi`) passed three runs each. That run predates v0.1.0, v0.2.0, and v1.0.0; the current v1.0.0 product and regression images are NOT RUN here or externally. |
-
+| QEMU-verified | Current `.elf` images executed under `qemu-system-arm` and checked by `tools/test_qemu.ps1`. | **NOT RUN** for the v1.1.0 stage here (QEMU not installed). User-reported external QEMU 8.2.2 run on the prior stage: all ten exit-based images then present (`qemu-m3`, `qemu-preempt-yield`, `qemu-preempt-slice`, `qemu-preempt-sleep`, `qemu-preempt-overflow`, `qemu-preempt-priority`, `qemu-preempt-mutex`, `qemu-preempt-queue`, `qemu-preempt-isr-sleep`, and `qemu-capi`) passed three runs each. That run predates v0.1.0, v0.2.0, v1.0.0, and v1.1.0; the current v1.1.0 product and regression images are NOT RUN here or externally. |
 ## Prerequisites
 
 - `rustup` and a stable Rust toolchain (verified with `rustc 1.101.0` /
@@ -234,10 +272,10 @@ cargo clippy --target thumbv7em-none-eabihf --release --locked `
   -p kernel -p cortex-m-arch -p mps2-an386 -p capi -p qemu-m3 `
   --features firmware -- -D warnings
 
-# Build and verify all nineteen QEMU firmware images.
+# Build and verify all twenty-three QEMU firmware images.
 powershell -NoProfile -ExecutionPolicy Bypass -File .\tools\build.ps1
 
-# Build the stripped, path-remapped release zip (target\dist\nano-rx-v1.0.0.zip).
+# Build the stripped, path-remapped release zip (target\dist\nano-rx-v1.1.0.zip).
 powershell -NoProfile -ExecutionPolicy Bypass -File .\tools\package.ps1
 ```
 
@@ -270,14 +308,17 @@ Workspace members:
 - `capi` (`nano_rx_capi`) — C ABI crate for bare-metal ARM, with public header
   `include/nano_rx.h` and a build-time Arm GCC C11 layout probe. Host builds
   see an empty crate.
-- `firmware` (`qemu-m3`) — the single QEMU firmware package with nineteen
+- `firmware` (`qemu-m3`) — the single QEMU firmware package with twenty-three
   binaries: `qemu-m3`, `qemu-preempt-yield`, `qemu-preempt-slice`,
   `qemu-preempt-sleep`, `qemu-preempt-overflow`, `qemu-preempt-priority`,
   `qemu-preempt-mutex`, `qemu-preempt-queue`, `qemu-preempt-isr-sleep`,
   `nano-rx`, `robot_motor`, `qemu-capi`, `qemu-irq-priority`, `qemu-async-exec`,
   `qemu-events-timeouts`, `qemu-timers-exit`, `qemu-mpu-guard`,
-  `qemu-mpu-recursion`, and `qemu-watchdog`.
+  `qemu-mpu-recursion`, `qemu-mpu-local-arrays`, `qemu-watchdog`,
+  `qemu-safe-state`, `qemu-robot`, and `qemu-blackbox`.
 - `tests/runtime` (`runtime-tests`) — host integration tests.
+- `tools/replay` (`nano-replay`) — host black-box dump parser, timeline,
+  replay, and what-if CLI.
 
 Target gating:
 
@@ -318,7 +359,7 @@ the ELF directly.
 
 ### Build artifacts
 
-`tools/build.ps1` writes thirty-eight files to `target/firmware/`:
+`tools/build.ps1` writes forty-six files to `target/firmware/`:
 
 | File | Description |
 | --- | --- |
@@ -344,6 +385,14 @@ the ELF directly.
 | `target/firmware/qemu-mpu-guard.bin` | Flat binary for size and structural verification only. |
 | `target/firmware/qemu-mpu-recursion.elf` | **Real recursive stack growth and `MSTKERR` exception-stacking guard test firmware to run.** Pass this to QEMU `-kernel`. |
 | `target/firmware/qemu-mpu-recursion.bin` | Flat binary for size and structural verification only. |
+| `target/firmware/qemu-mpu-local-arrays.elf` | **Local arrays 8-256 bytes each hit the 512-byte MPU guard across resets.** Pass this to QEMU `-kernel`. |
+| `target/firmware/qemu-mpu-local-arrays.bin` | Flat binary for size and structural verification only. |
+| `target/firmware/qemu-safe-state.elf` | **Motor safe state at boot and after emergency stop, timeout, fault, panic, watchdog, and reset.** Pass this to QEMU `-kernel`. |
+| `target/firmware/qemu-safe-state.bin` | Flat binary for size and structural verification only. |
+| `target/firmware/qemu-robot.elf` | **Deterministic two-wheeled robot simulation and sensor-fault safe-state firmware.** Pass this to QEMU `-kernel`. |
+| `target/firmware/qemu-robot.bin` | Flat binary for size and structural verification only. |
+| `target/firmware/qemu-blackbox.elf` | **Persistent black-box reset preservation, replay, what-if, and dump formatting firmware.** Pass this to QEMU `-kernel`. |
+| `target/firmware/qemu-blackbox.bin` | Flat binary for size and structural verification only. |
 | `target/firmware/qemu-watchdog.elf` | **Critical-task watchdog timeout, report, and system-reset test firmware to run.** Pass this to QEMU `-kernel`. |
 | `target/firmware/qemu-watchdog.bin` | Flat binary for size and structural verification only. |
 | `target/firmware/robot_motor.elf` | **Simulated encoder, fixed-rate motor-control, and urgent emergency-stop demo firmware to run.** Pass this to QEMU `-kernel`. |
@@ -375,7 +424,7 @@ and fails if the ELF bytes still contain `C:\Users` (either slash form,
 case-insensitive) or the repository path. The zip contains `nano-rx.elf`,
 `LICENSE-MIT`, `LICENSE-APACHE`, and `RUNNING.md`; the script re-opens the zip
 and checks the file list and ELF hash. The default output is
-`target\dist\nano-rx-v1.0.0.zip`.
+`target\dist\nano-rx-v1.1.0.zip`.
 
 ## Host tests
 
@@ -385,9 +434,10 @@ Run all host tests with:
 cargo test --workspace --locked
 ```
 
-This runs **142 tests**: 100 unit tests inside `kernel` and 42 integration tests
-in `tests/runtime/`. The integration package has no library or binary; it
-declares seven test targets:
+This runs **171 tests**: 125 unit tests inside `kernel`, 4 unit tests in
+`tools/replay` (`nano-replay`), and 42 integration tests in `tests/runtime/`.
+The integration package has no library or binary; it declares seven test
+targets:
 
 | Test target | Coverage |
 | --- | --- |
@@ -399,7 +449,7 @@ declares seven test targets:
 | `tests/runtime/tests/sleep_wake_tests.rs` | Exact deadline expiry, simultaneous sleeping wake-ups in round-robin order, mixed timer/notification wake-ups, idle with only waiting tasks, zero-tick sleep as yield, deadline anchored at action application rather than poll start. |
 | `tests/runtime/tests/timer_tests.rs` | Tick/ms conversion and saturation, `MAX_SLEEP_TICKS` clamp, deadline wraparound arithmetic, full sleep across `u32` wrap, exact deadline boundary, mixed long/short deadlines, `MAX_SLEEP_TICKS`/`2^31`/`u32::MAX` boundary clamping, and a `2^31`-tick sleep request clamped through the executor. |
 
-The 100 kernel unit tests cover:
+The 125 kernel unit tests cover:
 
 - `diag` (9): error-code round trips and severity, `FaultCode` round trips,
   mapping, and severity, fatal-error promotion to fault fields vs recoverable
@@ -451,15 +501,34 @@ The 100 kernel unit tests cover:
   for excess bytes, backspace/delete editing without underflow (discarding
   excess bytes before erasing visible text), CR/LF/CRLF termination,
   overlong-line flagging and backspace recovery, and exact command parsing
-  (including `version`, `reboot`, `shutdown`, and `demo start|stop|status`)
-  with whitespace trimming and unknown commands.
-- `stack` (8): stack-bounds validation, usable `[low + 4, high)` PSP range,
+  (including `version`, `reboot`, `shutdown`, `demo start|stop|status`,
+  `events`/`event`, `timers`/`timer`, `watchdog`, and
+  `blackbox`/`blackbox dump`/`blackbox demo`) with whitespace trimming and
+  unknown commands.
+- `stack` (9): stack-bounds validation, usable `[low + 4, high)` PSP range,
   intact-canary/in-bounds acceptance, corrupted-canary and out-of-bounds
   failures, fill-pattern peak word counting above the canary, the 80-word
-  minimum usable stack and 112-word total minimum (32-word MPU guard + canary +
-  52-word initial frame + 26-word PendSV save + 1 alignment-slack word), and
-  MPU guard geometry, 128-byte alignment, and guarded-slice rejection of short
-  or misaligned stacks.
+  minimum usable stack and 208-word total minimum (128-word MPU guard + canary
+  + 52-word initial frame + 26-word PendSV save + 1 alignment-slack word),
+  MPU guard geometry covering local arrays up to 256 bytes with frame overhead,
+  512-byte alignment, and guarded-slice rejection of short or misaligned
+  stacks.
+- `safety` (6): boot-safe gating until armed, emergency stop forcing zero
+  output, command timeout latching and requiring clear+arm, timeout
+  wraparound, fatal reasons latching until an explicit new boot state, and
+  reason round trips with unknown values mapping to `Fault`.
+- `robot` (6): simulated drivers starting off/clamping/stopping, two-wheel
+  plant encoder and distance updates, boot-safe deterministic controller
+  commands, emergency-stop/sensor-fault/timeout latching, sensor fault stopping
+  a running loop, and repeatable closed-loop convergence.
+- `blackbox` (7): ring chronological order and wraparound, record/input
+  conversion, checksum corruption detection for records/header/geometry, freeze
+  latching the first failure and rejecting further pushes, `.uninit`/reset
+  preservation and corruption clearing, bounded RAM/CRC cost reporting, and
+  stable complete dump formatting.
+- `replay` (5): exact recorded output replay, command/output/safe-state checks,
+  changed gain and changed timeout reporting the first differing decision, and
+  handling fault/freeze records.
 - `scheduler` (9): `Schedule` logic without task storage, selected task running
   state, no double selection, capacity exhaustion, invalid slot/state errors,
   zero-tick sleep as yield, pending notification preserved across sleep,
@@ -474,6 +543,10 @@ The 100 kernel unit tests cover:
   safety; latched emergency stop forcing zero output until cleared; fixed-rate
   loop scheduling, lateness, and missed deadlines; unstarted and wrapped
   deadlines; and the full progress/latch/coast-to-rest demo scenario.
+
+The 4 `tools/replay` unit tests cover dump parsing and exact replay, detecting
+a recorded output mismatch, rejecting truncated/inconsistent dumps, and
+parsing what-if overrides to report the first difference.
 
 All tests are deterministic: `SimClock` is a shared simulated monotonic
 counter, and `TestPlatform` counts critical sections, records idle deadlines,
@@ -498,7 +571,7 @@ ELF directly; no flashing or unpacking is required.
 ### Manual command
 
 From the repository root, after `tools/build.ps1` (substitute any of the
-eighteen exit-based `.elf` files for the main-API `qemu-preempt-mutex.elf`
+twenty-two exit-based `.elf` files for the main-API `qemu-preempt-mutex.elf`
 example):
 
 ```powershell
@@ -551,7 +624,7 @@ What the harness does:
 
 1. Fails with a clear message if the QEMU executable is not found, after
    writing the log with `overall: NOT RUN (QEMU executable not found)`.
-2. Builds all nineteen firmware images with `tools/build.ps1` unless
+2. Builds all twenty-three firmware images with `tools/build.ps1` unless
    `-SkipBuild` is passed or an explicit `-FirmwareDir` is given. Build output
    (stdout and stderr) is captured into the same log.
 3. Runs each exit-based image under QEMU with a per-image timeout (default
@@ -560,8 +633,9 @@ What the harness does:
    `qemu-preempt-priority`, `qemu-preempt-mutex`, `qemu-preempt-queue`,
    `qemu-preempt-isr-sleep`, `qemu-capi`, `qemu-irq-priority`,
    `qemu-async-exec`, `qemu-events-timeouts`, `qemu-timers-exit`,
-   `qemu-mpu-guard`, `qemu-mpu-recursion`, `qemu-watchdog`, then
-   `robot_motor`. A timeout or failure does not stop the remaining images.
+   `qemu-mpu-guard`, `qemu-mpu-recursion`, `qemu-mpu-local-arrays`,
+   `qemu-watchdog`, `robot_motor`, `qemu-safe-state`, `qemu-robot`, and
+   `qemu-blackbox`. A timeout or failure does not stop the remaining images.
 4. Requires exit code 0, `NANO-RX OPERATING SYSTEM`, `Tests Failed : 0`,
    `System Status: READY`, and that image's marker:
    - `QEMU-M3 RESULT: PASS` for `qemu-m3`;
@@ -580,46 +654,54 @@ What the harness does:
    - `QEMU-TIMERS-EXIT RESULT: PASS` for `qemu-timers-exit`;
    - `QEMU-MPU-GUARD RESULT: PASS` for `qemu-mpu-guard`;
    - `QEMU-MPU-RECURSION RESULT: PASS` for `qemu-mpu-recursion`;
+   - `QEMU-MPU-LOCAL-ARRAYS RESULT: PASS` for `qemu-mpu-local-arrays`;
    - `QEMU-WATCHDOG RESULT: PASS` for `qemu-watchdog`;
-   - `ROBOT-MOTOR RESULT: PASS` for `robot_motor`.
+   - `ROBOT-MOTOR RESULT: PASS` for `robot_motor`;
+   - `QEMU-SAFE-STATE RESULT: PASS` for `qemu-safe-state`;
+   - `QEMU-ROBOT RESULT: PASS` for `qemu-robot`;
+   - `QEMU-BLACKBOX RESULT: PASS` for `qemu-blackbox`.
 5. Drives `nano-rx` interactively through serial stdin/stdout pipes with an
    overall timeout (default 30 s). It waits for `NANO-RX READY`, checks the
-   short product boot identification (`NANO-RX 1.0.0 (2026)`), the
+   short product boot identification (`NANO-RX 1.1.0 (2026)`), the
    `Boot self-tests: 12 passed, 0 failed` summary, the prompt, and the absence
    of per-test `[PASS]` lines. Immediately after boot it sends `tasks` and then
-   `uptime`, failing if any of the six CPU percentages exceeds 100% or the sum
+   `uptime`, failing if any of the seven CPU percentages (six tasks plus idle) exceeds 100% or the sum
    of task plus idle ticks exceeds the uptime read after `tasks`. It then sends
    `help` via a backspace-edited line (`helx\bp`), `version`, `errors`, `demo`
-   usage, `bogus`, and an 80-character overlong line, waiting for each expected
-   reply. Next it starts the producer/consumer demo and polls `demo status`
-   until produced and consumed are nonzero, stops the demo, checks stopped
-   status, sends `reboot` and waits for a fresh banner/prompt, immediately
-   repeats the `tasks` plus `uptime` CPU-accounting check, sends `version` to
-   prove the prompt works, and finally sends `shutdown` and requires QEMU to
-   exit with status 0. Lines are LF-terminated because QEMU's Windows stdio
-   backend strips CR from redirected stdin; CR and CRLF are covered by host
-   unit tests.
+   usage, `events`/`event set|clear|wait` (including a timeout),
+   `timers`/`timer start` one-shot and periodic/`timer stop`, `watchdog
+   register|status|kick|unregister`, `blackbox` dump, `bogus`, and an
+   80-character overlong line, waiting for each expected reply. Next it starts
+   the producer/consumer demo and polls `demo status` until produced and
+   consumed are nonzero, stops the demo, checks stopped status, sends `reboot`
+   and waits for a fresh banner/prompt, immediately repeats the `tasks` plus
+   `uptime` CPU-accounting check, sends `version` to prove the prompt works,
+   and finally sends `shutdown` and requires QEMU to exit with status 0. After
+   the product run it executes `tools/blackbox_demo.ps1` (sensor failure, crash,
+   reboot, dump, host replay) and requires `BLACKBOX DEMO: PASS`. Lines are
+   LF-terminated because QEMU's Windows stdio backend strips CR from redirected
+   stdin; CR and CRLF are covered by host unit tests.
 6. Writes all build output plus each image's captured output, exit code, and
    per-image/overall status to the single log (`target/qemu-results.log` by
    default), then fails if any image failed.
 
-**Status:** the updated v1.0.0 script has been syntax-checked and run only
+**Status:** the updated v1.1.0 script has been syntax-checked and run only
 through its missing-executable paths: the default `target\firmware` path, a
 copied ELF directory with `-FirmwareDir`, `-SkipBuild`, the `-NoBuild` alias,
 and a custom `-LogPath`. Each writes the combined log with
 `overall: NOT RUN (QEMU executable not found)` and exits with an error; the
 copied-directory and no-build paths record `skip build: True` without
-building. It has not executed any image. QEMU **NOT RUN** for v1.0.0. No
+building. It has not executed any image. QEMU **NOT RUN** for v1.1.0. No
 interrupt-latency or real-time figures are claimed from QEMU. When QEMU is
 available, run the harness and record QEMU version, command, output, exit
 code, and date.
 
 ### Expected image behavior (not yet observed here)
 
-Common to all nineteen images:
+Common to all twenty-three images:
 
 - 6 kernel self-tests and 6 MPS2 platform self-tests run and pass.
-- The eighteen regression/demo images print the full banner (architecture
+- The twenty-two regression/demo images print the full banner (architecture
   `ARM Cortex-M4F`, platform `QEMU ARM MPS2 AN386 (Cortex-M4)`), per-test
   lines, and `Tests Passed : 12`, `Tests Failed : 0`, `Tests Skipped: 0`,
   `System Status: READY`.
@@ -679,7 +761,7 @@ compatibility path):
 - `qemu-preempt-yield`: 16 alternating records from two tasks, zero register
   errors, `order=true registers=true selftests=true`, and
   `QEMU-PREEMPT-YIELD RESULT: PASS`, exit 0.
-- `qemu-preempt-overflow`: task A damages its stack canary at word 32 (above the
+- `qemu-preempt-overflow`: task A damages its stack canary at word 128 (above the
   MPU guard) and yields; `PendSV` reports `[STACK OVERFLOW]` with
   `Fault code : StackOverflow (0x0005)`, `Code : FaultStackOverflow (0x0905)`,
   task A's ID, and the corrupted canary reason, `DIAGNOSTICS` records the same
@@ -694,15 +776,39 @@ compatibility path):
   completes. The fault reporter validates the fault fields, active guard,
   diagnostics record, and self-tests, prints `QEMU-MPU-GUARD RESULT: PASS`,
   and exits 0; an unblocked store prints `FAIL` and exits 1.
-- `qemu-mpu-recursion`: one task on a 128-byte-aligned 4 KiB stack recurses
-  with a small frame until PSP is within 64 bytes above its 128-byte guard,
+- `qemu-mpu-recursion`: one task on a 512-byte-aligned 4 KiB stack recurses
+  with a small frame until PSP is within 64 bytes above its 512-byte guard,
   then places PSP 16 bytes above the guard and waits in `WFI`. The next SysTick
   exception frame overlaps the guard, so hardware stacking must fail with
   `CFSR.MSTKERR`; the fault path must report `MemManage`/`FaultMemManage`
   without reading the missing frame (stacked register fields zero), and the
   reporter validates the active guard, `MSTKERR`, diagnostics, self-tests, and
-  that a 64-word sentinel region below the guard is unchanged. It prints
-  `QEMU-MPU-RECURSION RESULT: PASS` and exits 0 only if all checks pass.
+  that a 128-word (512-byte) sentinel region below the guard is unchanged. It
+  prints `QEMU-MPU-RECURSION RESULT: PASS` and exits 0 only if all checks pass.
+- `qemu-mpu-local-arrays`: one task on a 512-byte-aligned 4 KiB stack recurses
+  with a local byte array of 8, 16, 32, 64, 128, 192, or 256 bytes at each
+  level, writing the array on every level. Each stage resets into the next via
+  a `.uninit` stage word; the fault reporter must observe a `MemManage`
+  data-access fault (`DACCVIOL`/`MMARVALID`) with `MMFAR` inside the active
+  512-byte guard, diagnostics/self-tests intact, and the 128-word sentinel
+  region below the guard unchanged. After the 256-byte stage it prints
+  `QEMU-MPU-LOCAL-ARRAYS RESULT: PASS` and exits 0.
+- `qemu-safe-state`: four boots connected by `.uninit` stage/reason words verify
+  the safe-state hook and zero motor output at boot, after emergency stop,
+  command timeout, a real UsageFault, a panic, a watchdog expiry, and reset.
+  It prints `QEMU-SAFE-STATE RESULT: PASS` and exits 0.
+- `qemu-robot`: runs the shared deterministic two-wheeled robot for 30 steps
+  from 800 mm, checks the fixed output checksum (`0x3A67_8A06`), final distance
+  505 mm, left position 295, non-zero outputs, then injects a distance-sensor
+  fault and verifies `Fault` with zero outputs; it also checks self-tests and
+  zero kernel errors, prints `QEMU-ROBOT RESULT: PASS`, and exits 0.
+- `qemu-blackbox`: first boot records 8 normal steps plus one sensor-fault step
+  into a capacity-16 `.uninit` black box, freezes it with `SensorFailure`,
+  verifies checksums and that pushes are rejected while frozen, then resets.
+  Second boot restores the box through `init`, verifies records/freeze reason
+  survived, replays the recorded inputs exactly, checks a changed gain reports
+  first difference index 0, and exercises the dump writer. It prints
+  `QEMU-BLACKBOX RESULT: PASS` and exits 0.
 - `robot_motor`: one task runs a fixed-rate (5-tick) closed-loop position
   controller against the simulated motor/encoder plant. On iteration 6 it
   enters a kernel-aware `BASEPRI` critical section and pends urgent Timer1 as
@@ -726,7 +832,7 @@ compatibility path):
   the image observes the marker, prints `QEMU-WATCHDOG RESULT: PASS`, and
   exits 0; invalid fields or a missing reset print `FAIL` and exit 1.
 - `qemu-capi`: Rust boots with the shared self-tests, prints the boot stage
-  and starts the C ABI scenario (ABI version 4), then calls
+  and starts the C ABI scenario (ABI version 5), then calls
   `qemu_capi_demo_run()`. The five C tasks exercise all thirty `nano_rx_*`
   functions: task create/start/exit, sleep, yield, mutex
   init/lock/unlock/lock_timeout, queue init/send/receive/send_timeout/
@@ -740,7 +846,7 @@ compatibility path):
   one-shot/periodic timers with callback counts, watchdog lifecycle, task-exit
   rejection while holding a mutex, and Timer0 kernel-aware interrupt-context
   rejection, full-queue `send_from_isr`, event set/clear, and blocked-receiver
-  wakeup. A minimum-stack task runs on the 112-word stack (32 guard words + 80
+  wakeup. A minimum-stack task runs on the 208-word stack (128 guard words + 80
   usable words) and spins without a stack frame while tick-driven PendSV
   switches save/restore its context; a short-lived task exits through
   `nano_rx_task_exit` and a mutex holder enables the bounded-lock timeout check.
@@ -785,12 +891,13 @@ compatibility path):
   `QEMU-M3 RESULT: PASS`, exit 0.
 - `nano-rx`: the product image prints a compact two-line identification, the
   single-line `Boot self-tests: 12 passed, 0 failed (6 kernel + 6 platform)`
-  summary, then `NANO-RX READY` and `nano-rx> `. It spawns five tasks: shell
+  summary, then `NANO-RX READY` and `nano-rx> `. It spawns six tasks: shell
   (ID 0, priority 3), heartbeat (ID 1, priority 2), worker (ID 2, priority 1),
-  and demo producer/consumer (IDs 3/4, priority 2). The harness expects the
-  `help` reply (including `version`, `demo`, `events`, `timers`, `watchdog`,
-  `reboot`, and `shutdown`), `NANO-RX 1.0.0` / `Release : 2026` version output,
-  `Uptime: <n> ticks (<n> ms)`, `Tasks: 5` with CPU ticks/percentages for every
+  demo producer/consumer (IDs 3/4, priority 2), and the robot task (ID 5,
+  priority 1). The harness expects the `help` reply (including `version`,
+  `demo`, `events`, `timers`, `watchdog`, `blackbox`, `reboot`, and
+  `shutdown`), `NANO-RX 1.1.0` / `Release : 2026` version output,
+  `Uptime: <n> ticks (<n> ms)`, `Tasks: 6` with CPU ticks/percentages for every
   task and an `idle state=Idle` line (checked immediately after boot and after
   reboot, with every percentage at most 100% and task plus idle ticks at most
   the following `uptime` reading), `Kernel errors: count=0` with `last error:
@@ -799,8 +906,9 @@ compatibility path):
   `events`/`event set|clear|wait`, `Timer:`/`Timer started:`/`Timer stopped`
   output for `timers`/`timer start <ticks> [periodic]|stop`, `Watchdogs: 0` and
   `Watchdog registered:`/`Watchdog kicked`/`Watchdog unregistered` output for
-  the watchdog commands, `unknown command: bogus`, and `error: line too long
-  (max 64 bytes)`. `demo start` runs the queue + mutex producer/consumer without
+  the watchdog commands, a `BLACKBOX v1` dump ending in `BLACKBOX END` for
+  `blackbox`, `unknown command: bogus`, and `error: line too long (max 64
+  bytes)`. `demo start` runs the queue + mutex producer/consumer without
   printing from either task; repeated `demo status` must show running,
   nonzero produced/consumed, and a checksum; `demo stop` followed by status
   must show stopped with nonzero counters. `reboot` must print `Rebooting...`
@@ -813,13 +921,14 @@ compatibility path):
 ## Host-side image verification
 
 `tests/verify_image.ps1` is a structural check on the host. `tools/build.ps1`
-runs it for every built image (all nineteen: `qemu-m3`, `qemu-preempt-yield`,
+runs it for every built image (all twenty-three: `qemu-m3`, `qemu-preempt-yield`,
 `qemu-preempt-slice`, `qemu-preempt-sleep`, `qemu-preempt-overflow`,
 `qemu-preempt-priority`, `qemu-preempt-mutex`, `qemu-preempt-queue`,
 `qemu-preempt-isr-sleep`, `nano-rx`, `robot_motor`, `qemu-capi`,
 `qemu-irq-priority`, `qemu-async-exec`, `qemu-events-timeouts`,
-`qemu-timers-exit`, `qemu-mpu-guard`, `qemu-mpu-recursion`, and
-`qemu-watchdog`).
+`qemu-timers-exit`, `qemu-mpu-guard`, `qemu-mpu-recursion`,
+`qemu-mpu-local-arrays`, `qemu-watchdog`, `qemu-safe-state`, `qemu-robot`,
+and `qemu-blackbox`).
 
 ### Running directly
 
@@ -914,26 +1023,27 @@ simulated time; neither replaces QEMU execution.
 - `target/` is ignored. Keep `Cargo.lock` and `rust-toolchain.toml` in sync
   with dependency/toolchain changes.
 
-## v1.0.0 exit criteria
+## v1.1.0 exit criteria
 
 Host-side implementation work is complete:
 
-1. The required release workspace build, 142 host tests, host clippy, fmt, and
+1. The required release workspace build, 171 host tests, host clippy, fmt, and
    target clippy pass.
-2. All nineteen images (`qemu-m3`, `qemu-preempt-yield`, `qemu-preempt-slice`,
+2. All twenty-three images (`qemu-m3`, `qemu-preempt-yield`, `qemu-preempt-slice`,
    `qemu-preempt-sleep`, `qemu-preempt-overflow`, `qemu-preempt-priority`,
    `qemu-preempt-mutex`, `qemu-preempt-queue`, `qemu-preempt-isr-sleep`,
    `nano-rx`, `robot_motor`, `qemu-capi`, `qemu-irq-priority`, `qemu-async-exec`,
    `qemu-events-timeouts`, `qemu-timers-exit`, `qemu-mpu-guard`,
-   `qemu-mpu-recursion`, and `qemu-watchdog`) compile and pass structural image
-   verification against the MPS2 map, and the C ABI build-time layout probe
-   passes.
+   `qemu-mpu-recursion`, `qemu-mpu-local-arrays`, `qemu-watchdog`,
+   `qemu-safe-state`, `qemu-robot`, and `qemu-blackbox`) compile and pass
+   structural image verification against the MPS2 map, and the C ABI build-time
+   layout probe passes.
 3. Interrupt priority levels are explicit: `urgent` (`0x40`, never masked by
    the kernel, no kernel calls), `kernel-aware` (`0x80`, masked by `BASEPRI`,
    may call non-blocking `*_from_isr`), `SVCall`/faults (`0x00`), and `PendSV`
    (`0xFF`). `SysTick`, UART, Timer0, and Timer1 priorities are configured
    explicitly. Preemptive runtime critical sections use `BASEPRI`; urgent
-   calls return errors in Rust and C (ABI v4, `NANO_RX_ERR_URGENT_CONTEXT`).
+   calls return errors in Rust and C (ABI v5, `NANO_RX_ERR_URGENT_CONTEXT`).
 4. `qemu-irq-priority` demonstrates Timer1 running inside a kernel `BASEPRI`
    critical section while Timer0 waits until the section ends.
    `qemu-async-exec` demonstrates a no-heap async executor woken by Timer0,
@@ -943,48 +1053,64 @@ Host-side implementation work is complete:
    MPU stack-guard switching and a `MemManage` fault before a guard write,
    `qemu-mpu-recursion` demonstrates real recursive growth into the guard and
    an `MSTKERR` exception-stacking `MemManage` report without touching memory
-   below the guard, and `qemu-watchdog` demonstrates a missed critical-task
-   check-in reporting and
-   resetting the core, and `robot_motor` demonstrates a simulated-encoder
-   fixed-rate control loop with an urgent latched emergency stop.
+   below the guard, `qemu-mpu-local-arrays` demonstrates local byte arrays
+   8-256 bytes each faulting inside the enlarged 512-byte guard across resets,
+   `qemu-watchdog` demonstrates a missed critical-task check-in reporting and
+   resetting the core, `robot_motor` demonstrates a simulated-encoder fixed-rate
+   control loop with an urgent latched emergency stop, `qemu-safe-state`
+   demonstrates motor safe state at boot and after emergency stop, timeout,
+   fault, panic, watchdog expiry, and reset, `qemu-robot` demonstrates the
+   deterministic two-wheeled robot simulation and sensor-fault safe state, and
+   `qemu-blackbox` demonstrates persistent black-box reset preservation,
+   exact replay, what-if first difference, and dump formatting.
 5. The product image boots with a short banner ending at the `nano-rx> ` prompt,
    implements `help`, `version`, `uptime`, `tasks` (per-task and idle CPU
-   usage), `errors`, `demo start|stop|status`, `reboot`, and `shutdown`, and
-   keeps the demo tasks silent so the prompt is not flooded.
-6. `tools/test_qemu.ps1` runs the eighteen exit-based images (including
+   usage), `errors`, `demo start|stop|status`, `events`/`event`, `timers`/`timer`,
+   `watchdog`, `blackbox`/`blackbox dump`/`blackbox demo`, `reboot`, and
+   `shutdown`, runs the simulated robot task with a persistent `.uninit`
+   `BlackBox<64>`, and keeps the demo tasks silent so the prompt is not flooded.
+6. `tools/test_qemu.ps1` runs the twenty-two exit-based images (including
+   `qemu-mpu-local-arrays`, `qemu-safe-state`, `qemu-robot`, `qemu-blackbox`,
    `qemu-mpu-guard`, `qemu-mpu-recursion`, `qemu-watchdog`, and `robot_motor`)
-   with a timeout and
-   drives `nano-rx` through serial stdin/stdout with a timeout, checking
-   commands, demo progress, reboot back to a working prompt, shutdown exit 0,
-   continues after failure, and writes all build/QEMU output to one log
-   (`target/qemu-results.log` by default). It can run a copied directory of ELF
-   files without building (`-FirmwareDir <dir>` or `-SkipBuild`).
-7. `tools/package.ps1` produces `target\dist\nano-rx-v1.0.0.zip` containing
+   with a timeout and drives `nano-rx` through serial stdin/stdout with a
+   timeout, checking commands, demo progress, reboot back to a working prompt,
+   shutdown exit 0, continues after failure, and writes all build/QEMU output to
+   one log (`target/qemu-results.log` by default). After the product run it
+   invokes `tools/blackbox_demo.ps1` for the one-command failure/reboot/dump/
+   replay sequence. It can run a copied directory of ELF files without building
+   (`-FirmwareDir <dir>` or `-SkipBuild`).
+7. `tools/package.ps1` produces `target\dist\nano-rx-v1.1.0.zip` containing
    `nano-rx.elf`, `LICENSE-MIT`, `LICENSE-APACHE`, and `RUNNING.md`; the ELF is
    built with `--remap-path-prefix`, stripped of debug sections, and checked for
    embedded `C:\Users`/repository paths.
-8. Flash/RAM sizes before (v0.1.0) and after (v1.0.0) are recorded in
-   [BENCHMARKS.md](BENCHMARKS.md) and [MEMORY.md](MEMORY.md).
+8. Flash/RAM sizes for all twenty-three images are recorded in
+   [BENCHMARKS.md](BENCHMARKS.md) and [MEMORY.md](MEMORY.md); black-box RAM is
+   3,124 bytes for `BlackBox<64>` (3,128 bytes `.uninit` with the demo stage
+   word) and CRC work is bounded, with no runtime CPU claim while QEMU is
+   `NOT RUN`.
 9. `LICENSE-MIT` and `LICENSE-APACHE` are present, the manifests declare
    `MIT OR Apache-2.0`, and the boot banner release year is 2026.
 
 Outstanding acceptance verification (not performed in this environment):
 
 1. Run `tools/test_qemu.ps1` with QEMU installed and record the results of all
-   nineteen images in `target/qemu-results.log`.
-2. Confirm the eighteen regression/demo images still pass (including
-   `qemu-irq-priority`, `qemu-watchdog`, `robot_motor`, and
-   `qemu-async-exec`), and `nano-rx` answers `help` (including backspace
+   twenty-three images in `target/qemu-results.log`.
+2. Confirm the twenty-two regression/demo images still pass (including
+   `qemu-irq-priority`, `qemu-watchdog`, `robot_motor`, `qemu-async-exec`,
+   `qemu-mpu-local-arrays`, `qemu-safe-state`, `qemu-robot`, and
+   `qemu-blackbox`), and `nano-rx` answers `help` (including backspace
    editing), `version`, `uptime`, `tasks` immediately after boot and after
-   reboot (five tasks plus idle CPU usage; no percentage above 100% and task
+   reboot (six tasks plus idle CPU usage; no percentage above 100% and task
    plus idle ticks no greater than the following uptime), `errors`, `demo`
-   usage, unknown, and overlong-line inputs; `demo start` makes
-   producer/consumer progress, `demo stop` stops it, `reboot` returns to a
-   fresh working prompt, and `shutdown` exits QEMU with status 0.
+   usage, `blackbox` dump, unknown, and overlong-line inputs; `demo start`
+   makes producer/consumer progress, `demo stop` stops it, `blackbox demo`
+   triggers the failure/reboot/automatic dump sequence,
+   `tools/blackbox_demo.ps1` reports `BLACKBOX DEMO: PASS`, `reboot` returns
+   to a fresh working prompt, and `shutdown` exits QEMU with status 0.
 3. Record tool versions, commands, results, and any deviations.
 
 QEMU execution must be reported separately from host tests and target
-compilation. QEMU is **NOT RUN** for v1.0.0. QEMU virtual-time behavior must
+compilation. QEMU is **NOT RUN** for v1.1.0. QEMU virtual-time behavior must
 not be presented as real-time latency measurements.
 
 ## Troubleshooting
