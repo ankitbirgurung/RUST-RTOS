@@ -52,12 +52,21 @@ const WORKER_SLEEP_TICKS: u32 = 40;
 #[repr(align(512))]
 struct AlignedStack([u32; 1024]);
 
+// FAT operations need far more stack than other tasks. QEMU testing measured a
+// storage-task peak of about 5.8 KiB, so reserve 16 KiB (16,384 bytes) with the
+// usual 512-byte MPU guard at the low end.
+#[cfg(feature = "usb-storage")]
+const STORAGE_STACK_WORDS: usize = 4096;
+#[cfg(feature = "usb-storage")]
+#[repr(align(512))]
+struct StorageStack([u32; STORAGE_STACK_WORDS]);
+
 static mut STACK_HEARTBEAT: AlignedStack = AlignedStack([0; 1024]);
 static mut STACK_WORKER: AlignedStack = AlignedStack([0; 1024]);
 #[cfg(feature = "robot")]
 static mut STACK_ROBOT: AlignedStack = AlignedStack([0; 1024]);
 #[cfg(feature = "usb-storage")]
-static mut STACK_USB_STORAGE: AlignedStack = AlignedStack([0; 1024]);
+static mut STACK_USB_STORAGE: StorageStack = StorageStack([0; STORAGE_STACK_WORDS]);
 
 static HEARTBEAT_COUNT: AtomicU32 = AtomicU32::new(0);
 static WORKER_COUNT: AtomicU32 = AtomicU32::new(0);
