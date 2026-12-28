@@ -121,9 +121,12 @@ fn main() {
     println!("cargo:rerun-if-changed=build.rs");
 
     // Host workspace builds see an empty firmware library and do not need the
-    // Arm C toolchain. Bare-metal target builds compile and link the C demo.
+    // Arm C toolchain. Bare-metal target builds compile and link the C demo
+    // only when the optional `capi` feature is enabled; builds without it do
+    // not need the Arm C toolchain and contain no C demo object or C ABI code.
     if env::var("CARGO_CFG_TARGET_ARCH").as_deref() == Ok("arm")
         && env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("none")
+        && env::var_os("CARGO_FEATURE_CAPI").is_some()
     {
         build_c_demo(&manifest, &out);
     }

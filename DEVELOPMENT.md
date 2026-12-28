@@ -290,6 +290,9 @@ cargo clippy --target thumbv7em-none-eabihf --release --locked `
 # Build and verify all twenty-three QEMU firmware images.
 powershell -NoProfile -ExecutionPolicy Bypass -File .\tools\build.ps1
 
+# Verify optional feature combinations by inspecting the built ELFs.
+powershell -NoProfile -ExecutionPolicy Bypass -File .\tools\verify_features.ps1
+
 # Build the stripped, path-remapped release zip (target\dist\nano-rx-v1.1.0.zip).
 powershell -NoProfile -ExecutionPolicy Bypass -File .\tools\package.ps1
 ```

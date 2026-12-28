@@ -13,6 +13,7 @@
 //! register code.
 
 pub mod interrupt;
+#[cfg(feature = "selftests")]
 pub mod selftest;
 pub mod semihosting;
 pub mod timer;

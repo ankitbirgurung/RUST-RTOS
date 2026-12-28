@@ -37,4 +37,4 @@ name = "diagnostics_tests"
 path = "tests/diagnostics_tests.rs"
 
 [dependencies]
-kernel = { workspace = true }
+kernel = { workspace = true, features = ["selftests"] }

@@ -10,4 +10,4 @@ name = "nano-replay"
 path = "src/main.rs"
 
 [dependencies]
-kernel = { workspace = true }
+kernel = { workspace = true, features = ["robot", "blackbox"] }

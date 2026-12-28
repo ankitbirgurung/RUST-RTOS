@@ -14,24 +14,37 @@
 //! Cortex-M dependencies. Architecture and platform support live in separate
 //! crates (`cortex-m-arch` and `platforms/mps2-an386`); host tests exercise
 //! these modules directly.
+//!
+//! Optional Cargo features keep the product small: `shell` adds the shell line
+//! editor and parser, `robot` adds the simulated robot/controller/motor code,
+//! `blackbox` adds the persistent black-box recorder and replay (and implies
+//! `robot`), `selftests` adds the boot self-test framework, and `usb-storage`
+//! adds the block-device/FAT file layer. Core scheduling, synchronization,
+//! diagnostics, and safety are always present.
 
 pub mod async_exec;
+#[cfg(feature = "blackbox")]
 pub mod blackbox;
 pub mod context;
 pub mod diag;
 pub mod event;
 pub mod executor;
+#[cfg(feature = "robot")]
 pub mod motor;
 pub mod mutex;
 pub mod notification;
 pub mod platform;
 pub mod preempt;
 pub mod queue;
+#[cfg(feature = "blackbox")]
 pub mod replay;
+#[cfg(feature = "robot")]
 pub mod robot;
 pub mod safety;
 pub mod scheduler;
+#[cfg(feature = "selftests")]
 pub mod selftest;
+#[cfg(feature = "shell")]
 pub mod shell;
 pub mod stack;
 pub mod task;
@@ -40,6 +53,7 @@ pub mod timer;
 pub mod watchdog;
 
 pub use async_exec::{AsyncExecutor, AsyncTaskId, PollOutcome, WakeSet, MAX_WAKE_TASKS};
+#[cfg(feature = "blackbox")]
 pub use blackbox::{
     BlackBox, BlackBoxError, BlackBoxFreezeReason, BlackBoxRecord, BLACKBOX_MAGIC,
     BLACKBOX_VERSION, HEADER_CRC_BYTES, HEADER_RAM_BYTES, NO_SAFE_STATE, RECORD_CRC_BYTES,
@@ -51,6 +65,7 @@ pub use diag::{
 };
 pub use event::{EventError, EventState, EventWaitMode, EventWaitOutcome, MAX_EVENT_WAITERS};
 pub use executor::{Executor, RegisterError, StepOutcome};
+#[cfg(feature = "robot")]
 pub use motor::{
     EncoderSample, FixedRateLoop, MotorController, MotorError, SimulatedEncoder,
     MOTOR_DEFAULT_GAIN, MOTOR_DEFAULT_PERIOD_TICKS, MOTOR_MAX_COMMAND,
@@ -63,7 +78,9 @@ pub use notification::IrqSignal;
 pub use platform::Platform;
 pub use preempt::{PreemptScheduler, TaskExitError, TaskInfo};
 pub use queue::{MessageQueue, QueueError, ReceiveOutcome, SendOutcome, MAX_QUEUE_WAITERS};
+#[cfg(feature = "blackbox")]
 pub use replay::{replay_records, DecisionSnapshot, ReplayDifference, ReplayReport};
+#[cfg(feature = "robot")]
 pub use robot::{
     ControlDecision, ControlSettings, DistanceReading, DistanceSensorDriver, EncoderDriver,
     MotorDriver, MotorOutput, RobotController, RobotInputs, RobotSensors, SimulatedDistanceSensor,

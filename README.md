@@ -360,6 +360,8 @@ Copyright 2026 Ankit Bir Gurung.
   queue semantics, shell runtime, diagnostics, and boot sequence.
 - [DEVELOPMENT.md](DEVELOPMENT.md): build/test commands, target layout, image
   verification, QEMU harness, packaging, and troubleshooting.
+- [docs/FEATURES.md](docs/FEATURES.md): v1.2 Cargo feature matrix, feature
+  build commands, and ELF size/symbol verification.
 - [tests/README.md](tests/README.md): host tests, firmware self-tests, scenario
   checks, and QEMU regression details.
 - [MEMORY.md](MEMORY.md): MPS2 AN386 memory map, linker configuration, and

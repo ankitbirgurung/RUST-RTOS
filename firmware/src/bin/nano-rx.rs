@@ -1,77 +1,110 @@
 #![no_std]
 #![no_main]
 
-//! NANO-RX v1.1.0 product image for QEMU MPS2 AN386.
+//! NANO-RX v1.2 product image for QEMU MPS2 AN386.
 //!
-//! The product boots with a short identification line, runs the required
-//! kernel/platform self-tests silently, and starts a small interactive system:
-//! a highest-priority shell task, a heartbeat task, a worker task, a simulated
-//! robot control task, and a producer/consumer demo. `UART0RX` passes each
-//! received byte to a fixed-capacity preemptive queue with `send_from_isr`;
-//! the shell task blocks on that queue and edits one command line with no
-//! heap. The shell handles `help`, `version`, `uptime`, `tasks`, `errors`,
-//! `demo start|stop|status`, `events`/`event`, `timers`/`timer`, `watchdog`,
-//! `blackbox`/`blackbox dump`/`blackbox clear`/`blackbox demo`, `reboot`, and
-//! `shutdown`, and stays running until the user shuts it down.
+//! The image is built as a small core plus optional Cargo features:
+//! `shell` (interactive UART shell, demo tasks, and shell commands),
+//! `usb-storage` (simulated USB stick and file commands), `robot` (simulated
+//! robot control task with safe motor stops), `blackbox` (persistent robot
+//! black box), `capi` (the C ABI crate), and `selftests` (boot self-tests).
+//! `shell` and `usb-storage` are off by default and never depend on each
+//! other; disabled features compile no code, tasks, or static RAM into the
+//! image.
 
 use core::fmt::Write;
-use core::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 
-use cortex_m::peripheral::NVIC;
+#[cfg(feature = "blackbox")]
 use cortex_m_arch::fault;
 use cortex_m_arch::preempt;
 use cortex_m_rt::{entry, exception};
-use kernel::diag::{AUTHOR, BUILD_ID, DIAGNOSTICS, KERNEL_VERSION, RELEASE_YEAR};
+use kernel::diag::DIAGNOSTICS;
+#[cfg(feature = "shell")]
+use kernel::diag::{AUTHOR, BUILD_ID, KERNEL_VERSION, RELEASE_YEAR};
+#[cfg(feature = "selftests")]
 use kernel::selftest::KERNEL_CASES;
+#[cfg(feature = "shell")]
 use kernel::shell::{parse_command, Command, DemoAction, LineEditor, LineEvent, MAX_LINE_BYTES};
+#[cfg(feature = "shell")]
 use kernel::task::{TaskId, TaskState};
+#[cfg(feature = "shell")]
 use kernel::timer::MAX_SOFTWARE_TIMERS;
+#[cfg(any(feature = "shell", feature = "selftests"))]
 use mps2_an386::interrupt;
-use mps2_an386::selftest::CASES as PLATFORM_CASES;
 use mps2_an386::semihosting;
 use mps2_an386::timer;
 use mps2_an386::uart::with_console;
-use mps2_an386::{Interrupt, ARCHITECTURE_NAME, PLATFORM_NAME};
+#[cfg(feature = "shell")]
+use mps2_an386::Interrupt;
+#[cfg(feature = "shell")]
+use mps2_an386::{ARCHITECTURE_NAME, PLATFORM_NAME};
 
-const SHELL_PRIORITY: preempt::Priority = 3;
+#[cfg(feature = "shell")]
+use core::sync::atomic::AtomicBool;
+use core::sync::atomic::{AtomicU32, Ordering};
+#[cfg(feature = "shell")]
+use cortex_m::peripheral::NVIC;
+#[cfg(feature = "selftests")]
+use mps2_an386::selftest::CASES as PLATFORM_CASES;
+
 const HEARTBEAT_PRIORITY: preempt::Priority = 2;
 const WORKER_PRIORITY: preempt::Priority = 1;
+#[cfg(feature = "shell")]
+const SHELL_PRIORITY: preempt::Priority = 3;
+#[cfg(feature = "shell")]
 const DEMO_PRIORITY: preempt::Priority = 2;
 
 const HEARTBEAT_SLEEP_TICKS: u32 = 250;
 const WORKER_SLEEP_TICKS: u32 = 40;
+#[cfg(feature = "shell")]
 const DEMO_IDLE_SLEEP_TICKS: u32 = 20;
+#[cfg(feature = "shell")]
 const DEMO_CONSUMER_SLEEP_TICKS: u32 = 2;
 
 /// Number of messages the producer/consumer demo queue can hold.
+#[cfg(feature = "shell")]
 const DEMO_QUEUE_CAPACITY: usize = 8;
 
 #[repr(align(512))]
 struct AlignedStack([u32; 1024]);
 
+#[cfg(feature = "shell")]
 static mut STACK_SHELL: AlignedStack = AlignedStack([0; 1024]);
 static mut STACK_HEARTBEAT: AlignedStack = AlignedStack([0; 1024]);
 static mut STACK_WORKER: AlignedStack = AlignedStack([0; 1024]);
+#[cfg(feature = "shell")]
 static mut STACK_DEMO_PRODUCER: AlignedStack = AlignedStack([0; 1024]);
+#[cfg(feature = "shell")]
 static mut STACK_DEMO_CONSUMER: AlignedStack = AlignedStack([0; 1024]);
+#[cfg(feature = "robot")]
 static mut STACK_ROBOT: AlignedStack = AlignedStack([0; 1024]);
 
 static HEARTBEAT_COUNT: AtomicU32 = AtomicU32::new(0);
 static WORKER_COUNT: AtomicU32 = AtomicU32::new(0);
 
+#[cfg(feature = "shell")]
 static DEMO_QUEUE: preempt::Queue<DEMO_QUEUE_CAPACITY> = preempt::Queue::new();
+#[cfg(feature = "shell")]
 static DEMO_LOCK: preempt::Mutex = preempt::Mutex::new();
+#[cfg(feature = "shell")]
 static DEMO_RUNNING: AtomicBool = AtomicBool::new(false);
+#[cfg(feature = "shell")]
 static DEMO_PRODUCED: AtomicU32 = AtomicU32::new(0);
+#[cfg(feature = "shell")]
 static DEMO_CONSUMED: AtomicU32 = AtomicU32::new(0);
+#[cfg(feature = "shell")]
 static DEMO_CHECKSUM: AtomicU32 = AtomicU32::new(0);
 
 /// Event group manipulated by the shell `event` commands.
+#[cfg(feature = "shell")]
 static SHELL_EVENT: preempt::Event = preempt::Event::new();
 /// Software timer driven by the shell `timer` commands.
+#[cfg(feature = "shell")]
 static SHELL_TIMER: preempt::Timer = preempt::Timer::new();
+#[cfg(feature = "shell")]
 static SHELL_TIMER_CALLS: AtomicU32 = AtomicU32::new(0);
 
+#[cfg(feature = "shell")]
 extern "C" fn shell_timer_callback(_timer_id: u32) {
     SHELL_TIMER_CALLS.fetch_add(1, Ordering::Relaxed);
 }
@@ -82,6 +115,7 @@ fn SysTick() {
     let _ = preempt::on_tick(now);
 }
 
+#[cfg(feature = "selftests")]
 #[cortex_m_rt::interrupt]
 fn TIMER0() {
     // The boot self-test owns Timer0 and clears it through this handler. The
@@ -89,11 +123,13 @@ fn TIMER0() {
     mps2_an386::selftest::timer0_isr();
 }
 
+#[cfg(feature = "shell")]
 #[cortex_m_rt::interrupt]
 fn UART0RX() {
     qemu_m3::uart_rx::handle_interrupt();
 }
 
+#[cfg(feature = "shell")]
 fn state_name(state: TaskState) -> &'static str {
     match state {
         TaskState::Ready => "Ready",
@@ -104,6 +140,7 @@ fn state_name(state: TaskState) -> &'static str {
     }
 }
 
+#[cfg(feature = "shell")]
 fn print_help() {
     with_console(|console| {
         let _ = writeln!(console, "Commands:");
@@ -118,7 +155,7 @@ fn print_help() {
         );
         let _ = writeln!(
             console,
-            "  tasks    - show task state, priority, CPU usage, and peak stack use"
+            "  tasks    - show task state, priority, CPU usage, stack peaks, and idle switches"
         );
         let _ = writeln!(
             console,
@@ -140,10 +177,12 @@ fn print_help() {
             console,
             "  errors   - show kernel errors and UART receive loss counters"
         );
-        let _ = writeln!(
-            console,
-            "  blackbox - dump, clear, or demo the persistent robot black box"
-        );
+        if cfg!(feature = "blackbox") {
+            let _ = writeln!(
+                console,
+                "  blackbox - dump, clear, or demo the persistent robot black box"
+            );
+        }
         let _ = writeln!(console, "  reboot   - reset the system and boot again");
         let _ = writeln!(
             console,
@@ -152,6 +191,7 @@ fn print_help() {
     });
 }
 
+#[cfg(feature = "shell")]
 fn print_version() {
     with_console(|console| {
         let _ = writeln!(console, "NANO-RX {}", env!("CARGO_PKG_VERSION"));
@@ -164,6 +204,7 @@ fn print_version() {
     });
 }
 
+#[cfg(feature = "shell")]
 fn print_uptime() {
     let ticks = preempt::now();
     let ms = kernel::time::ticks_to_ms(ticks);
@@ -172,6 +213,7 @@ fn print_uptime() {
     });
 }
 
+#[cfg(feature = "shell")]
 fn write_cpu_usage<W: Write + ?Sized>(
     console: &mut W,
     ticks: u32,
@@ -191,6 +233,7 @@ fn write_cpu_usage<W: Write + ?Sized>(
     )
 }
 
+#[cfg(feature = "shell")]
 fn print_tasks() {
     let count = preempt::task_count();
     let idle_cpu = preempt::idle_cpu_ticks();
@@ -236,6 +279,7 @@ fn print_tasks() {
     });
 }
 
+#[cfg(feature = "shell")]
 fn print_errors() {
     let snapshot = DIAGNOSTICS.snapshot();
     let dropped = qemu_m3::uart_rx::dropped_bytes();
@@ -272,9 +316,10 @@ fn print_errors() {
     });
 }
 
+#[cfg(all(feature = "shell", feature = "blackbox"))]
 fn print_blackbox() {
     let mut dumped = false;
-    let locked = qemu_m3::robot_app::with_blackbox(|blackbox| {
+    let locked = qemu_m3::blackbox_app::with_blackbox(|blackbox| {
         with_console(|console| {
             dumped = blackbox.write_dump(console).is_ok();
         });
@@ -290,8 +335,9 @@ fn print_blackbox() {
     }
 }
 
+#[cfg(all(feature = "shell", feature = "blackbox"))]
 fn handle_blackbox_clear() {
-    if qemu_m3::robot_app::clear() {
+    if qemu_m3::blackbox_app::clear() {
         with_console(|console| {
             let _ = writeln!(console, "Blackbox cleared: records=0 frozen=0");
         });
@@ -302,8 +348,19 @@ fn handle_blackbox_clear() {
     }
 }
 
+#[cfg(all(feature = "shell", feature = "blackbox"))]
 fn handle_blackbox_demo() {
-    if qemu_m3::robot_app::request_demo() {
+    if !cfg!(feature = "robot") {
+        with_console(|console| {
+            let _ = writeln!(
+                console,
+                "Blackbox demo: robot feature is disabled in this build"
+            );
+        });
+        return;
+    }
+    #[cfg(feature = "robot")]
+    if qemu_m3::blackbox_app::request_demo() {
         with_console(|console| {
             let _ = writeln!(
                 console,
@@ -320,6 +377,7 @@ fn handle_blackbox_demo() {
     }
 }
 
+#[cfg(feature = "shell")]
 struct DemoSnapshot {
     running: bool,
     produced: u32,
@@ -328,6 +386,7 @@ struct DemoSnapshot {
     queued: u32,
 }
 
+#[cfg(feature = "shell")]
 fn demo_snapshot() -> DemoSnapshot {
     let running = DEMO_RUNNING.load(Ordering::Acquire);
     let queued = DEMO_QUEUE.len();
@@ -351,6 +410,7 @@ fn demo_snapshot() -> DemoSnapshot {
     }
 }
 
+#[cfg(feature = "shell")]
 fn print_demo_status() {
     let snapshot = demo_snapshot();
     with_console(|console| {
@@ -374,6 +434,7 @@ fn print_demo_status() {
     });
 }
 
+#[cfg(feature = "shell")]
 fn handle_demo(action: DemoAction) {
     match action {
         DemoAction::Start => {
@@ -406,6 +467,7 @@ fn handle_demo(action: DemoAction) {
     }
 }
 
+#[cfg(feature = "shell")]
 fn print_events() {
     let bits = SHELL_EVENT.bits();
     let waiters = SHELL_EVENT.waiter_count();
@@ -414,6 +476,7 @@ fn print_events() {
     });
 }
 
+#[cfg(feature = "shell")]
 fn handle_event_set(mask: u32) {
     match SHELL_EVENT.set(mask) {
         Ok(woke) => with_console(|console| {
@@ -430,6 +493,7 @@ fn handle_event_set(mask: u32) {
     }
 }
 
+#[cfg(feature = "shell")]
 fn handle_event_clear(mask: u32) {
     match SHELL_EVENT.clear(mask) {
         Ok(bits) => with_console(|console| {
@@ -441,6 +505,7 @@ fn handle_event_clear(mask: u32) {
     }
 }
 
+#[cfg(feature = "shell")]
 fn handle_event_wait(mask: u32, ticks: u32) {
     match SHELL_EVENT.wait_timeout(mask, preempt::EventWaitMode::Any, ticks) {
         Ok(bits) => with_console(|console| {
@@ -459,6 +524,7 @@ fn handle_event_wait(mask: u32, ticks: u32) {
     }
 }
 
+#[cfg(feature = "shell")]
 fn print_timers() {
     let calls = SHELL_TIMER_CALLS.load(Ordering::Relaxed);
     with_console(|console| {
@@ -486,6 +552,7 @@ fn print_timers() {
     }
 }
 
+#[cfg(feature = "shell")]
 fn handle_timer_start(ticks: u32, periodic: bool) {
     let result = if periodic {
         SHELL_TIMER.start_periodic(ticks, shell_timer_callback)
@@ -508,6 +575,7 @@ fn handle_timer_start(ticks: u32, periodic: bool) {
     }
 }
 
+#[cfg(feature = "shell")]
 fn handle_timer_stop() {
     match SHELL_TIMER.stop() {
         Ok(()) => with_console(|console| {
@@ -519,6 +587,7 @@ fn handle_timer_stop() {
     }
 }
 
+#[cfg(feature = "shell")]
 fn print_watchdogs() {
     let count = preempt::watchdog_count();
     with_console(|console| {
@@ -543,6 +612,7 @@ fn print_watchdogs() {
     }
 }
 
+#[cfg(feature = "shell")]
 fn handle_watchdog_register(ticks: u32) {
     match preempt::watchdog_register_current(ticks) {
         Ok(()) => with_console(|console| {
@@ -554,6 +624,7 @@ fn handle_watchdog_register(ticks: u32) {
     }
 }
 
+#[cfg(feature = "shell")]
 fn handle_watchdog_kick() {
     match preempt::watchdog_kick_current() {
         Ok(()) => with_console(|console| {
@@ -565,6 +636,7 @@ fn handle_watchdog_kick() {
     }
 }
 
+#[cfg(feature = "shell")]
 fn handle_watchdog_unregister() {
     let Some(id) = preempt::current_task() else {
         with_console(|console| {
@@ -582,12 +654,14 @@ fn handle_watchdog_unregister() {
     }
 }
 
+#[cfg(feature = "shell")]
 enum LineAction {
     Continue,
     Reboot,
     Shutdown,
 }
 
+#[cfg(feature = "shell")]
 fn handle_line(line: &[u8]) -> LineAction {
     match parse_command(line) {
         Command::Empty => LineAction::Continue,
@@ -681,15 +755,30 @@ fn handle_line(line: &[u8]) -> LineAction {
             LineAction::Continue
         }
         Command::BlackboxDump => {
+            #[cfg(feature = "blackbox")]
             print_blackbox();
+            #[cfg(not(feature = "blackbox"))]
+            with_console(|console| {
+                let _ = writeln!(console, "blackbox: feature disabled");
+            });
             LineAction::Continue
         }
         Command::BlackboxClear => {
+            #[cfg(feature = "blackbox")]
             handle_blackbox_clear();
+            #[cfg(not(feature = "blackbox"))]
+            with_console(|console| {
+                let _ = writeln!(console, "blackbox: feature disabled");
+            });
             LineAction::Continue
         }
         Command::BlackboxDemo => {
+            #[cfg(feature = "blackbox")]
             handle_blackbox_demo();
+            #[cfg(not(feature = "blackbox"))]
+            with_console(|console| {
+                let _ = writeln!(console, "blackbox: feature disabled");
+            });
             LineAction::Continue
         }
         Command::Reboot => {
@@ -717,17 +806,20 @@ fn handle_line(line: &[u8]) -> LineAction {
     }
 }
 
+#[cfg(feature = "shell")]
 fn print_prompt() {
     with_console(|console| {
         let _ = write!(console, "nano-rx> ");
     });
 }
 
+#[cfg(feature = "shell")]
 extern "C" fn task_shell(_arg: u32) -> ! {
     with_console(|console| {
         let _ = writeln!(console, "NANO-RX READY");
     });
-    if qemu_m3::robot_app::take_demo_dump_request() {
+    #[cfg(all(feature = "blackbox", feature = "robot"))]
+    if qemu_m3::blackbox_app::take_demo_dump_request() {
         with_console(|console| {
             let _ = writeln!(console, "BLACKBOX DEMO DUMP BEGIN");
         });
@@ -795,6 +887,7 @@ extern "C" fn task_worker(_arg: u32) -> ! {
     }
 }
 
+#[cfg(feature = "shell")]
 extern "C" fn task_demo_producer(_arg: u32) -> ! {
     let mut sequence = 0u32;
     loop {
@@ -816,6 +909,7 @@ extern "C" fn task_demo_producer(_arg: u32) -> ! {
     }
 }
 
+#[cfg(feature = "shell")]
 extern "C" fn task_demo_consumer(_arg: u32) -> ! {
     loop {
         let Ok(value) = DEMO_QUEUE.receive() else {
@@ -845,23 +939,32 @@ fn fail(stage: u32) -> ! {
 #[entry]
 fn main() -> ! {
     let mut core = cortex_m_arch::boot::init();
+    #[cfg(feature = "selftests")]
     let mut console = qemu_m3::boot::prepare_product(&mut core.NVIC);
-    qemu_m3::robot_app::init();
-    fault::set_safe_state_hook(qemu_m3::robot_app::on_safe_state);
+    #[cfg(not(feature = "selftests"))]
+    let _ = qemu_m3::boot::prepare_product(&mut core.NVIC);
+    #[cfg(feature = "blackbox")]
+    {
+        qemu_m3::blackbox_app::init();
+        fault::set_safe_state_hook(qemu_m3::blackbox_app::on_safe_state);
+    }
 
     timer::init(&mut core.SYST);
-    let report = qemu_m3::boot::run_selftests_quiet();
-    if !report.ready() {
-        qemu_m3::boot::fail_boot(&mut console);
+    #[cfg(feature = "selftests")]
+    {
+        let report = qemu_m3::boot::run_selftests_quiet();
+        if !report.ready() {
+            qemu_m3::boot::fail_boot(&mut console);
+        }
+        let _ = writeln!(
+            console,
+            "Boot self-tests: {} passed, {} failed ({} kernel + {} platform)",
+            report.passed(),
+            report.failed(),
+            KERNEL_CASES.len(),
+            PLATFORM_CASES.len()
+        );
     }
-    let _ = writeln!(
-        console,
-        "Boot self-tests: {} passed, {} failed ({} kernel + {} platform)",
-        report.passed(),
-        report.failed(),
-        KERNEL_CASES.len(),
-        PLATFORM_CASES.len()
-    );
     DIAGNOSTICS.reset_runtime_counters();
     timer::init(&mut core.SYST);
     core::hint::black_box(&mps2_an386::__INTERRUPTS);
@@ -869,55 +972,68 @@ fn main() -> ! {
     // Enable the receive interrupt before the scheduler starts so bytes typed
     // during startup wait in the RX queue. `init` also drains any byte that
     // arrived before RX_INTEN was set.
-    qemu_m3::uart_rx::init();
-    // SAFETY: this image defines the UART0RX handler and owns the UART0 RX
-    // interrupt line; the handler only drains UART0 into the static RX queue.
-    unsafe {
-        NVIC::unmask(Interrupt::UART0RX);
+    #[cfg(feature = "shell")]
+    {
+        qemu_m3::uart_rx::init();
+        // SAFETY: this image defines the UART0RX handler and owns the UART0 RX
+        // interrupt line; the handler only drains UART0 into the static RX queue.
+        unsafe {
+            NVIC::unmask(Interrupt::UART0RX);
+        }
     }
 
-    // SAFETY: `main` runs once; each static stack is borrowed exactly once here
-    // and moved into `preempt::spawn`, which owns it for `'static`.
-    let stack_shell: &'static mut [u32] = unsafe { &mut (*core::ptr::addr_of_mut!(STACK_SHELL)).0 };
+    #[cfg(feature = "shell")]
+    {
+        // SAFETY: `main` runs once; each static stack is borrowed exactly once
+        // here and moved into `preempt::spawn`, which owns it for `'static`.
+        let stack_shell: &'static mut [u32] =
+            unsafe { &mut (*core::ptr::addr_of_mut!(STACK_SHELL)).0 };
+        if preempt::spawn(stack_shell, task_shell, 0, SHELL_PRIORITY).is_err() {
+            fail(1);
+        }
+    }
     // SAFETY: as above, `STACK_HEARTBEAT` is borrowed once for the heartbeat task.
     let stack_heartbeat: &'static mut [u32] =
         unsafe { &mut (*core::ptr::addr_of_mut!(STACK_HEARTBEAT)).0 };
-    // SAFETY: as above, `STACK_WORKER` is borrowed once for the worker task.
-    let stack_worker: &'static mut [u32] =
-        unsafe { &mut (*core::ptr::addr_of_mut!(STACK_WORKER)).0 };
-    // SAFETY: as above, `STACK_DEMO_PRODUCER` is borrowed once for the demo producer.
-    let stack_demo_producer: &'static mut [u32] =
-        unsafe { &mut (*core::ptr::addr_of_mut!(STACK_DEMO_PRODUCER)).0 };
-    // SAFETY: as above, `STACK_DEMO_CONSUMER` is borrowed once for the demo consumer.
-    let stack_demo_consumer: &'static mut [u32] =
-        unsafe { &mut (*core::ptr::addr_of_mut!(STACK_DEMO_CONSUMER)).0 };
-    // SAFETY: as above, `STACK_ROBOT` is borrowed once for the robot task.
-    let stack_robot: &'static mut [u32] = unsafe { &mut (*core::ptr::addr_of_mut!(STACK_ROBOT)).0 };
-
-    if preempt::spawn(stack_shell, task_shell, 0, SHELL_PRIORITY).is_err() {
-        fail(1);
-    }
     if preempt::spawn(stack_heartbeat, task_heartbeat, 1, HEARTBEAT_PRIORITY).is_err() {
         fail(2);
     }
+    // SAFETY: as above, `STACK_WORKER` is borrowed once for the worker task.
+    let stack_worker: &'static mut [u32] =
+        unsafe { &mut (*core::ptr::addr_of_mut!(STACK_WORKER)).0 };
     if preempt::spawn(stack_worker, task_worker, 2, WORKER_PRIORITY).is_err() {
         fail(3);
     }
-    if preempt::spawn(stack_demo_producer, task_demo_producer, 3, DEMO_PRIORITY).is_err() {
-        fail(4);
-    }
-    if preempt::spawn(stack_demo_consumer, task_demo_consumer, 4, DEMO_PRIORITY).is_err() {
-        fail(5);
-    }
-    if preempt::spawn(
-        stack_robot,
-        qemu_m3::robot_app::robot_task,
-        5,
-        WORKER_PRIORITY,
-    )
-    .is_err()
+    #[cfg(feature = "shell")]
     {
-        fail(6);
+        // SAFETY: as above, `STACK_DEMO_PRODUCER` is borrowed once.
+        let stack_demo_producer: &'static mut [u32] =
+            unsafe { &mut (*core::ptr::addr_of_mut!(STACK_DEMO_PRODUCER)).0 };
+        // SAFETY: as above, `STACK_DEMO_CONSUMER` is borrowed once.
+        let stack_demo_consumer: &'static mut [u32] =
+            unsafe { &mut (*core::ptr::addr_of_mut!(STACK_DEMO_CONSUMER)).0 };
+        if preempt::spawn(stack_demo_producer, task_demo_producer, 3, DEMO_PRIORITY).is_err() {
+            fail(4);
+        }
+        if preempt::spawn(stack_demo_consumer, task_demo_consumer, 4, DEMO_PRIORITY).is_err() {
+            fail(5);
+        }
+    }
+    #[cfg(feature = "robot")]
+    {
+        // SAFETY: as above, `STACK_ROBOT` is borrowed once for the robot task.
+        let stack_robot: &'static mut [u32] =
+            unsafe { &mut (*core::ptr::addr_of_mut!(STACK_ROBOT)).0 };
+        if preempt::spawn(
+            stack_robot,
+            qemu_m3::robot_app::robot_task,
+            5,
+            WORKER_PRIORITY,
+        )
+        .is_err()
+        {
+            fail(6);
+        }
     }
 
     preempt::start()

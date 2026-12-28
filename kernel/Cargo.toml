@@ -4,3 +4,11 @@ version = "1.1.0"
 edition = "2021"
 license = "MIT OR Apache-2.0"
 publish = false
+
+[features]
+default = ["shell", "robot", "blackbox", "selftests"]
+shell = []
+robot = []
+blackbox = ["robot"]
+selftests = []
+usb-storage = []

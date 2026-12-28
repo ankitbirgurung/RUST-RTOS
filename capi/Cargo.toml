@@ -15,4 +15,4 @@ bench = false
 # bare-metal ARM targets. Host workspace builds see an empty crate.
 [target.'cfg(all(target_arch = "arm", target_os = "none"))'.dependencies]
 cortex-m-arch.workspace = true
-kernel.workspace = true
+kernel = { workspace = true, default-features = false }

@@ -10,6 +10,7 @@ use core::panic::PanicInfo;
 use cortex_m::peripheral::NVIC;
 use cortex_m_arch::fault::{self, FaultInfo, StackOverflowInfo, WatchdogTimeoutInfo};
 use kernel::diag::{write_boot_banner, BootIdentity, AUTHOR, KERNEL_VERSION, RELEASE_YEAR};
+#[cfg(feature = "selftests")]
 use kernel::selftest::{self, SelfTestCase, SelfTestReport};
 use mps2_an386::semihosting;
 use mps2_an386::uart::Uart0;
@@ -93,6 +94,7 @@ pub fn prepare_product(nvic: &mut NVIC) -> Uart0 {
 }
 
 /// Returns the kernel self-test cases followed by the MPS2 platform cases.
+#[cfg(feature = "selftests")]
 pub fn selftest_cases() -> impl Iterator<Item = SelfTestCase> {
     selftest::KERNEL_CASES
         .iter()
@@ -101,14 +103,17 @@ pub fn selftest_cases() -> impl Iterator<Item = SelfTestCase> {
 }
 
 /// Runs every kernel and platform self-test and prints the report.
+#[cfg(feature = "selftests")]
 pub fn run_selftests<W: Write + ?Sized>(console: &mut W) -> SelfTestReport {
     selftest::run(selftest_cases(), console)
 }
 
 /// Discards self-test progress output while still storing the summary in
 /// `DIAGNOSTICS`.
+#[cfg(feature = "selftests")]
 struct SilentConsole;
 
+#[cfg(feature = "selftests")]
 impl Write for SilentConsole {
     fn write_str(&mut self, _s: &str) -> core::fmt::Result {
         Ok(())
@@ -119,6 +124,7 @@ impl Write for SilentConsole {
 ///
 /// The report is still recorded in `DIAGNOSTICS`; the caller prints a single
 /// summary line. The product image uses this to keep boot output short.
+#[cfg(feature = "selftests")]
 pub fn run_selftests_quiet() -> SelfTestReport {
     let mut sink = SilentConsole;
     selftest::run(selftest_cases(), &mut sink)
@@ -126,6 +132,7 @@ pub fn run_selftests_quiet() -> SelfTestReport {
 
 /// Reports that required boot self-tests did not pass and exits QEMU with a
 /// nonzero status. A failed boot never enters the scheduler.
+#[cfg(feature = "selftests")]
 pub fn fail_boot(console: &mut Uart0) -> ! {
     let _ = writeln!(
         console,

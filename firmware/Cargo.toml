@@ -8,6 +8,15 @@ publish = false
 [features]
 # The QEMU firmware is built for the embedded target with `--features firmware`.
 firmware = []
+# Optional product capabilities. `shell` and `usb-storage` are deliberately
+# off by default and never depend on each other.
+default = ["robot", "blackbox", "capi", "selftests"]
+shell = ["kernel/shell"]
+usb-storage = ["kernel/usb-storage", "mps2-an386/usb-storage"]
+robot = ["kernel/robot"]
+blackbox = ["kernel/blackbox"]
+capi = ["dep:capi"]
+selftests = ["kernel/selftests", "mps2-an386/selftests"]
 
 [lib]
 name = "qemu_m3"
@@ -21,63 +30,63 @@ name = "qemu-m3"
 path = "src/bin/qemu-m3.rs"
 test = false
 bench = false
-required-features = ["firmware"]
+required-features = ["firmware", "selftests"]
 
 [[bin]]
 name = "qemu-preempt-yield"
 path = "src/bin/qemu-preempt-yield.rs"
 test = false
 bench = false
-required-features = ["firmware"]
+required-features = ["firmware", "selftests"]
 
 [[bin]]
 name = "qemu-preempt-slice"
 path = "src/bin/qemu-preempt-slice.rs"
 test = false
 bench = false
-required-features = ["firmware"]
+required-features = ["firmware", "selftests"]
 
 [[bin]]
 name = "qemu-preempt-sleep"
 path = "src/bin/qemu-preempt-sleep.rs"
 test = false
 bench = false
-required-features = ["firmware"]
+required-features = ["firmware", "selftests"]
 
 [[bin]]
 name = "qemu-preempt-overflow"
 path = "src/bin/qemu-preempt-overflow.rs"
 test = false
 bench = false
-required-features = ["firmware"]
+required-features = ["firmware", "selftests"]
 
 [[bin]]
 name = "qemu-preempt-priority"
 path = "src/bin/qemu-preempt-priority.rs"
 test = false
 bench = false
-required-features = ["firmware"]
+required-features = ["firmware", "selftests"]
 
 [[bin]]
 name = "qemu-preempt-mutex"
 path = "src/bin/qemu-preempt-mutex.rs"
 test = false
 bench = false
-required-features = ["firmware"]
+required-features = ["firmware", "selftests"]
 
 [[bin]]
 name = "qemu-preempt-queue"
 path = "src/bin/qemu-preempt-queue.rs"
 test = false
 bench = false
-required-features = ["firmware"]
+required-features = ["firmware", "selftests"]
 
 [[bin]]
 name = "qemu-preempt-isr-sleep"
 path = "src/bin/qemu-preempt-isr-sleep.rs"
 test = false
 bench = false
-required-features = ["firmware"]
+required-features = ["firmware", "selftests"]
 
 [[bin]]
 name = "nano-rx"
@@ -91,100 +100,100 @@ name = "qemu-capi"
 path = "src/bin/qemu-capi.rs"
 test = false
 bench = false
-required-features = ["firmware"]
+required-features = ["firmware", "selftests", "capi"]
 
 [[bin]]
 name = "qemu-irq-priority"
 path = "src/bin/qemu-irq-priority.rs"
 test = false
 bench = false
-required-features = ["firmware"]
+required-features = ["firmware", "selftests"]
 
 [[bin]]
 name = "qemu-async-exec"
 path = "src/bin/qemu-async-exec.rs"
 test = false
 bench = false
-required-features = ["firmware"]
+required-features = ["firmware", "selftests"]
 
 [[bin]]
 name = "qemu-events-timeouts"
 path = "src/bin/qemu-events-timeouts.rs"
 test = false
 bench = false
-required-features = ["firmware"]
+required-features = ["firmware", "selftests"]
 
 [[bin]]
 name = "qemu-timers-exit"
 path = "src/bin/qemu-timers-exit.rs"
 test = false
 bench = false
-required-features = ["firmware"]
+required-features = ["firmware", "selftests"]
 
 [[bin]]
 name = "qemu-mpu-guard"
 path = "src/bin/qemu-mpu-guard.rs"
 test = false
 bench = false
-required-features = ["firmware"]
+required-features = ["firmware", "selftests"]
 
 [[bin]]
 name = "qemu-mpu-recursion"
 path = "src/bin/qemu-mpu-recursion.rs"
 test = false
 bench = false
-required-features = ["firmware"]
+required-features = ["firmware", "selftests"]
 
 [[bin]]
 name = "qemu-mpu-local-arrays"
 path = "src/bin/qemu-mpu-local-arrays.rs"
 test = false
 bench = false
-required-features = ["firmware"]
+required-features = ["firmware", "selftests"]
 
 [[bin]]
 name = "qemu-watchdog"
 path = "src/bin/qemu-watchdog.rs"
 test = false
 bench = false
-required-features = ["firmware"]
+required-features = ["firmware", "selftests"]
 
 [[bin]]
 name = "robot_motor"
 path = "src/bin/robot_motor.rs"
 test = false
 bench = false
-required-features = ["firmware"]
+required-features = ["firmware", "selftests", "robot"]
 
 [[bin]]
 name = "qemu-safe-state"
 path = "src/bin/qemu-safe-state.rs"
 test = false
 bench = false
-required-features = ["firmware"]
+required-features = ["firmware", "selftests"]
 
 [[bin]]
 name = "qemu-robot"
 path = "src/bin/qemu-robot.rs"
 test = false
 bench = false
-required-features = ["firmware"]
+required-features = ["firmware", "selftests", "robot"]
 
 [[bin]]
 name = "qemu-blackbox"
 path = "src/bin/qemu-blackbox.rs"
 test = false
 bench = false
-required-features = ["firmware"]
+required-features = ["firmware", "selftests", "robot", "blackbox"]
 
 # The firmware targets the bare-metal MPS2 AN386 machine only; host workspace
 # builds see an empty library and do not pull in Cortex-M crates.
 [target.'cfg(all(target_arch = "arm", target_os = "none"))'.dependencies]
-capi.workspace = true
+capi = { workspace = true, optional = true }
 cortex-m.workspace = true
 cortex-m-arch.workspace = true
 # The `device` feature makes cortex-m-rt's link.x include our device.x, which
 # supplies the weak handler aliases for the 32 MPS2 external interrupts.
 cortex-m-rt = { workspace = true, features = ["device"] }
-kernel.workspace = true
-mps2-an386.workspace = true
+kernel = { workspace = true, default-features = false }
+mps2-an386 = { workspace = true, default-features = false }

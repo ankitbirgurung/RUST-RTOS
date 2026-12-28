@@ -5,6 +5,11 @@ edition = "2021"
 license = "MIT OR Apache-2.0"
 publish = false
 
+[features]
+default = []
+selftests = ["kernel/selftests"]
+usb-storage = ["kernel/usb-storage"]
+
 [lib]
 name = "mps2_an386"
 test = false
@@ -14,4 +19,4 @@ bench = false
 [target.'cfg(all(target_arch = "arm", target_os = "none"))'.dependencies]
 cortex-m.workspace = true
 cortex-m-arch.workspace = true
-kernel.workspace = true
+kernel = { workspace = true, default-features = false }
