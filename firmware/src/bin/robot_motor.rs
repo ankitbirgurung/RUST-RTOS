@@ -44,7 +44,7 @@ const TARGET_COUNTS: i32 = 300;
 const GAIN: i32 = 2;
 const WATCHDOG_TICKS: u32 = 300;
 
-#[repr(align(128))]
+#[repr(align(512))]
 struct AlignedStack([u32; 1024]);
 
 static mut STACK_CONTROL: AlignedStack = AlignedStack([0; 1024]);

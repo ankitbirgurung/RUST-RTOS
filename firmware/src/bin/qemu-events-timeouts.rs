@@ -34,7 +34,7 @@ const WATCHDOG_TICKS: u32 = 300;
 const LONG_SLEEP_TICKS: u32 = 1_000;
 const TIMER0_RELOAD: u32 = 250_000;
 
-#[repr(align(128))]
+#[repr(align(512))]
 struct AlignedStack([u32; 1024]);
 
 static mut STACK_HIGH: AlignedStack = AlignedStack([0; 1024]);

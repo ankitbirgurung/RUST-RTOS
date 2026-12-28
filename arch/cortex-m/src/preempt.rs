@@ -72,7 +72,7 @@ const IDLE_STACK_TOTAL_WORDS: usize = MPU_GUARD_WORDS + IDLE_STACK_WORDS;
 pub enum SpawnError {
     /// All task slots are occupied.
     Full,
-    /// The stack slice is too small, its base is not 128-byte aligned, or its
+    /// The stack slice is too small, its base is not 512-byte aligned, or its
     /// initial frame would leave no room for the canary and a PendSV save.
     InvalidStack,
     /// Spawning is not allowed from an urgent interrupt handler.
@@ -113,7 +113,7 @@ pub enum ExitError {
     HoldsMutex,
 }
 
-#[repr(align(128))]
+#[repr(align(512))]
 struct IdleStack([u32; IDLE_STACK_TOTAL_WORDS]);
 
 const _: () = assert!(IDLE_STACK_TOTAL_WORDS >= MIN_STACK_WORDS);
@@ -318,7 +318,7 @@ extern "C" fn idle_entry(_arg: u32) -> ! {
 /// Builds an initial task frame at the top of `stack` and registers the task.
 ///
 /// The stack is borrowed for `'static`, so the caller cannot drop, reuse, or
-/// alias it while the task may run. It must start at a 128-byte-aligned address
+/// alias it while the task may run. It must start at a 512-byte-aligned address
 /// and be at least [`MIN_STACK_WORDS`] words. The first [`MPU_GUARD_WORDS`]
 /// words are reserved as a no-access MPU stack guard, followed by the canary,
 /// the initial extended frame, one PendSV save, and the alignment slack for an
@@ -1414,7 +1414,7 @@ fn read_canary(bounds: StackBounds) -> u32 {
 
 /// Checks the outgoing context's canary and saved PSP against its stack bounds.
 ///
-/// The MPU guard catches writes into the 128-byte guard below the canary before
+/// The MPU guard catches writes into the 512-byte guard below the canary before
 /// they corrupt memory below the stack. This switch-time check remains a
 /// second line of defense: it catches deliberate canary damage, a saved PSP
 /// outside the usable bounds, or a context that somehow bypassed the guard.

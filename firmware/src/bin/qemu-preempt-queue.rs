@@ -37,7 +37,7 @@ const WATCHDOG_TICKS: u32 = 300;
 const ISR_MESSAGE: u32 = 99;
 const EXPECTED: [u32; 5] = [10, 20, 30, 40, ISR_MESSAGE];
 
-#[repr(align(128))]
+#[repr(align(512))]
 struct AlignedStack([u32; 1024]);
 
 static mut STACK_HIGH: AlignedStack = AlignedStack([0; 1024]);

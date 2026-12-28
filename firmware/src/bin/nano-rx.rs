@@ -46,7 +46,7 @@ const DEMO_CONSUMER_SLEEP_TICKS: u32 = 2;
 /// Number of messages the producer/consumer demo queue can hold.
 const DEMO_QUEUE_CAPACITY: usize = 8;
 
-#[repr(align(128))]
+#[repr(align(512))]
 struct AlignedStack([u32; 1024]);
 
 static mut STACK_SHELL: AlignedStack = AlignedStack([0; 1024]);

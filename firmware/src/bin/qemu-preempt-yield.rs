@@ -25,7 +25,7 @@ use mps2_an386::uart::with_console;
 const ITERATIONS: u32 = 8;
 const LOG_CAPACITY: usize = (ITERATIONS * 2) as usize;
 
-#[repr(align(128))]
+#[repr(align(512))]
 struct AlignedStack([u32; 1024]);
 
 static mut STACK_A: AlignedStack = AlignedStack([0; 1024]);

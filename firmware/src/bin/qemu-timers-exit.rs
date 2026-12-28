@@ -28,7 +28,7 @@ const HIGH_PRIORITY: preempt::Priority = 1;
 const LOW_PRIORITY: preempt::Priority = preempt::LOWEST_PRIORITY;
 const WATCHDOG_TICKS: u32 = 300;
 
-#[repr(align(128))]
+#[repr(align(512))]
 struct AlignedStack([u32; 1024]);
 
 static mut STACK_OLD: AlignedStack = AlignedStack([0; 1024]);

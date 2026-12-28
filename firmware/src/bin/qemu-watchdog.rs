@@ -49,7 +49,7 @@ const MARKER_DONE: u32 = 0x444F_4E45; // "DONE"
 
 const STACK_WORDS: usize = 1024;
 
-#[repr(align(128))]
+#[repr(align(512))]
 struct AlignedStack([u32; STACK_WORDS]);
 
 static mut STACK_KEEPER: AlignedStack = AlignedStack([0; STACK_WORDS]);

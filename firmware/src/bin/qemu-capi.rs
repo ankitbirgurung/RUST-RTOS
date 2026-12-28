@@ -6,7 +6,7 @@
 //! Boot self-tests, SysTick, Timer0/NVIC setup, and the final PASS/FAIL report
 //! stay in Rust. All scenario logic is written in C (`firmware/csrc/
 //! qemu_capi_demo.c`) and uses every function in `include/nano_rx.h` (ABI
-//! version 4): five C tasks are created through `nano_rx_task_create` (two on
+//! version 5): five C tasks are created through `nano_rx_task_create` (two on
 //! 1024-word stacks, one on the minimum 112-word stack with 80 usable words,
 //! one short-lived task that exits through `nano_rx_task_exit`, and one mutex
 //! holder), run by `nano_rx_start`, and exercise pre-start yield/sleep

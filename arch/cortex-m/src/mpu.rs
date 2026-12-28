@@ -1,6 +1,6 @@
 //! Cortex-M4 Memory Protection Unit setup for per-task stack guards.
 //!
-//! NANO-RX uses one 128-byte MPU region (region 0) as a no-access guard at the
+//! NANO-RX uses one 512-byte MPU region (region 0) as a no-access guard at the
 //! bottom of the running task's stack. The privileged default memory map is
 //! enabled (`PRIVDEFENA`), so all other memory keeps its normal attributes;
 //! the guard region overrides it for the active task. On each `PendSV` switch
@@ -8,14 +8,15 @@
 //! stack), and the MPU is enabled before the first task starts.
 //!
 //! A task that writes into its guard faults immediately with a `MemManage`
-//! exception (`DACCVIOL` and `MMARVALID` set, `MMFAR` equal to the guard base)
-//! before the write can corrupt memory below the stack. The 128-byte size also
+//! exception (`DACCVIOL` and `MMARVALID` set, `MMFAR` inside the guard)
+//! before the write can corrupt memory below the stack. The 512-byte size also
 //! covers a worst-case hardware exception frame (up to 108 bytes including
-//! alignment padding) when an interrupt arrives near the bottom of the usable
-//! stack, producing an `MSTKERR` stacking error inside the guard instead of
-//! writing below it. A very large local frame can still skip over the guard in
-//! one stack-pointer adjustment; the switch-time canary/bounds check remains
-//! as the after-the-fact fallback for that case.
+//! alignment padding) and local arrays up to 256 bytes plus normal compiler
+//! frame overhead, so an interrupt or a local-frame overflow near the bottom
+//! of the usable stack faults in the guard instead of writing below it. A very
+//! large local frame can still skip over the guard in one stack-pointer
+//! adjustment; the switch-time canary/bounds check remains as the
+//! after-the-fact fallback for that case.
 
 use cortex_m::asm;
 use cortex_m::peripheral::mpu::RegisterBlock;
@@ -32,12 +33,12 @@ const CTRL_PRIVDEFENA: u32 = 1 << 2;
 /// Region base address register valid bit.
 const RBAR_VALID: u32 = 1 << 4;
 
-/// Region attribute bits for a 128-byte, privileged/unprivileged no-access,
+/// Region attribute bits for a 512-byte, privileged/unprivileged no-access,
 /// execute-never guard region.
 const RASR_ENABLE: u32 = 1 << 0;
-const RASR_SIZE_128_BYTES: u32 = 6 << 1; // SIZE = log2(128) - 1 = 6
+const RASR_SIZE_512_BYTES: u32 = 8 << 1; // SIZE = log2(512) - 1 = 8
 const RASR_XN: u32 = 1 << 28;
-const GUARD_RASR: u32 = RASR_ENABLE | RASR_SIZE_128_BYTES | RASR_XN;
+const GUARD_RASR: u32 = RASR_ENABLE | RASR_SIZE_512_BYTES | RASR_XN;
 
 fn registers() -> &'static RegisterBlock {
     // SAFETY: the Cortex-M MPU register block is a fixed memory-mapped core
@@ -49,8 +50,8 @@ fn registers() -> &'static RegisterBlock {
 fn write_region(mpu: &RegisterBlock, guard: StackGuard) {
     let base = guard.low() & !(MPU_GUARD_BYTES - 1);
     // SAFETY: RNR/RBAR/RASR are writable MPU registers for the fixed region
-    // number; the guard base is 128-byte aligned and the region attributes are
-    // the fixed 128-byte no-access guard encoding.
+    // number; the guard base is 512-byte aligned and the region attributes are
+    // the fixed 512-byte no-access guard encoding.
     unsafe {
         mpu.rnr.write(GUARD_REGION);
         mpu.rbar.write(base | RBAR_VALID);
@@ -109,7 +110,7 @@ pub fn is_enabled() -> bool {
 }
 
 /// Returns the configured active guard region, or `None` when region 0 is
-/// disabled, has different attributes/size, or is not a valid 128-byte region.
+/// disabled, has different attributes/size, or is not a valid 512-byte region.
 ///
 /// This is a read-only register inspection used by the MPU guard regression
 /// image. It does not change the configured guard.

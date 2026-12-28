@@ -271,7 +271,7 @@ pub extern "C" fn nano_rx_task_create(
         return ERR_INVALID_ARGUMENT;
     }
 
-    // SAFETY: `stack` is non-NULL, 128-byte aligned, points to at least
+    // SAFETY: `stack` is non-NULL, 512-byte aligned, points to at least
     // `MIN_STACK_WORDS` words, and its address range was checked not to wrap.
     // The header requires the caller to keep the stack valid and exclusively
     // owned by the scheduler for the program lifetime, so creating one

@@ -3,7 +3,7 @@
 
 //! Real-recursion MPU stack-guard test image for QEMU MPS2 AN386.
 //!
-//! One task runs on a 128-byte-aligned static stack whose 128-byte MPU guard
+//! One task runs on a 512-byte-aligned static stack whose 512-byte MPU guard
 //! is preceded by a sentinel region below the stack. The task recurses with a
 //! small stack frame until its stack pointer is close to the top of the guard,
 //! then waits for SysTick. The hardware exception frame cannot fit between the
@@ -31,7 +31,7 @@ use mps2_an386::timer::{self, SysTickClock};
 use mps2_an386::uart::with_console;
 
 const STACK_WORDS: usize = 1024;
-const BELOW_WORDS: usize = 64;
+const BELOW_WORDS: usize = 128;
 const BELOW_SENTINEL: u32 = 0xA5A5_5A5A;
 const CFSR_MSTKERR: u32 = 1 << 4;
 
@@ -46,7 +46,7 @@ const CFSR_MSTKERR: u32 = 1 << 4;
 const STOP_WINDOW_BYTES: u32 = 64;
 const PARK_OFFSET_BYTES: u32 = 16;
 
-#[repr(C, align(128))]
+#[repr(C, align(512))]
 struct GuardedStack {
     below: [u32; BELOW_WORDS],
     stack: [u32; STACK_WORDS],
@@ -178,7 +178,7 @@ fn recurse(depth: u32) -> u32 {
     if sp > guard_high && sp - guard_high <= STOP_WINDOW_BYTES {
         // The recursive stack has reached the bottom of the usable stack.
         // Park 16 bytes above the guard so the next SysTick exception frame
-        // overlaps the guard and fails stacking with MSTKERR; with a 128-byte
+        // overlaps the guard and fails stacking with MSTKERR; with a 512-byte
         // guard no frame byte can reach memory below the guard.
         park_near_guard(guard_high);
     }
@@ -236,8 +236,8 @@ fn main() -> ! {
         }
     }
 
-    // SAFETY: `GUARDED.stack` is a 128-byte-aligned static array because the
-    // struct is `repr(C, align(128))` and `BELOW_WORDS * 4` is 256 bytes. The
+    // SAFETY: `GUARDED.stack` is a 512-byte-aligned static array because the
+    // struct is `repr(C, align(512))` and `BELOW_WORDS * 4` is 512 bytes. The
     // raw address is used only to record the expected guard and stop window
     // before the stack is moved into `spawn`.
     let stack_base = unsafe { core::ptr::addr_of_mut!(GUARDED.stack) as *mut u32 } as u32;

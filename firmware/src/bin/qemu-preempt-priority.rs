@@ -43,7 +43,7 @@ const EVENT_LOW: u8 = 3;
 
 const EVENT_CAPACITY: usize = 16;
 
-#[repr(align(128))]
+#[repr(align(512))]
 struct AlignedStack([u32; 1024]);
 
 static mut STACK_HIGH: AlignedStack = AlignedStack([0; 1024]);

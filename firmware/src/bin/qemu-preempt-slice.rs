@@ -28,7 +28,7 @@ const WATCHDOG_TICKS: u32 = 300;
 const PROBES: u32 = 4;
 const SPIN_ITERATIONS: u32 = 3_000_000;
 
-#[repr(align(128))]
+#[repr(align(512))]
 struct AlignedStack([u32; 1024]);
 
 static mut STACK_A: AlignedStack = AlignedStack([0; 1024]);
