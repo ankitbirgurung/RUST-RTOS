@@ -9,6 +9,8 @@ use std::env;
 use std::fs;
 use std::process::ExitCode;
 
+const USAGE: &str = "usage: nano-replay <blackbox-dump.txt> [--gain <n>] [--damping <n>] [--balance <n>] [--target-mm <n>] [--max-command <n>] [--timeout <ticks>]";
+
 use kernel::blackbox::{BlackBoxRecord, NO_SAFE_STATE};
 use kernel::replay::replay_records;
 use kernel::robot::{ControlSettings, MotorOutput};
@@ -377,6 +379,149 @@ fn print_timeline(dump: &Dump) {
     }
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct Overrides {
+    target_mm: Option<i32>,
+    gain: Option<i32>,
+    damping: Option<i32>,
+    balance: Option<i32>,
+    max_command: Option<i16>,
+    timeout: Option<u32>,
+}
+
+impl Overrides {
+    fn is_empty(&self) -> bool {
+        self.target_mm.is_none()
+            && self.gain.is_none()
+            && self.damping.is_none()
+            && self.balance.is_none()
+            && self.max_command.is_none()
+            && self.timeout.is_none()
+    }
+
+    fn apply(&self, recorded: ControlSettings) -> (ControlSettings, Vec<String>) {
+        let mut settings = recorded;
+        let mut changes = Vec::new();
+        if let Some(value) = self.target_mm {
+            changes.push(format!(
+                "target_mm {} -> {}",
+                settings.target_distance_mm, value
+            ));
+            settings.target_distance_mm = value;
+        }
+        if let Some(value) = self.gain {
+            changes.push(format!("gain {} -> {}", settings.gain, value));
+            settings.gain = value;
+        }
+        if let Some(value) = self.damping {
+            changes.push(format!("damping {} -> {}", settings.damping_gain, value));
+            settings.damping_gain = value;
+        }
+        if let Some(value) = self.balance {
+            changes.push(format!("balance {} -> {}", settings.balance_gain, value));
+            settings.balance_gain = value;
+        }
+        if let Some(value) = self.max_command {
+            changes.push(format!("max_command {} -> {}", settings.max_command, value));
+            settings.max_command = value;
+        }
+        if let Some(value) = self.timeout {
+            changes.push(format!(
+                "timeout {} -> {}",
+                settings.command_timeout_ticks, value
+            ));
+            settings.command_timeout_ticks = value;
+        }
+        (settings, changes)
+    }
+}
+
+struct Options {
+    path: String,
+    overrides: Overrides,
+}
+
+fn parse_options(args: &[String]) -> Result<Options, String> {
+    let mut path = None;
+    let mut overrides = Overrides::default();
+    let mut index = 0usize;
+    while index < args.len() {
+        let arg = args[index].as_str();
+        match arg {
+            "--gain" | "--damping" | "--balance" | "--target-mm" | "--max-command"
+            | "--timeout" => {
+                index += 1;
+                let value = args
+                    .get(index)
+                    .ok_or_else(|| format!("missing value for {arg}"))?;
+                match arg {
+                    "--gain" => overrides.gain = Some(parse_i32(value)?),
+                    "--damping" => overrides.damping = Some(parse_i32(value)?),
+                    "--balance" => overrides.balance = Some(parse_i32(value)?),
+                    "--target-mm" => overrides.target_mm = Some(parse_i32(value)?),
+                    "--max-command" => overrides.max_command = Some(parse_i16(value)?),
+                    "--timeout" => overrides.timeout = Some(parse_u32(value)?),
+                    _ => unreachable!(),
+                }
+            }
+            _ if arg.starts_with("--") => return Err(format!("unknown option '{arg}'\n{USAGE}")),
+            _ => {
+                if path.is_some() {
+                    return Err(format!("unexpected extra argument '{arg}'\n{USAGE}"));
+                }
+                path = Some(arg.to_owned());
+            }
+        }
+        index += 1;
+    }
+    let path = path.ok_or_else(|| USAGE.to_owned())?;
+    Ok(Options { path, overrides })
+}
+
+fn print_what_if(dump: &Dump, overrides: &Overrides) {
+    let (settings, changes) = overrides.apply(dump.settings);
+    println!(
+        "what-if settings: target_mm={} gain={} damping={} balance={} max_command={} timeout={}",
+        settings.target_distance_mm,
+        settings.gain,
+        settings.damping_gain,
+        settings.balance_gain,
+        settings.max_command,
+        settings.command_timeout_ticks
+    );
+    println!("what-if changes: {}", changes.join(", "));
+    let report = replay_records(&dump.records, settings);
+    println!(
+        "what-if replay: records={} matched={} first_difference={}",
+        report.total,
+        report.matched,
+        report.first_difference.is_some()
+    );
+    if let Some(difference) = report.first_difference {
+        println!(
+            "what-if first difference: index={} seq={} tick={} recorded_cmd=({}, {}) recorded_out=({}, {}) recorded_safe={} replayed_cmd=({}, {}) replayed_out=({}, {}) replayed_safe={}",
+            difference.index,
+            difference.sequence,
+            difference.tick,
+            difference.recorded.command.left,
+            difference.recorded.command.right,
+            difference.recorded.output.left,
+            difference.recorded.output.right,
+            safe_name(difference.recorded.safe_state),
+            difference.replayed.command.left,
+            difference.replayed.command.right,
+            difference.replayed.output.left,
+            difference.replayed.output.right,
+            safe_name(difference.replayed.safe_state)
+        );
+    } else {
+        println!("what-if: no decision differs from the recording");
+    }
+    println!(
+        "what-if note: replay uses the recorded sensor inputs only. Changing the motor outputs would change the robot's later motion, so decisions after the first difference are not a prediction of how the robot would then have moved."
+    );
+}
+
 fn print_report(dump: &Dump) {
     println!("NANO-RX black box replay");
     println!(
@@ -438,15 +583,15 @@ fn print_report(dump: &Dump) {
 }
 
 fn run(args: &[String]) -> Result<bool, String> {
-    let path = args
-        .iter()
-        .find(|arg| !arg.starts_with("--"))
-        .ok_or("usage: nano-replay <blackbox-dump.txt>")?;
-    let text =
-        fs::read_to_string(path).map_err(|error| format!("cannot read '{path}': {error}"))?;
+    let options = parse_options(args)?;
+    let text = fs::read_to_string(&options.path)
+        .map_err(|error| format!("cannot read '{}': {error}", options.path))?;
     let dump = parse_dump(&text)?;
     print_report(&dump);
     let report = replay_records(&dump.records, dump.settings);
+    if !options.overrides.is_empty() {
+        print_what_if(&dump, &options.overrides);
+    }
     Ok(report.outputs_match())
 }
 
@@ -526,5 +671,41 @@ mod tests {
         assert!(parse_dump(&text.replacen("BLACKBOX END", "", 1)).is_err());
         assert!(parse_dump(&text.replacen("count=5", "count=4", 1)).is_err());
         assert!(parse_dump("").is_err());
+    }
+
+    #[test]
+    fn parses_what_if_overrides_and_reports_first_difference() {
+        let args: Vec<String> = [
+            "dump.txt",
+            "--gain",
+            "3",
+            "--timeout",
+            "5",
+            "--max-command",
+            "400",
+        ]
+        .iter()
+        .map(|value| (*value).to_owned())
+        .collect();
+        let options = parse_options(&args).unwrap();
+        assert_eq!(options.path, "dump.txt");
+        assert!(!options.overrides.is_empty());
+        assert_eq!(options.overrides.gain, Some(3));
+        assert_eq!(options.overrides.timeout, Some(5));
+        assert_eq!(options.overrides.max_command, Some(400));
+
+        let dump = parse_dump(&sample_dump()).unwrap();
+        let (settings, changes) = options.overrides.apply(dump.settings);
+        assert_eq!(settings.gain, 3);
+        assert_eq!(settings.command_timeout_ticks, 5);
+        assert_eq!(settings.max_command, 400);
+        assert_eq!(changes.len(), 3);
+        let report = replay_records(&dump.records, settings);
+        let difference = report.first_difference.unwrap();
+        assert_eq!(difference.index, 0);
+        assert_ne!(difference.recorded.output, difference.replayed.output);
+
+        assert!(parse_options(&["dump.txt".to_owned(), "--bogus".to_owned()]).is_err());
+        assert!(parse_options(&[]).is_err());
     }
 }

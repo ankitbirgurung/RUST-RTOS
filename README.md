@@ -192,12 +192,39 @@ backspace/delete, and limits a command line to 64 bytes.
 | `timer start <ticks> [periodic]` / `timer stop` | Start a one-shot or periodic shell timer, or stop it. |
 | `watchdog` | List critical-task watchdog entries. |
 | `watchdog register <ticks>` / `kick` / `unregister` | Register the shell task, check in, or remove its watchdog entry. |
+| `blackbox` / `blackbox dump` | Dump the persistent, checksummed robot black box (header, control settings, and recorded steps). |
 | `reboot` | Request a Cortex-M system reset; the image boots back to a working prompt. |
 | `shutdown` | Exit QEMU with semihosting status 0. |
 
 The demo tasks never print to the console, so starting the demo cannot flood
 the prompt. `tasks` reports CPU usage from context-switch tick accounting at
 1 ms tick resolution.
+
+### Black box replay and what-if mode
+
+Save a shell `blackbox` dump to a file, then run the host replay tool:
+
+```powershell
+cargo run --locked -p nano-replay -- .\target\blackbox-dump.txt
+```
+
+The tool prints the recorded timeline, replays the same inputs through the
+shared deterministic controller, and checks that every replayed command, motor
+output, and safe state matches the recording.
+
+What-if mode changes control settings for the same recorded inputs:
+
+```powershell
+cargo run --locked -p nano-replay -- .\target\blackbox-dump.txt --gain 3 --timeout 10
+```
+
+It prints the first decision that differs from the recording. Supported
+overrides are `--gain`, `--damping`, `--balance`, `--target-mm`,
+`--max-command`, and `--timeout`. **What-if replay cannot predict how the robot
+would then have moved:** it deliberately replays the recorded sensor inputs
+only. A changed output would change the robot's later motion, so decisions
+after the first difference are not a trajectory prediction; only the first
+differing decision is a deterministic comparison of the control logic.
 
 ## Repository layout
 
