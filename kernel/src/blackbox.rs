@@ -19,14 +19,14 @@ use core::fmt;
 use core::mem::size_of;
 
 use crate::robot::{ControlDecision, ControlSettings, DistanceReading, MotorOutput, RobotInputs};
-use crate::safety::SafeStateReason;
+use crate::safety::{SafeStateReason, SafeStateSnapshot};
 use crate::time::Tick;
 
 /// Magic number identifying an initialized black box (`BBX1` in little-endian
 /// byte order).
 pub const BLACKBOX_MAGIC: u32 = 0x3158_4242;
 /// Format version for the black-box header and record encoding.
-pub const BLACKBOX_VERSION: u16 = 1;
+pub const BLACKBOX_VERSION: u16 = 2;
 /// Marker stored in a record when no safe state is active.
 pub const NO_SAFE_STATE: u8 = 0xFF;
 
@@ -40,11 +40,20 @@ pub const RECORD_FLAG_FAULT_REQUEST: u16 = 1 << 2;
 pub const RECORD_FLAG_SENSOR_FAULT: u16 = 1 << 3;
 /// Record flag: the controller was armed immediately before this step.
 pub const RECORD_FLAG_ARM_REQUEST: u16 = 1 << 4;
+/// Record flag: the controller was armed immediately before this step
+/// (captured in the pre-step safety state).
+pub const RECORD_FLAG_PRE_ARMED: u16 = 1 << 5;
+/// Record flag: the pre-step safety state includes a last command tick.
+pub const RECORD_FLAG_PRE_LAST_COMMAND: u16 = 1 << 6;
 
 /// Serialized bytes in one header (excluding the checksum field itself).
 pub const HEADER_CRC_BYTES: usize = 46;
 /// Serialized bytes in one record.
-pub const RECORD_CRC_BYTES: usize = 47;
+pub const RECORD_CRC_BYTES: usize = 52;
+/// Static RAM size of the black-box header in bytes.
+pub const HEADER_RAM_BYTES: usize = 52;
+/// Static RAM size of one black-box record in bytes.
+pub const RECORD_RAM_BYTES: usize = 52;
 
 /// Errors returned by black-box operations.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -139,6 +148,23 @@ impl BlackBoxFreezeReason {
         }
     }
 
+    /// Decodes a freeze reason from its stable dump name.
+    pub fn from_name(name: &str) -> Option<Self> {
+        match name {
+            "None" => Some(Self::None),
+            "EmergencyStop" => Some(Self::EmergencyStop),
+            "Fault" => Some(Self::Fault),
+            "Panic" => Some(Self::Panic),
+            "WatchdogExpiry" => Some(Self::WatchdogExpiry),
+            "Reset" => Some(Self::Reset),
+            "CommandTimeout" => Some(Self::CommandTimeout),
+            "SensorFailure" => Some(Self::SensorFailure),
+            "Crash" => Some(Self::Crash),
+            "Manual" => Some(Self::Manual),
+            _ => None,
+        }
+    }
+
     /// Returns a short stable name for dumps and the replay tool.
     pub const fn name(self) -> &'static str {
         match self {
@@ -187,8 +213,14 @@ pub struct BlackBoxRecord {
     pub output_left: i16,
     /// Motor driver output for the right wheel.
     pub output_right: i16,
-    /// Active safe-state reason, or [`NO_SAFE_STATE`].
+    /// Active safe-state reason after this step, or [`NO_SAFE_STATE`].
     pub safe_state: u8,
+    /// Safe-state reason immediately before this step, or [`NO_SAFE_STATE`].
+    pub pre_safe_state: u8,
+    /// Last accepted command tick immediately before this step.
+    ///
+    /// Only meaningful when [`RECORD_FLAG_PRE_LAST_COMMAND`] is set.
+    pub pre_last_command_tick: u32,
 }
 
 impl BlackBoxRecord {
@@ -210,6 +242,8 @@ impl BlackBoxRecord {
             output_left: 0,
             output_right: 0,
             safe_state: NO_SAFE_STATE,
+            pre_safe_state: NO_SAFE_STATE,
+            pre_last_command_tick: 0,
         }
     }
 
@@ -247,6 +281,8 @@ impl BlackBoxRecord {
             safe_state: decision
                 .safe_state
                 .map_or(NO_SAFE_STATE, SafeStateReason::as_u8),
+            pre_safe_state: NO_SAFE_STATE,
+            pre_last_command_tick: 0,
         }
     }
 
@@ -324,6 +360,73 @@ impl BlackBoxRecord {
     /// Returns whether the controller was armed immediately before this step.
     pub const fn arm_requested(&self) -> bool {
         self.flags & RECORD_FLAG_ARM_REQUEST != 0
+    }
+
+    /// Stores the complete controller safety state seen before this step.
+    pub fn set_pre_step_state(&mut self, state: SafeStateSnapshot) {
+        self.set_pre_armed(state.armed);
+        self.set_pre_safe_state(state.reason);
+        self.set_pre_last_command_tick(state.last_command_tick);
+    }
+
+    /// Returns the controller safety state seen before this step.
+    pub const fn pre_step_state(&self) -> SafeStateSnapshot {
+        SafeStateSnapshot {
+            reason: self.pre_safe_state(),
+            armed: self.pre_armed(),
+            last_command_tick: self.pre_last_command_tick(),
+        }
+    }
+
+    /// Stores whether the controller was armed immediately before this step.
+    pub fn set_pre_armed(&mut self, armed: bool) {
+        if armed {
+            self.flags |= RECORD_FLAG_PRE_ARMED;
+        } else {
+            self.flags &= !RECORD_FLAG_PRE_ARMED;
+        }
+    }
+
+    /// Returns whether the controller was armed immediately before this step.
+    pub const fn pre_armed(&self) -> bool {
+        self.flags & RECORD_FLAG_PRE_ARMED != 0
+    }
+
+    /// Stores the safe-state reason active immediately before this step.
+    pub fn set_pre_safe_state(&mut self, reason: Option<SafeStateReason>) {
+        self.pre_safe_state = reason.map_or(NO_SAFE_STATE, SafeStateReason::as_u8);
+    }
+
+    /// Returns the safe-state reason active immediately before this step.
+    pub const fn pre_safe_state(&self) -> Option<SafeStateReason> {
+        if self.pre_safe_state == NO_SAFE_STATE {
+            None
+        } else {
+            Some(SafeStateReason::from_u8(self.pre_safe_state))
+        }
+    }
+
+    /// Stores the last accepted command tick seen before this step.
+    pub fn set_pre_last_command_tick(&mut self, tick: Option<Tick>) {
+        match tick {
+            Some(tick) => {
+                self.flags |= RECORD_FLAG_PRE_LAST_COMMAND;
+                self.pre_last_command_tick = tick;
+            }
+            None => {
+                self.flags &= !RECORD_FLAG_PRE_LAST_COMMAND;
+                self.pre_last_command_tick = 0;
+            }
+        }
+    }
+
+    /// Returns the last accepted command tick seen before this step.
+    pub const fn pre_last_command_tick(&self) -> Option<Tick> {
+        if self.flags & RECORD_FLAG_PRE_LAST_COMMAND != 0 {
+            Some(self.pre_last_command_tick)
+        } else {
+            None
+        }
     }
 }
 
@@ -599,7 +702,7 @@ impl<const N: usize> BlackBox<N> {
     /// Writes a stable, line-oriented text dump of the header, settings, and
     /// all active records in chronological order.
     ///
-    /// The output starts with `BLACKBOX v1`, ends with `BLACKBOX END`, and is
+    /// The output starts with `BLACKBOX v2`, ends with `BLACKBOX END`, and is
     /// intended for the shell `blackbox` command and the host replay tool.
     pub fn write_dump<W: fmt::Write>(&self, writer: &mut W) -> fmt::Result {
         writeln!(writer, "BLACKBOX v{}", self.header.version)?;
@@ -636,27 +739,58 @@ impl<const N: usize> BlackBox<N> {
                 continue;
             };
             let safe = record.safe_state().map_or("None", SafeStateReason::name);
-            writeln!(
-                writer,
-                "record index={} seq={} tick={} lp={} ld={} lv={} rp={} rd={} rv={} dist={} flags=0x{:04X} arm={} cmd={},{} out={},{} safe={}",
-                index,
-                record.sequence,
-                record.tick,
-                record.left_position,
-                record.left_delta,
-                record.left_velocity,
-                record.right_position,
-                record.right_delta,
-                record.right_velocity,
-                record.distance_mm,
-                record.flags,
-                u8::from(record.arm_requested()),
-                record.command_left,
-                record.command_right,
-                record.output_left,
-                record.output_right,
-                safe
-            )?;
+            let pre_safe = record
+                .pre_safe_state()
+                .map_or("None", SafeStateReason::name);
+            match record.pre_last_command_tick() {
+                Some(tick) => writeln!(
+                    writer,
+                    "record index={} seq={} tick={} lp={} ld={} lv={} rp={} rd={} rv={} dist={} flags=0x{:04X} arm={} cmd={},{} out={},{} safe={} pre_armed={} pre_safe={} pre_last_cmd={}",
+                    index,
+                    record.sequence,
+                    record.tick,
+                    record.left_position,
+                    record.left_delta,
+                    record.left_velocity,
+                    record.right_position,
+                    record.right_delta,
+                    record.right_velocity,
+                    record.distance_mm,
+                    record.flags,
+                    u8::from(record.arm_requested()),
+                    record.command_left,
+                    record.command_right,
+                    record.output_left,
+                    record.output_right,
+                    safe,
+                    u8::from(record.pre_armed()),
+                    pre_safe,
+                    tick
+                )?,
+                None => writeln!(
+                    writer,
+                    "record index={} seq={} tick={} lp={} ld={} lv={} rp={} rd={} rv={} dist={} flags=0x{:04X} arm={} cmd={},{} out={},{} safe={} pre_armed={} pre_safe={} pre_last_cmd=None",
+                    index,
+                    record.sequence,
+                    record.tick,
+                    record.left_position,
+                    record.left_delta,
+                    record.left_velocity,
+                    record.right_position,
+                    record.right_delta,
+                    record.right_velocity,
+                    record.distance_mm,
+                    record.flags,
+                    u8::from(record.arm_requested()),
+                    record.command_left,
+                    record.command_right,
+                    record.output_left,
+                    record.output_right,
+                    safe,
+                    u8::from(record.pre_armed()),
+                    pre_safe
+                )?,
+            }
         }
         writeln!(writer, "BLACKBOX END")
     }
@@ -769,6 +903,8 @@ fn crc32_record(mut crc: u32, record: &BlackBoxRecord) -> u32 {
     crc = crc32_i16(crc, record.output_left);
     crc = crc32_i16(crc, record.output_right);
     crc = crc32_u8(crc, record.safe_state);
+    crc = crc32_u32(crc, record.pre_last_command_tick);
+    crc = crc32_u8(crc, record.pre_safe_state);
     crc
 }
 
@@ -794,6 +930,8 @@ mod tests {
             output_left: value as i16,
             output_right: (value + 1) as i16,
             safe_state: NO_SAFE_STATE,
+            pre_safe_state: NO_SAFE_STATE,
+            pre_last_command_tick: 0,
         }
     }
 
@@ -891,7 +1029,9 @@ mod tests {
             BlackBoxFreezeReason::Manual,
         ] {
             assert_eq!(BlackBoxFreezeReason::from_u8(reason.as_u8()), reason);
+            assert_eq!(BlackBoxFreezeReason::from_name(reason.name()), Some(reason));
         }
+        assert_eq!(BlackBoxFreezeReason::from_name("bogus"), None);
         assert_eq!(
             BlackBoxFreezeReason::from_u8(0xFE),
             BlackBoxFreezeReason::Crash
@@ -951,7 +1091,17 @@ mod tests {
             output: MotorOutput::new(150, 170),
             safe_state: None,
         };
-        let record = BlackBoxRecord::from_decision(&inputs, &decision);
+        let mut record = BlackBoxRecord::from_decision(&inputs, &decision);
+        let pre_state = SafeStateSnapshot {
+            reason: None,
+            armed: true,
+            last_command_tick: Some(5),
+        };
+        record.set_pre_step_state(pre_state);
+        assert_eq!(record.pre_step_state(), pre_state);
+        assert!(record.pre_armed());
+        assert_eq!(record.pre_safe_state(), None);
+        assert_eq!(record.pre_last_command_tick(), Some(5));
         assert_eq!(record.tick, 15);
         assert_eq!(record.command(), MotorOutput::new(150, 170));
         assert_eq!(record.output(), MotorOutput::new(150, 170));
@@ -971,7 +1121,15 @@ mod tests {
             output: MotorOutput::ZERO,
             safe_state: Some(SafeStateReason::Fault),
         };
-        let record = BlackBoxRecord::from_decision(&faulted, &decision);
+        let mut record = BlackBoxRecord::from_decision(&faulted, &decision);
+        record.set_pre_step_state(SafeStateSnapshot {
+            reason: Some(SafeStateReason::Boot),
+            armed: false,
+            last_command_tick: None,
+        });
+        assert_eq!(record.pre_safe_state(), Some(SafeStateReason::Boot));
+        assert!(!record.pre_armed());
+        assert_eq!(record.pre_last_command_tick(), None);
         assert!(record.sensor_fault());
         assert!(record.emergency_stop());
         assert!(record.fault_requested());
@@ -985,12 +1143,23 @@ mod tests {
         let mut blackbox = BlackBox::<4>::new(ControlSettings::default_settings());
         let mut first = record(7, 11);
         first.set_arm_requested(true);
+        first.set_pre_step_state(SafeStateSnapshot {
+            reason: None,
+            armed: true,
+            last_command_tick: Some(0),
+        });
         blackbox.push(first).unwrap();
-        blackbox.push(record(9, 22)).unwrap();
+        let mut second = record(9, 22);
+        second.set_pre_step_state(SafeStateSnapshot {
+            reason: Some(SafeStateReason::CommandTimeout),
+            armed: false,
+            last_command_tick: None,
+        });
+        blackbox.push(second).unwrap();
         blackbox.freeze(BlackBoxFreezeReason::SensorFailure);
         let mut dump = std::string::String::new();
         blackbox.write_dump(&mut dump).unwrap();
-        assert!(dump.starts_with("BLACKBOX v1\n"));
+        assert!(dump.starts_with("BLACKBOX v2\n"));
         assert!(dump.ends_with("BLACKBOX END\n"));
         assert!(dump.contains("count=2"));
         assert!(dump.contains("freeze_reason=SensorFailure"));
@@ -999,25 +1168,53 @@ mod tests {
         ));
         assert!(dump.contains("record index=0 seq=0 tick=7"));
         assert!(dump.contains("arm=1"));
+        assert!(dump.contains("pre_armed=1 pre_safe=None pre_last_cmd=0"));
         assert!(dump.contains("record index=1 seq=1 tick=9"));
         assert!(dump.contains("arm=0"));
         assert!(dump.contains("safe=None"));
+        assert!(dump.contains("pre_armed=0 pre_safe=CommandTimeout pre_last_cmd=None"));
     }
 
     #[test]
     fn recorder_ram_and_cpu_cost_are_bounded_and_reported() {
         let blackbox = BlackBox::<64>::new(ControlSettings::default_settings());
-        assert_eq!(blackbox.record_bytes(), 48);
-        assert_eq!(RECORD_CRC_BYTES, 47);
+        assert_eq!(blackbox.record_bytes(), RECORD_RAM_BYTES);
+        assert_eq!(RECORD_RAM_BYTES, 52);
+        assert_eq!(RECORD_CRC_BYTES, 52);
         assert_eq!(HEADER_CRC_BYTES, 46);
-        assert_eq!(blackbox.header_bytes(), 52);
+        assert_eq!(HEADER_RAM_BYTES, 52);
+        assert_eq!(blackbox.header_bytes(), HEADER_RAM_BYTES);
         assert_eq!(blackbox.header_bytes(), size_of::<BlackBoxHeader>());
-        assert_eq!(blackbox.memory_bytes(), 3124);
+        assert_eq!(blackbox.record_bytes(), size_of::<BlackBoxRecord>());
+        assert_eq!(blackbox.memory_bytes(), 3380);
         assert_eq!(blackbox.memory_bytes(), size_of::<BlackBox<64>>());
-        assert_eq!(blackbox.append_push_crc_bytes(), 46 + 47);
-        assert_eq!(blackbox.worst_case_push_crc_bytes(), 46 + 64 * 47);
-        assert_eq!(blackbox.memory_bytes(), 52 + 64 * 48);
+        assert_eq!(blackbox.append_push_crc_bytes(), 46 + 52);
+        assert_eq!(blackbox.worst_case_push_crc_bytes(), 46 + 64 * 52);
+        assert_eq!(blackbox.memory_bytes(), 52 + 64 * 52);
         // Empty-record CRC state is the CRC-32 initial value.
         assert_eq!(blackbox.records_crc(), crc32_init());
+    }
+
+    #[test]
+    fn pre_step_safety_state_is_covered_by_record_checksum() {
+        let mut blackbox = BlackBox::<4>::new(ControlSettings::default_settings());
+        let mut first = record(1, 10);
+        first.set_pre_step_state(SafeStateSnapshot {
+            reason: None,
+            armed: true,
+            last_command_tick: Some(7),
+        });
+        blackbox.push(first).unwrap();
+        assert!(blackbox.verify().is_ok());
+        let original_tick = blackbox.records[0].pre_last_command_tick;
+        blackbox.records[0].pre_last_command_tick ^= 1;
+        assert_eq!(blackbox.verify(), Err(BlackBoxError::CorruptRecords));
+        blackbox.records[0].pre_last_command_tick = original_tick;
+        let original_safe = blackbox.records[0].pre_safe_state;
+        blackbox.records[0].pre_safe_state = SafeStateReason::Fault.as_u8();
+        assert_eq!(blackbox.verify(), Err(BlackBoxError::CorruptRecords));
+        blackbox.records[0].pre_safe_state = original_safe;
+        blackbox.records[0].flags ^= RECORD_FLAG_PRE_ARMED;
+        assert_eq!(blackbox.verify(), Err(BlackBoxError::CorruptRecords));
     }
 }

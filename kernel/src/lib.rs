@@ -42,7 +42,8 @@ pub mod watchdog;
 pub use async_exec::{AsyncExecutor, AsyncTaskId, PollOutcome, WakeSet, MAX_WAKE_TASKS};
 pub use blackbox::{
     BlackBox, BlackBoxError, BlackBoxFreezeReason, BlackBoxRecord, BLACKBOX_MAGIC,
-    BLACKBOX_VERSION, HEADER_CRC_BYTES, NO_SAFE_STATE, RECORD_CRC_BYTES,
+    BLACKBOX_VERSION, HEADER_CRC_BYTES, HEADER_RAM_BYTES, NO_SAFE_STATE, RECORD_CRC_BYTES,
+    RECORD_RAM_BYTES,
 };
 pub use diag::{
     BootIdentity, Diagnostics, DiagnosticsSnapshot, ErrorCode, FaultCode, KernelError,
@@ -70,7 +71,7 @@ pub use robot::{
     ROBOT_DEFAULT_COMMAND_TIMEOUT_TICKS, ROBOT_DEFAULT_DAMPING_GAIN, ROBOT_DEFAULT_GAIN,
     ROBOT_DEFAULT_TARGET_DISTANCE_MM, ROBOT_MAX_COMMAND,
 };
-pub use safety::{SafeState, SafeStateReason};
+pub use safety::{SafeState, SafeStateReason, SafeStateSnapshot};
 pub use scheduler::Schedule;
 pub use stack::{
     stack_peak_words, StackBounds, StackCheckError, StackGuard, IDLE_TASK_ID, MIN_STACK_WORDS,

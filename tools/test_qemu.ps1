@@ -425,7 +425,7 @@ function Invoke-QemuShellTest {
             @{
                 Name = 'blackbox dump'
                 Input = "blackbox`n"
-                Pattern = '(?s)BLACKBOX v1.*header .*capacity=64.*settings target_mm=500.*record index=0.*BLACKBOX END'
+                Pattern = '(?s)BLACKBOX v2.*header .*capacity=64.*settings target_mm=500.*record index=0.*BLACKBOX END'
             },
             @{
                 Name = 'demo usage'

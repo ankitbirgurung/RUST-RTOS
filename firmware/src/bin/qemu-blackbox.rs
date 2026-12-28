@@ -88,9 +88,11 @@ fn first_boot() -> ! {
             fail(2);
         }
         let inputs = RobotInputs::from_sensors(tick, robot.sensors());
+        let pre_state = controller.safety_snapshot();
         let decision = controller.step(&inputs);
         let mut record = BlackBoxRecord::from_decision(&inputs, &decision);
         record.set_arm_requested(arm);
+        record.set_pre_step_state(pre_state);
         if blackbox.push(record).is_err() {
             fail(3);
         }
@@ -103,11 +105,13 @@ fn first_boot() -> ! {
     // output must be zero, and the recorder must freeze with SensorFailure.
     robot.inject_sensor_fault();
     let inputs = RobotInputs::from_sensors(tick, robot.sensors());
+    let pre_state = controller.safety_snapshot();
     let decision = controller.step(&inputs);
     if decision.safe_state != Some(SafeStateReason::Fault) || !decision.output.is_zero() {
         fail(4);
     }
-    let record = BlackBoxRecord::from_decision(&inputs, &decision);
+    let mut record = BlackBoxRecord::from_decision(&inputs, &decision);
+    record.set_pre_step_state(pre_state);
     if blackbox.push(record).is_err() {
         fail(5);
     }
@@ -165,7 +169,12 @@ fn second_boot() -> ! {
     }
     let records_ok = count == expected_len
         && records[0].flags & RECORD_FLAG_ARM_REQUEST != 0
+        && records[0].pre_armed()
+        && records[0].pre_safe_state() == None
+        && records[0].pre_last_command_tick() == Some(0)
         && records[1].flags & RECORD_FLAG_ARM_REQUEST == 0
+        && records[1].pre_armed()
+        && records[1].pre_last_command_tick() == Some(0)
         && records[count - 1].safe_state() == Some(SafeStateReason::Fault)
         && records[count - 1].output().is_zero();
 

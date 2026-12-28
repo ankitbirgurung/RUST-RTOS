@@ -11,7 +11,10 @@ use std::process::ExitCode;
 
 const USAGE: &str = "usage: nano-replay <blackbox-dump.txt> [--gain <n>] [--damping <n>] [--balance <n>] [--target-mm <n>] [--max-command <n>] [--timeout <ticks>]";
 
-use kernel::blackbox::{BlackBoxRecord, NO_SAFE_STATE};
+use kernel::blackbox::{
+    BlackBoxRecord, BLACKBOX_VERSION, NO_SAFE_STATE, RECORD_FLAG_PRE_ARMED,
+    RECORD_FLAG_PRE_LAST_COMMAND,
+};
 use kernel::replay::replay_records;
 use kernel::robot::{ControlSettings, MotorOutput};
 use kernel::safety::SafeStateReason;
@@ -206,6 +209,9 @@ fn parse_record(line: &str) -> Result<BlackBoxRecord, String> {
     let mut cmd = None;
     let mut out = None;
     let mut safe = None;
+    let mut pre_armed = None;
+    let mut pre_safe = None;
+    let mut pre_last_cmd = None;
     let mut seen_sequence = false;
     let mut seen_tick = false;
     let mut seen_left_position = false;
@@ -268,6 +274,15 @@ fn parse_record(line: &str) -> Result<BlackBoxRecord, String> {
             "cmd" => cmd = Some(parse_pair(value)?),
             "out" => out = Some(parse_pair(value)?),
             "safe" => safe = Some(parse_safe(value)?),
+            "pre_armed" => pre_armed = Some(parse_u8(value)?),
+            "pre_safe" => pre_safe = Some(parse_safe(value)?),
+            "pre_last_cmd" => {
+                pre_last_cmd = Some(if value == "None" {
+                    None
+                } else {
+                    Some(parse_u32(value)?)
+                });
+            }
             other => return Err(format!("unknown record field '{other}'")),
         }
     }
@@ -293,18 +308,32 @@ fn parse_record(line: &str) -> Result<BlackBoxRecord, String> {
     record.safe_state = safe
         .ok_or("record missing safe")?
         .map_or(NO_SAFE_STATE, SafeStateReason::as_u8);
-    if let Some(arm) = arm {
-        if (arm != 0) != record.arm_requested() {
-            return Err("record arm field disagrees with flags".to_owned());
-        }
+    let arm = arm.ok_or("record missing arm")?;
+    if (arm != 0) != record.arm_requested() {
+        return Err("record arm field disagrees with flags".to_owned());
     }
+    let pre_armed = pre_armed.ok_or("record missing pre_armed")?;
+    if pre_armed > 1 {
+        return Err("record pre_armed field is invalid".to_owned());
+    }
+    if (pre_armed != 0) != (record.flags & RECORD_FLAG_PRE_ARMED != 0) {
+        return Err("record pre_armed field disagrees with flags".to_owned());
+    }
+    let pre_safe = pre_safe.ok_or("record missing pre_safe")?;
+    let pre_last_cmd = pre_last_cmd.ok_or("record missing pre_last_cmd")?;
+    if pre_last_cmd.is_some() != (record.flags & RECORD_FLAG_PRE_LAST_COMMAND != 0) {
+        return Err("record pre_last_cmd field disagrees with flags".to_owned());
+    }
+    record.set_pre_armed(pre_armed != 0);
+    record.set_pre_safe_state(pre_safe);
+    record.set_pre_last_command_tick(pre_last_cmd);
     Ok(record)
 }
 
 fn parse_dump(text: &str) -> Result<Dump, String> {
     let mut lines = text.lines().map(str::trim).filter(|line| !line.is_empty());
     let first = lines.next().ok_or("empty dump")?;
-    if first != "BLACKBOX v1" {
+    if first != format!("BLACKBOX v{BLACKBOX_VERSION}") {
         return Err(format!("unexpected dump header '{first}'"));
     }
     let header = parse_header(lines.next().ok_or("missing header line")?)?;
@@ -325,7 +354,7 @@ fn parse_dump(text: &str) -> Result<Dump, String> {
     if !saw_end {
         return Err("dump is missing BLACKBOX END".to_owned());
     }
-    if header.version != 1 {
+    if header.version != BLACKBOX_VERSION {
         return Err(format!("unsupported dump version {}", header.version));
     }
     if usize::from(header.count) != records.len() {
@@ -624,10 +653,12 @@ mod tests {
             if arm {
                 assert!(controller.arm(tick));
             }
+            let pre_state = controller.safety_snapshot();
             let inputs = RobotInputs::from_sensors(tick, robot.sensors());
             let decision = controller.step(&inputs);
             let mut record = BlackBoxRecord::from_decision(&inputs, &decision);
             record.set_arm_requested(arm);
+            record.set_pre_step_state(pre_state);
             blackbox.push(record).unwrap();
             robot.apply_outputs(decision.output);
             robot.step();

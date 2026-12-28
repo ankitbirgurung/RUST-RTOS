@@ -74,16 +74,18 @@ impl ReplayReport {
 
 /// Replays `records` with `settings` and returns the first difference.
 ///
-/// Each record's inputs, arm request, and tick are replayed through a fresh
-/// boot-safe [`RobotController`] configured with `settings`. Replay stops at
-/// the first differing decision and reports how many leading records matched.
+/// The controller is seeded from the pre-step safety state stored in the oldest
+/// record, then each record's inputs and tick are replayed through the shared
+/// [`RobotController`]. This remains exact after the ring buffer has wrapped
+/// and the original arming step is no longer present. Replay stops at the first
+/// differing decision and reports how many leading records matched.
 pub fn replay_records(records: &[BlackBoxRecord], settings: ControlSettings) -> ReplayReport {
     let mut controller = RobotController::new(settings);
+    if let Some(first) = records.first() {
+        let _ = controller.restore_safety_state(first.pre_step_state());
+    }
     let mut matched = 0usize;
     for (index, record) in records.iter().enumerate() {
-        if record.arm_requested() {
-            let _ = controller.arm(record.tick);
-        }
         let inputs = record.to_inputs();
         let decision = controller.step(&inputs);
         let replayed = DecisionSnapshot {
@@ -123,11 +125,17 @@ mod tests {
     use crate::robot::{
         ControlDecision, DistanceReading, MotorOutput, RobotInputs, SimulatedTwoWheelRobot,
     };
-    use crate::safety::SafeStateReason;
+    use crate::safety::{SafeStateReason, SafeStateSnapshot};
 
-    fn record_from(inputs: &RobotInputs, decision: &ControlDecision, arm: bool) -> BlackBoxRecord {
+    fn record_from(
+        inputs: &RobotInputs,
+        decision: &ControlDecision,
+        arm: bool,
+        pre_state: SafeStateSnapshot,
+    ) -> BlackBoxRecord {
         let mut record = BlackBoxRecord::from_decision(inputs, decision);
         record.set_arm_requested(arm);
+        record.set_pre_step_state(pre_state);
         record
     }
 
@@ -142,9 +150,10 @@ mod tests {
             if arm {
                 assert!(controller.arm(tick));
             }
+            let pre_state = controller.safety_snapshot();
             let inputs = RobotInputs::from_sensors(tick, robot.sensors());
             let decision = controller.step(&inputs);
-            records.push(record_from(&inputs, &decision, arm));
+            records.push(record_from(&inputs, &decision, arm, pre_state));
             robot.apply_outputs(decision.output);
             robot.step();
             tick += 5;
@@ -231,13 +240,15 @@ mod tests {
             emergency_stop: false,
             fault: false,
         };
+        let first_pre_state = controller.safety_snapshot();
         let decision = controller.step(&inputs);
-        let first = record_from(&inputs, &decision, true);
+        let first = record_from(&inputs, &decision, true, first_pre_state);
         let mut faulted = inputs;
         faulted.tick = 5;
         faulted.fault = true;
+        let second_pre_state = controller.safety_snapshot();
         let decision = controller.step(&faulted);
-        let second = record_from(&faulted, &decision, false);
+        let second = record_from(&faulted, &decision, false, second_pre_state);
         assert_eq!(decision.safe_state, Some(SafeStateReason::Fault));
         let report = replay_records(&[first, second], settings);
         assert!(report.outputs_match());
@@ -250,5 +261,104 @@ mod tests {
         assert!(blackbox.verify().is_ok());
         assert!(blackbox.get(0).unwrap().flags & RECORD_FLAG_ARM_REQUEST != 0);
         assert!(blackbox.get(1).unwrap().flags & RECORD_FLAG_ARM_REQUEST == 0);
+    }
+
+    #[test]
+    fn wrapped_ring_replays_exactly_after_several_wraps() {
+        let settings = ControlSettings::default_settings();
+        let mut robot = SimulatedTwoWheelRobot::new(800);
+        let mut controller = RobotController::new(settings);
+        let mut blackbox = BlackBox::<4>::new(settings);
+        let mut tick = 0u32;
+        let mut outputs = std::vec::Vec::new();
+        // 20 steps wrap a capacity-4 ring five times; the oldest surviving
+        // record no longer carries the original arm request.
+        for index in 0..20 {
+            let arm = index == 0;
+            if arm {
+                assert!(controller.arm(tick));
+            }
+            let pre_state = controller.safety_snapshot();
+            let inputs = RobotInputs::from_sensors(tick, robot.sensors());
+            let decision = controller.step(&inputs);
+            outputs.push(decision.output);
+            let record = record_from(&inputs, &decision, arm, pre_state);
+            blackbox.push(record).unwrap();
+            robot.apply_outputs(decision.output);
+            robot.step();
+            tick += 5;
+        }
+        assert_eq!(blackbox.len(), 4);
+        assert_eq!(blackbox.next_sequence(), 20);
+        assert!(blackbox.verify().is_ok());
+        let oldest = blackbox.get(0).unwrap();
+        assert_eq!(oldest.sequence, 16);
+        assert!(!oldest.arm_requested());
+        assert!(oldest.pre_armed());
+        assert_eq!(oldest.pre_safe_state(), None);
+        assert_eq!(oldest.pre_last_command_tick(), Some(75));
+        assert!(outputs.iter().any(|output| !output.is_zero()));
+        assert!(outputs.windows(2).any(|pair| pair[0] != pair[1]));
+
+        let mut records = std::vec::Vec::new();
+        for index in 0..blackbox.len() {
+            records.push(*blackbox.get(index).unwrap());
+        }
+        let report = replay_records(&records, settings);
+        assert_eq!(report.total, 4);
+        assert_eq!(report.matched, 4);
+        assert!(report.outputs_match());
+    }
+
+    #[test]
+    fn wrapped_ring_seeds_a_latched_safe_state_and_last_command_tick() {
+        let settings = ControlSettings::default_settings();
+        let mut controller = RobotController::new(settings);
+        assert!(controller.arm(0));
+        let mut blackbox = BlackBox::<4>::new(settings);
+        let base = RobotInputs {
+            tick: 0,
+            left_encoder: crate::motor::EncoderSample {
+                position_counts: 0,
+                delta_counts: 0,
+                velocity_counts_per_tick: 0,
+            },
+            right_encoder: crate::motor::EncoderSample {
+                position_counts: 0,
+                delta_counts: 0,
+                velocity_counts_per_tick: 0,
+            },
+            distance: DistanceReading::valid(800),
+            emergency_stop: false,
+            fault: false,
+        };
+        // Record enough steps to wrap past the original armed step and latch
+        // CommandTimeout, so the oldest record carries both the latched reason
+        // and the old last-command tick.
+        for index in 0..8u32 {
+            let mut inputs = base;
+            inputs.tick = index * 30;
+            let pre_state = controller.safety_snapshot();
+            let decision = controller.step(&inputs);
+            let record = record_from(&inputs, &decision, index == 0, pre_state);
+            blackbox.push(record).unwrap();
+        }
+        assert_eq!(blackbox.len(), 4);
+        let oldest = blackbox.get(0).unwrap();
+        assert_eq!(oldest.sequence, 4);
+        assert_eq!(
+            oldest.pre_safe_state(),
+            Some(SafeStateReason::CommandTimeout)
+        );
+        assert_eq!(oldest.pre_last_command_tick(), Some(0));
+        assert_eq!(oldest.safe_state(), Some(SafeStateReason::CommandTimeout));
+
+        let mut records = std::vec::Vec::new();
+        for index in 0..blackbox.len() {
+            records.push(*blackbox.get(index).unwrap());
+        }
+        let report = replay_records(&records, settings);
+        assert!(report.outputs_match());
+        assert_eq!(report.matched, 4);
     }
 }

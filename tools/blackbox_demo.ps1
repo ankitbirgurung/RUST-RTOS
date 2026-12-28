@@ -216,7 +216,7 @@ try {
                 @{ Name = 'demo request'; Pattern = 'Blackbox demo:\s+injecting sensor failure' },
                 @{ Name = 'demo crash'; Pattern = 'blackbox demo crash after sensor failure' },
                 @{ Name = 'reboot banner'; Pattern = 'NANO-RX 1\.1\.0 \(2026\)' },
-                @{ Name = 'demo dump'; Pattern = '(?s)BLACKBOX DEMO DUMP BEGIN.*BLACKBOX v1.*freeze_reason=SensorFailure.*BLACKBOX END.*BLACKBOX DEMO DUMP END' }
+                @{ Name = 'demo dump'; Pattern = '(?s)BLACKBOX DEMO DUMP BEGIN.*BLACKBOX v2.*freeze_reason=SensorFailure.*BLACKBOX END.*BLACKBOX DEMO DUMP END' }
             )
             foreach ($check in $checks) {
                 if ($demoText -notmatch $check.Pattern) {
@@ -268,8 +268,8 @@ if (-not $match.Success) {
     throw 'blackbox demo output did not contain a complete dump block'
 }
 $dumpText = $match.Groups[1].Value -replace "`r`n", "`n"
-if (-not $dumpText.StartsWith('BLACKBOX v1')) {
-    throw 'captured dump does not start with BLACKBOX v1'
+if (-not $dumpText.StartsWith('BLACKBOX v2')) {
+    throw 'captured dump does not start with BLACKBOX v2'
 }
 
 $dumpDir = Split-Path -Parent $DumpPath

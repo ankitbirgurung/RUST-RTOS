@@ -191,9 +191,11 @@ pub extern "C" fn robot_task(_arg: u32) -> ! {
         }
         let sensors = robot.sensors();
         let inputs = RobotInputs::from_sensors(tick, sensors);
+        let pre_state = controller.safety_snapshot();
         let decision = controller.step(&inputs);
         let mut record = BlackBoxRecord::from_decision(&inputs, &decision);
         record.set_arm_requested(arm_next);
+        record.set_pre_step_state(pre_state);
 
         let should_freeze = with_blackbox(|blackbox| {
             if blackbox.is_frozen() {

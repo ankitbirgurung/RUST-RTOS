@@ -8,7 +8,7 @@
 //! [`ControlSettings`], and gates motor outputs through a [`SafeState`].
 
 use crate::motor::{EncoderSample, SimulatedEncoder, MOTOR_MAX_COMMAND};
-use crate::safety::{SafeState, SafeStateReason};
+use crate::safety::{SafeState, SafeStateReason, SafeStateSnapshot};
 use crate::time::Tick;
 
 /// Default distance target in millimetres.
@@ -419,6 +419,19 @@ impl RobotController {
     /// Returns whether the controller has been armed.
     pub const fn is_armed(&self) -> bool {
         self.safety.is_armed()
+    }
+
+    /// Captures the safety state immediately before a control step.
+    pub const fn safety_snapshot(&self) -> SafeStateSnapshot {
+        self.safety.snapshot()
+    }
+
+    /// Seeds the controller safety state from a recorded snapshot.
+    ///
+    /// Returns `false` without changing the controller if the snapshot is
+    /// inconsistent.
+    pub fn restore_safety_state(&mut self, snapshot: SafeStateSnapshot) -> bool {
+        self.safety.restore(snapshot)
     }
 
     /// Arms the controller from the boot/cleared state.

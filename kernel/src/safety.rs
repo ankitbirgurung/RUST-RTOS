@@ -67,6 +67,31 @@ impl SafeStateReason {
     }
 }
 
+/// Snapshot of the controller safety state immediately before a control step.
+///
+/// The snapshot records everything needed to seed deterministic replay from
+/// the oldest record still held in a wrapped ring: whether the supervisor was
+/// armed, the latched safe-state reason, and the tick of the last accepted
+/// command.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SafeStateSnapshot {
+    /// Active safe-state reason, or `None` when armed and safe.
+    pub reason: Option<SafeStateReason>,
+    /// Whether the supervisor has been armed since boot/clear.
+    pub armed: bool,
+    /// Tick of the last accepted command, if any.
+    pub last_command_tick: Option<Tick>,
+}
+
+impl SafeStateSnapshot {
+    /// Returns whether the snapshot obeys the supervisor's state invariant.
+    ///
+    /// A supervisor is armed exactly when no safe-state reason is latched.
+    pub const fn is_consistent(&self) -> bool {
+        self.reason.is_none() == self.armed
+    }
+}
+
 /// Latched motor safe-state supervisor.
 ///
 /// The supervisor starts in the safe state with reason [`SafeStateReason::Boot`].
@@ -126,6 +151,29 @@ impl SafeState {
     /// Returns the tick of the last accepted command, if any.
     pub const fn last_command_tick(&self) -> Option<Tick> {
         self.last_command_tick
+    }
+
+    /// Captures the complete safety state for black-box recording or replay.
+    pub const fn snapshot(&self) -> SafeStateSnapshot {
+        SafeStateSnapshot {
+            reason: self.reason,
+            armed: self.armed,
+            last_command_tick: self.last_command_tick,
+        }
+    }
+
+    /// Restores a previously captured safety state.
+    ///
+    /// Returns `false` without modifying the supervisor when `snapshot` is
+    /// inconsistent (for example armed while a safe-state reason is latched).
+    pub fn restore(&mut self, snapshot: SafeStateSnapshot) -> bool {
+        if !snapshot.is_consistent() {
+            return false;
+        }
+        self.reason = snapshot.reason;
+        self.armed = snapshot.armed;
+        self.last_command_tick = snapshot.last_command_tick;
+        true
     }
 
     /// Arms the motors, leaving the boot/cleared state.
@@ -322,6 +370,60 @@ mod tests {
             assert_eq!(safety.reason(), Some(reason));
             assert_eq!(safety.gate(1000), 0);
         }
+    }
+
+    #[test]
+    fn snapshot_restores_armed_latched_and_last_command_state() {
+        let mut safety = SafeState::new(25);
+        let boot = safety.snapshot();
+        assert_eq!(
+            boot,
+            SafeStateSnapshot {
+                reason: Some(SafeStateReason::Boot),
+                armed: false,
+                last_command_tick: None,
+            }
+        );
+        assert!(boot.is_consistent());
+        assert!(safety.arm(10));
+        assert!(safety.record_command(20));
+        let armed = safety.snapshot();
+        assert_eq!(
+            armed,
+            SafeStateSnapshot {
+                reason: None,
+                armed: true,
+                last_command_tick: Some(20),
+            }
+        );
+        safety.trip(SafeStateReason::Fault);
+        let latched = safety.snapshot();
+        assert_eq!(
+            latched,
+            SafeStateSnapshot {
+                reason: Some(SafeStateReason::Fault),
+                armed: false,
+                last_command_tick: Some(20),
+            }
+        );
+        assert!(latched.is_consistent());
+
+        let mut restored = SafeState::new(25);
+        assert!(restored.restore(armed));
+        assert_eq!(restored.snapshot(), armed);
+        assert_eq!(restored.gate(500), 500);
+        assert!(restored.restore(latched));
+        assert_eq!(restored.snapshot(), latched);
+        assert_eq!(restored.gate(500), 0);
+
+        let inconsistent = SafeStateSnapshot {
+            reason: Some(SafeStateReason::Fault),
+            armed: true,
+            last_command_tick: Some(20),
+        };
+        assert!(!inconsistent.is_consistent());
+        assert!(!restored.restore(inconsistent));
+        assert_eq!(restored.snapshot(), latched);
     }
 
     #[test]
