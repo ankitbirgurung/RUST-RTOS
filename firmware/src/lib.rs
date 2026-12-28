@@ -1,4 +1,4 @@
-﻿#![no_std]
+#![no_std]
 #![cfg(target_os = "none")]
 //! Shared boot support for the QEMU MPS2 AN386 firmware.
 //!
@@ -15,4 +15,3 @@ pub mod robot_app;
 pub mod uart_rx;
 #[cfg(feature = "usb-storage")]
 pub mod usb_app;
-

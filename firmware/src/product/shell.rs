@@ -1,4 +1,4 @@
-﻿//! Product shell task, command handlers, and shell-only state.
+//! Product shell task, command handlers, and shell-only state.
 #![cfg(feature = "shell")]
 
 use core::fmt::Write;
@@ -7,9 +7,9 @@ use core::sync::atomic::{AtomicU32, Ordering};
 
 use cortex_m_arch::preempt;
 use kernel::diag::{AUTHOR, BUILD_ID, DIAGNOSTICS, KERNEL_VERSION, RELEASE_YEAR};
-use kernel::shell::{parse_command, Command, DemoAction, LineEditor, LineEvent, MAX_LINE_BYTES};
 #[cfg(feature = "usb-storage")]
 use kernel::shell::UsbAction;
+use kernel::shell::{parse_command, Command, DemoAction, LineEditor, LineEvent, MAX_LINE_BYTES};
 use kernel::task::{TaskId, TaskState};
 use kernel::timer::MAX_SOFTWARE_TIMERS;
 use mps2_an386::semihosting;
@@ -1054,8 +1054,7 @@ extern "C" fn task_demo_consumer(_arg: u32) -> ! {
 pub(crate) fn spawn_shell() {
     // SAFETY: `main` runs once; each static stack is borrowed exactly once
     // here and moved into `preempt::spawn`, which owns it for `'static`.
-    let stack_shell: &'static mut [u32] =
-        unsafe { &mut (*core::ptr::addr_of_mut!(STACK_SHELL)).0 };
+    let stack_shell: &'static mut [u32] = unsafe { &mut (*core::ptr::addr_of_mut!(STACK_SHELL)).0 };
     if preempt::spawn(stack_shell, task_shell, 0, SHELL_PRIORITY).is_err() {
         crate::fail(1);
     }

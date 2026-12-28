@@ -1,4 +1,4 @@
-﻿#![no_std]
+#![no_std]
 #![no_main]
 
 //! NANO-RX v1.2 product image for QEMU MPS2 AN386.
@@ -48,7 +48,6 @@ const USB_STORAGE_PRIORITY: preempt::Priority = preempt::LOWEST_PRIORITY;
 const HEARTBEAT_SLEEP_TICKS: u32 = 250;
 const WORKER_SLEEP_TICKS: u32 = 40;
 
-
 #[repr(align(512))]
 struct AlignedStack([u32; 1024]);
 
@@ -71,7 +70,6 @@ static mut STACK_USB_STORAGE: StorageStack = StorageStack([0; STORAGE_STACK_WORD
 static HEARTBEAT_COUNT: AtomicU32 = AtomicU32::new(0);
 static WORKER_COUNT: AtomicU32 = AtomicU32::new(0);
 
-
 #[exception]
 fn SysTick() {
     let now = timer::on_systick();
@@ -91,7 +89,6 @@ fn TIMER0() {
 fn UART0RX() {
     qemu_m3::uart_rx::handle_interrupt();
 }
-
 
 extern "C" fn task_heartbeat(_arg: u32) -> ! {
     loop {
@@ -213,4 +210,3 @@ fn main() -> ! {
 
     preempt::start()
 }
-

@@ -441,6 +441,20 @@ function Invoke-QemuShellTest {
                 $failure = 'boot self-test summary did not report 12 passed, 0 failed'
             } elseif ($bootText -match '\[PASS\]') {
                 $failure = 'product boot output is not short (contains per-test lines)'
+            } elseif ([string]::IsNullOrEmpty($failure)) {
+                # The all-features build must remain alive at its prompt instead
+                # of crash-looping after boot.
+                Start-Sleep -Milliseconds 500
+                Update-QemuShellOutput -State $state
+                $promptText = $state.Output.ToString()
+                $bootBanners = [regex]::Matches($promptText, 'NANO-RX 1\.1\.0 \(2026\)').Count
+                if ($state.Process.HasExited) {
+                    $failure = 'all-features product image exited instead of staying at its prompt'
+                } elseif ($bootBanners -ne 1) {
+                    $failure = 'all-features product image rebooted instead of staying at its prompt'
+                } elseif ($promptText -match '\[PANIC\]|\[FAULT\]|STACK OVERFLOW|Stack overflow') {
+                    $failure = 'all-features product image reported a fault instead of staying at its prompt'
+                }
             }
         }
 
@@ -794,6 +808,278 @@ function Invoke-QemuShellTest {
     }
 }
 
+function Build-QemuUsbShellImage {
+    param([Parameter(Mandatory = $true)][string]$Destination)
+
+    $targetTriple = 'thumbv7em-none-eabihf'
+    Push-Location $repoRoot
+    try {
+        $previousErrorAction = $ErrorActionPreference
+        $ErrorActionPreference = 'Continue'
+        $buildOutput = @()
+        $buildExitCode = 1
+        try {
+            $buildOutput = @(& cargo build --release --locked --target $targetTriple `
+                -p qemu-m3 --no-default-features --features 'firmware,shell,usb-storage' `
+                --bin nano-rx 2>&1)
+            $buildExitCode = $LASTEXITCODE
+        }
+        finally {
+            $ErrorActionPreference = $previousErrorAction
+        }
+    }
+    finally {
+        Pop-Location
+    }
+    foreach ($line in $buildOutput) {
+        Add-QemuLogLine ([string]$line)
+    }
+    if ($buildExitCode -ne 0) {
+        throw "cargo build failed for nano-rx shell+usb-storage variant with exit code $buildExitCode"
+    }
+    $builtElf = Join-Path $repoRoot "target\$targetTriple\release\nano-rx"
+    if (-not (Test-Path -LiteralPath $builtElf)) {
+        throw "Built nano-rx shell+usb-storage ELF not found: $builtElf"
+    }
+    $destinationDir = Split-Path -Parent $Destination
+    if (-not [string]::IsNullOrWhiteSpace($destinationDir) -and -not (Test-Path -LiteralPath $destinationDir)) {
+        New-Item -ItemType Directory -Force -Path $destinationDir | Out-Null
+    }
+    Copy-Item -Force -LiteralPath $builtElf -Destination $Destination
+    return $Destination
+}
+
+function New-QemuUsbImage {
+    param([Parameter(Mandatory = $true)][string]$Directory)
+
+    if (-not (Test-Path -LiteralPath $Directory)) {
+        New-Item -ItemType Directory -Force -Path $Directory | Out-Null
+    }
+    $imagePath = Join-Path $Directory 'nano-rx-usb.img'
+    if (Test-Path -LiteralPath $imagePath) {
+        Remove-Item -Force -LiteralPath $imagePath
+    }
+    Push-Location $repoRoot
+    try {
+        $previousErrorAction = $ErrorActionPreference
+        $ErrorActionPreference = 'Continue'
+        $imageOutput = @()
+        $imageExitCode = 1
+        try {
+            $imageOutput = @(& cargo run --locked --quiet -p usb-image -- $imagePath 1024 2>&1)
+            $imageExitCode = $LASTEXITCODE
+        }
+        finally {
+            $ErrorActionPreference = $previousErrorAction
+        }
+    }
+    finally {
+        Pop-Location
+    }
+    foreach ($line in $imageOutput) {
+        Add-QemuLogLine ([string]$line)
+    }
+    if ($imageExitCode -ne 0) {
+        throw "usb-image failed with exit code $imageExitCode"
+    }
+    if (-not (Test-Path -LiteralPath $imagePath)) {
+        throw "usb-image did not create $imagePath"
+    }
+    return $imagePath
+}
+
+function Invoke-QemuUsbShellTest {
+    param(
+        [Parameter(Mandatory = $true)][string]$Elf,
+        [Parameter(Mandatory = $true)][int]$Timeout,
+        [Parameter(Mandatory = $true)][string]$WorkingDirectory
+    )
+
+    $psi = New-Object System.Diagnostics.ProcessStartInfo
+    $psi.FileName = $qemuPath
+    $psi.Arguments = @(
+        '-machine', 'mps2-an386',
+        '-cpu', 'cortex-m4',
+        '-display', 'none',
+        '-serial', 'stdio',
+        '-monitor', 'none',
+        '-semihosting-config', 'enable=on,target=native',
+        '-icount', 'shift=0,sleep=off',
+        '-kernel', ('"' + $Elf + '"')
+    ) -join ' '
+    $psi.UseShellExecute = $false
+    $psi.RedirectStandardInput = $true
+    $psi.RedirectStandardOutput = $true
+    $psi.RedirectStandardError = $true
+    $psi.CreateNoWindow = $true
+    $psi.WorkingDirectory = $WorkingDirectory
+    $psi.StandardOutputEncoding = [System.Text.Encoding]::ASCII
+    $psi.StandardErrorEncoding = [System.Text.Encoding]::ASCII
+
+    $process = New-Object System.Diagnostics.Process
+    $process.StartInfo = $psi
+    if (-not $process.Start()) {
+        throw "failed to start QEMU for $Elf"
+    }
+
+    $state = @{
+        Process   = $process
+        Output    = New-Object System.Text.StringBuilder
+        OutStream = $process.StandardOutput.BaseStream
+        ErrStream = $process.StandardError.BaseStream
+        OutBuffer = New-Object byte[] 4096
+        ErrBuffer = New-Object byte[] 4096
+        OutTask   = $null
+        ErrTask   = $null
+        OutEof    = $false
+        ErrEof    = $false
+    }
+
+    $passed = $false
+    $failure = ''
+    $overallDeadline = [DateTime]::UtcNow.AddSeconds($Timeout)
+    $remaining = {
+        param([int]$CapMs)
+        $left = [int]([Math]::Max(0, ($overallDeadline - [DateTime]::UtcNow).TotalMilliseconds))
+        return [Math]::Min($left, $CapMs)
+    }
+
+    try {
+        if (-not (Wait-QemuShellText -State $state -Pattern 'NANO-RX READY' -TimeoutMs (& $remaining 15000))) {
+            $failure = 'shell+usb-storage product image did not print NANO-RX READY before timeout'
+        } elseif (-not (Wait-QemuShellText -State $state -Pattern 'nano-rx> ' -TimeoutMs (& $remaining 5000))) {
+            $failure = 'shell+usb-storage product shell prompt missing'
+        } else {
+            $bootText = $state.Output.ToString()
+            if ($bootText -notmatch 'NANO-RX 1\.1\.0 \(2026\)') {
+                $failure = 'shell+usb-storage product boot identification missing'
+            }
+        }
+
+        $usbChecks = @(
+            @{
+                Name = 'usb insert'
+                Input = "usb insert`n"
+                Pattern = 'USB inserted:\s+mounted'
+            },
+            @{
+                Name = 'usb status mounted'
+                Input = "usb status`n"
+                Pattern = 'USB status:\s+mounted\s+cluster=\d+\s+total=\d+\s+bytes\s+free=\d+\s+bytes'
+            },
+            @{
+                Name = 'mkdir'
+                Input = "mkdir docs`n"
+                Pattern = 'Created directory\s+docs'
+            },
+            @{
+                Name = 'write'
+                Input = "write docs/a.txt hello`n"
+                Pattern = 'Wrote 5 bytes to docs/a.txt'
+            },
+            @{
+                Name = 'cat'
+                Input = "cat docs/a.txt`n"
+                Pattern = '(?s)hello\s+cat:\s+read 5 bytes'
+            },
+            @{
+                Name = 'cp'
+                Input = "cp docs/a.txt docs/b.txt`n"
+                Pattern = 'Copied 5 bytes:\s+docs/a.txt -> docs/b.txt'
+            },
+            @{
+                Name = 'cat copy'
+                Input = "cat docs/b.txt`n"
+                Pattern = '(?s)hello\s+cat:\s+read 5 bytes'
+            },
+            @{
+                Name = 'rm file'
+                Input = "rm docs/a.txt`n"
+                Pattern = 'Removed docs/a.txt'
+            },
+            @{
+                Name = 'rm copy'
+                Input = "rm docs/b.txt`n"
+                Pattern = 'Removed docs/b.txt'
+            },
+            @{
+                Name = 'rm directory'
+                Input = "rm docs`n"
+                Pattern = 'Removed docs'
+            },
+            @{
+                Name = 'reject non-8.3 name'
+                Input = "write longfilename.txt x`n"
+                Pattern = 'write failed:\s+InvalidName'
+            },
+            @{
+                Name = 'usb eject'
+                Input = "usb eject`n"
+                Pattern = 'USB ejected'
+            },
+            @{
+                Name = 'usb status ejected'
+                Input = "usb status`n"
+                Pattern = 'USB status:\s+ejected'
+            }
+        )
+
+        if ([string]::IsNullOrEmpty($failure)) {
+            foreach ($check in $usbChecks) {
+                $from = $state.Output.Length
+                Send-QemuShellText -State $state -Text $check.Input
+                if (-not (Wait-QemuShellText -State $state -Pattern $check.Pattern -TimeoutMs (& $remaining 5000) -From $from)) {
+                    $failure = "missing reply for $($check.Name) (pattern: $($check.Pattern))"
+                    break
+                }
+            }
+        }
+
+        if ([string]::IsNullOrEmpty($failure)) {
+            $from = $state.Output.Length
+            Send-QemuShellText -State $state -Text "shutdown`n"
+            $shutdownExited = $process.WaitForExit(5000)
+            Update-QemuShellOutput -State $state
+            if (-not $shutdownExited) {
+                $failure = 'shutdown did not exit QEMU within 5 s'
+            } else {
+                $shutdownText = Get-QemuShellOutputSlice -State $state -From $from
+                if ($shutdownText -notmatch 'Shutting down\.\.\.') {
+                    $failure = 'shutdown reply missing'
+                } elseif ([int]$process.ExitCode -ne 0) {
+                    $failure = "shutdown exited with code $($process.ExitCode)"
+                }
+            }
+        }
+
+        if ([string]::IsNullOrEmpty($failure)) {
+            $passed = $true
+        }
+    }
+    finally {
+        try {
+            if (-not $process.HasExited) {
+                $process.Kill()
+            }
+        } catch { }
+        try { [void]$process.WaitForExit(2000) } catch { }
+        $drainDeadline = [DateTime]::UtcNow.AddSeconds(1)
+        while ((-not $state.OutEof -or -not $state.ErrEof) -and [DateTime]::UtcNow -lt $drainDeadline) {
+            Update-QemuShellOutput -State $state
+            Start-Sleep -Milliseconds 25
+        }
+        Update-QemuShellOutput -State $state
+    }
+
+    $output = $state.Output.ToString()
+    $process.Dispose()
+    return [pscustomobject]@{
+        Passed  = $passed
+        Failure = $failure
+        Output  = $output
+    }
+}
+
 $failed = $false
 
 foreach ($image in $images) {
@@ -889,6 +1175,43 @@ $logLines.Add("status: $shellStatus")
 $logLines.Add($shellOutput.TrimEnd())
 $logLines.Add("")
 
+# USB shell test: build nano-rx with shell and usb-storage, create a fresh FAT
+# image with usb-image, then drive insert/write/cat/cp/mkdir/rm/eject.
+$usbName = 'nano-rx-shell-usb'
+$usbStatus = 'FAIL'
+$usbOutput = ''
+try {
+    $usbDir = Join-Path $repoRoot 'target\qemu-usb'
+    $usbElf = Join-Path $FirmwareDir "$usbName.elf"
+    if (-not (Test-Path -LiteralPath $usbElf)) {
+        $usbElf = Build-QemuUsbShellImage -Destination (Join-Path $usbDir "$usbName.elf")
+    }
+    $usbImage = New-QemuUsbImage -Directory $usbDir
+    Add-QemuLogLine "USB image: $usbImage"
+    $usbResult = Invoke-QemuUsbShellTest -Elf $usbElf -Timeout $TimeoutSeconds -WorkingDirectory $usbDir
+    $usbOutput = $usbResult.Output
+    if ($usbResult.Passed) {
+        $usbStatus = 'PASS'
+    } else {
+        $failed = $true
+        $usbOutput = $usbOutput.TrimEnd() + "`nERROR: " + $usbResult.Failure
+    }
+}
+catch {
+    $usbOutput = "ERROR: $($_.Exception.Message)"
+    $failed = $true
+}
+
+Write-Host "----- $usbName output (USB shell test, timeout $TimeoutSeconds s, $usbStatus) -----"
+Write-Host $usbOutput.TrimEnd()
+Write-Host "----- end $usbName output -----"
+
+$logLines.Add("===== $usbName =====")
+$logLines.Add("shell+usb-storage product test (usb-image, insert, write, cat, cp, mkdir, rm, eject, shutdown), timeout: $TimeoutSeconds s")
+$logLines.Add("status: $usbStatus")
+$logLines.Add($usbOutput.TrimEnd())
+$logLines.Add("")
+
 # One-command black-box demo: inject sensor failure, crash, reboot, dump, replay.
 $demoName = 'blackbox-demo'
 $demoStatus = 'FAIL'
@@ -932,4 +1255,4 @@ Write-Host "Saved QEMU results to $LogPath"
 if ($failed) {
     throw "one or more QEMU images failed; see $LogPath"
 }
-Write-Host "PASS all QEMU images: booted, self-tests READY, scenario PASS, and nano-rx commands/demo/blackbox clear/long-run replay/blackbox demo/reboot/shutdown passed"
+Write-Host "PASS all QEMU images: booted, self-tests READY, scenario PASS, nano-rx all-features prompt stayed up, and nano-rx commands/demo/blackbox clear/long-run replay/blackbox demo/reboot/shutdown plus shell+usb-storage insert/write/cat/cp/mkdir/rm/eject passed"
