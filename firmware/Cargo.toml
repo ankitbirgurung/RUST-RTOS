@@ -1,4 +1,4 @@
-[package]
+﻿[package]
 name = "qemu-m3"
 version = "1.1.0"
 edition = "2021"
@@ -10,11 +10,10 @@ publish = false
 firmware = []
 # Optional product capabilities. `shell` and `usb-storage` are deliberately
 # off by default and never depend on each other.
-default = ["robot", "blackbox", "capi", "selftests"]
+default = ["capi", "selftests"]
 shell = ["kernel/shell"]
 usb-storage = ["kernel/usb-storage", "mps2-an386/usb-storage"]
-robot = ["kernel/robot"]
-blackbox = ["kernel/blackbox"]
+robot = ["kernel/robot", "kernel/blackbox"]
 capi = ["dep:capi"]
 selftests = ["kernel/selftests", "mps2-an386/selftests"]
 
@@ -184,7 +183,7 @@ name = "qemu-blackbox"
 path = "src/bin/qemu-blackbox.rs"
 test = false
 bench = false
-required-features = ["firmware", "selftests", "robot", "blackbox"]
+required-features = ["firmware", "selftests", "robot"]
 
 # The firmware targets the bare-metal MPS2 AN386 machine only; host workspace
 # builds see an empty library and do not pull in Cortex-M crates.
@@ -197,3 +196,4 @@ cortex-m-arch.workspace = true
 cortex-m-rt = { workspace = true, features = ["device"] }
 kernel = { workspace = true, default-features = false }
 mps2-an386 = { workspace = true, default-features = false }
+

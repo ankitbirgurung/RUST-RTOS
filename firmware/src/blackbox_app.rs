@@ -1,6 +1,6 @@
 //! Persistent robot black box storage for the product image.
 //!
-//! This module is compiled only when the `blackbox` feature is enabled. It
+//! This module is compiled only when the `robot` feature is enabled. It
 //! owns the fixed-capacity `BlackBox<64>` in `.uninit`, the task-context
 //! mutex, the one-command demo stage marker, and the fatal safe-state hook
 //! that freezes the recorder on failures. The simulated robot task uses it

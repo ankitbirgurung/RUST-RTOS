@@ -100,10 +100,9 @@ $variants = @(
     @{ Name = 'shell'; Features = 'firmware,shell'; Bin = 'nano-rx' },
     @{ Name = 'usb-storage'; Features = 'firmware,usb-storage'; Bin = 'nano-rx' },
     @{ Name = 'robot'; Features = 'firmware,robot'; Bin = 'nano-rx' },
-    @{ Name = 'blackbox'; Features = 'firmware,robot,blackbox'; Bin = 'nano-rx' },
     @{ Name = 'selftests'; Features = 'firmware,selftests'; Bin = 'nano-rx' },
     @{ Name = 'shell+usb-storage'; Features = 'firmware,shell,usb-storage'; Bin = 'nano-rx' },
-    @{ Name = 'all'; Features = 'firmware,shell,usb-storage,robot,blackbox,capi,selftests'; Bin = 'nano-rx' },
+    @{ Name = 'all'; Features = 'firmware,shell,usb-storage,robot,capi,selftests'; Bin = 'nano-rx' },
     @{ Name = 'selftests-only'; Features = 'firmware,selftests'; Bin = 'qemu-m3' },
     @{ Name = 'capi'; Features = 'firmware,selftests,capi'; Bin = 'qemu-capi' }
 )
@@ -140,8 +139,7 @@ $allFeatureMarkers = @(
 Assert-Markers $images['core'] @() ($allFeatureMarkers + $shellFileMarkers + $safeStopMarkers)
 Assert-Markers $images['shell'] $shellMarkers (@('usb_storage_task', 'SemihostingDisk', 'robot_task', 'blackbox_app', 'kernel8blackbox', 'kernel8selftest', 'nano_rx_abi_version') + $shellFileMarkers + $safeStopMarkers)
 Assert-Markers $images['usb-storage'] $usbMarkers (@('task_shell', 'kernel5shell', 'robot_task', 'blackbox_app', 'kernel8blackbox', 'kernel8selftest', 'nano_rx_abi_version') + $shellFileMarkers + $safeStopMarkers)
-Assert-Markers $images['robot'] (@('robot_task') + $safeStopMarkers) (@('task_shell', 'kernel5shell', 'usb_storage_task', 'SemihostingDisk', 'blackbox_app', 'kernel8blackbox', 'kernel8selftest', 'nano_rx_abi_version') + $shellFileMarkers)
-Assert-Markers $images['blackbox'] (@('robot_task', 'blackbox_app', 'kernel8blackbox') + $safeStopMarkers) (@('task_shell', 'kernel5shell', 'usb_storage_task', 'SemihostingDisk', 'kernel8selftest', 'nano_rx_abi_version') + $shellFileMarkers)
+Assert-Markers $images['robot'] ($robotMarkers + $safeStopMarkers) (@('task_shell', 'kernel5shell', 'usb_storage_task', 'SemihostingDisk', 'kernel8selftest', 'nano_rx_abi_version') + $shellFileMarkers)
 Assert-Markers $images['selftests'] @('kernel8selftest') (@('task_shell', 'kernel5shell', 'usb_storage_task', 'SemihostingDisk', 'robot_task', 'blackbox_app', 'kernel8blackbox', 'nano_rx_abi_version') + $shellFileMarkers + $safeStopMarkers)
 Assert-Markers $images['shell+usb-storage'] ($shellMarkers + $usbMarkers + $shellFileMarkers) (@('robot_task', 'blackbox_app', 'kernel8blackbox', 'kernel8selftest', 'nano_rx_abi_version') + $safeStopMarkers)
 Assert-Markers $images['all'] ($shellMarkers + $usbMarkers + $shellFileMarkers + $robotMarkers + $safeStopMarkers + @('kernel8selftest')) @('nano_rx_abi_version')
@@ -155,11 +153,11 @@ foreach ($marker in @('STACK_SHELL', 'STACK_DEMO_PRODUCER', 'STACK_DEMO_CONSUMER
 }
 Assert-True (Has-Symbol (Get-Symbols -Elf $images['shell'].Elf) 'STACK_SHELL') 'shell: missing STACK_SHELL'
 Assert-True (Has-Symbol (Get-Symbols -Elf $images['robot'].Elf) 'STACK_ROBOT') 'robot: missing STACK_ROBOT'
+Assert-True (Has-Symbol (Get-Symbols -Elf $images['robot'].Elf) 'BLACKBOX') 'robot: missing BLACKBOX'
 Assert-True (Has-Symbol (Get-Symbols -Elf $images['usb-storage'].Elf) 'STACK_USB_STORAGE') 'usb-storage: missing STACK_USB_STORAGE'
-Assert-True (Has-Symbol (Get-Symbols -Elf $images['blackbox'].Elf) 'BLACKBOX') 'blackbox: missing BLACKBOX'
 
 $rows = @()
-foreach ($name in @('core', 'shell', 'usb-storage', 'robot', 'blackbox', 'selftests', 'shell+usb-storage', 'all', 'selftests-only', 'capi')) {
+foreach ($name in @('core', 'shell', 'usb-storage', 'robot', 'selftests', 'shell+usb-storage', 'all', 'selftests-only', 'capi')) {
     $image = $images[$name]
     $sections = Get-Sections -Elf $image.Elf
     $text = if ($sections.ContainsKey('.text')) { $sections['.text'] } else { [uint64]0 }
@@ -186,7 +184,7 @@ foreach ($name in @('core', 'shell', 'usb-storage', 'robot', 'blackbox', 'selfte
 # smallest product image, and each enabled feature must add its own code/RAM
 # (the usb-storage build includes the FAT layer and storage task).
 $coreRow = $rows | Where-Object { $_.Variant -eq 'core' } | Select-Object -First 1
-foreach ($name in @('shell', 'usb-storage', 'robot', 'blackbox', 'selftests', 'shell+usb-storage', 'all')) {
+foreach ($name in @('shell', 'usb-storage', 'robot', 'selftests', 'shell+usb-storage', 'all')) {
     $row = $rows | Where-Object { $_.Variant -eq $name } | Select-Object -First 1
     Assert-True ($row.Text -ge $coreRow.Text) "${name}: .text ($($row.Text)) smaller than core ($($coreRow.Text))"
     Assert-True ($row.Ram -ge $coreRow.Ram) "${name}: static RAM ($($row.Ram)) smaller than core ($($coreRow.Ram))"

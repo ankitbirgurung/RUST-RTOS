@@ -46,18 +46,18 @@ $images = @(
 
 Push-Location $repoRoot
 try {
-    # Build all QEMU firmware images for the MPS2 AN386 target with the default
-    # optional features (robot, blackbox, capi, selftests). `shell` and
-    # `usb-storage` stay off by default and are enabled explicitly for the full
-    # product image below.
-    & cargo build --release --locked --target thumbv7em-none-eabihf -p qemu-m3 --features firmware --bins
+    # Build all QEMU firmware images for the MPS2 AN386 target with the
+    # optional features previously enabled by default (robot, capi, selftests;
+    # robot includes the black box). `shell` and `usb-storage` stay off and are
+    # enabled explicitly for the full product image below.
+    & cargo build --release --locked --target thumbv7em-none-eabihf -p qemu-m3 --no-default-features --features 'firmware,robot,capi,selftests' --bins
     if ($LASTEXITCODE -ne 0) {
         throw "cargo build failed with exit code $LASTEXITCODE"
     }
 
     # Build the full product image with every optional feature enabled.
     & cargo build --release --locked --target thumbv7em-none-eabihf -p qemu-m3 `
-        --no-default-features --features 'firmware,shell,usb-storage,robot,blackbox,capi,selftests' `
+        --no-default-features --features 'firmware,shell,usb-storage,robot,capi,selftests' `
         --bin nano-rx
     if ($LASTEXITCODE -ne 0) {
         throw "cargo build failed for the full product image with exit code $LASTEXITCODE"

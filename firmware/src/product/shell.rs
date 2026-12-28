@@ -115,7 +115,7 @@ fn print_help() {
             console,
             "  errors   - show kernel errors and UART receive loss counters"
         );
-        if cfg!(feature = "blackbox") {
+        if cfg!(feature = "robot") {
             let _ = writeln!(
                 console,
                 "  blackbox - dump, clear, or demo the persistent robot black box"
@@ -264,7 +264,7 @@ fn print_errors() {
     });
 }
 
-#[cfg(all(feature = "shell", feature = "blackbox"))]
+#[cfg(all(feature = "shell", feature = "robot"))]
 fn print_blackbox() {
     let mut dumped = false;
     let locked = qemu_m3::blackbox_app::with_blackbox(|blackbox| {
@@ -283,7 +283,7 @@ fn print_blackbox() {
     }
 }
 
-#[cfg(all(feature = "shell", feature = "blackbox"))]
+#[cfg(all(feature = "shell", feature = "robot"))]
 fn handle_blackbox_clear() {
     if qemu_m3::blackbox_app::clear() {
         with_console(|console| {
@@ -296,18 +296,8 @@ fn handle_blackbox_clear() {
     }
 }
 
-#[cfg(all(feature = "shell", feature = "blackbox"))]
+#[cfg(all(feature = "shell", feature = "robot"))]
 fn handle_blackbox_demo() {
-    if !cfg!(feature = "robot") {
-        with_console(|console| {
-            let _ = writeln!(
-                console,
-                "Blackbox demo: robot feature is disabled in this build"
-            );
-        });
-        return;
-    }
-    #[cfg(feature = "robot")]
     if qemu_m3::blackbox_app::request_demo() {
         with_console(|console| {
             let _ = writeln!(
@@ -855,27 +845,27 @@ fn handle_line(line: &[u8]) -> LineAction {
             LineAction::Continue
         }
         Command::BlackboxDump => {
-            #[cfg(feature = "blackbox")]
+            #[cfg(feature = "robot")]
             print_blackbox();
-            #[cfg(not(feature = "blackbox"))]
+            #[cfg(not(feature = "robot"))]
             with_console(|console| {
                 let _ = writeln!(console, "blackbox: feature disabled");
             });
             LineAction::Continue
         }
         Command::BlackboxClear => {
-            #[cfg(feature = "blackbox")]
+            #[cfg(feature = "robot")]
             handle_blackbox_clear();
-            #[cfg(not(feature = "blackbox"))]
+            #[cfg(not(feature = "robot"))]
             with_console(|console| {
                 let _ = writeln!(console, "blackbox: feature disabled");
             });
             LineAction::Continue
         }
         Command::BlackboxDemo => {
-            #[cfg(feature = "blackbox")]
+            #[cfg(feature = "robot")]
             handle_blackbox_demo();
-            #[cfg(not(feature = "blackbox"))]
+            #[cfg(not(feature = "robot"))]
             with_console(|console| {
                 let _ = writeln!(console, "blackbox: feature disabled");
             });
@@ -963,7 +953,7 @@ extern "C" fn task_shell(_arg: u32) -> ! {
     with_console(|console| {
         let _ = writeln!(console, "NANO-RX READY");
     });
-    #[cfg(all(feature = "blackbox", feature = "robot"))]
+    #[cfg(feature = "robot")]
     if qemu_m3::blackbox_app::take_demo_dump_request() {
         with_console(|console| {
             let _ = writeln!(console, "BLACKBOX DEMO DUMP BEGIN");

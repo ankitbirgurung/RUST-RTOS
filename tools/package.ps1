@@ -88,7 +88,7 @@ $zipPath = Join-Path $OutputDir ("nano-rx-v{0}.zip" -f $version)
 Push-Location $repoRoot
 try {
     Write-Host "Building NANO-RX v$version product image with remapped paths..."
-    & cargo build --release --locked --target thumbv7em-none-eabihf -p qemu-m3 --features firmware --bin nano-rx
+    & cargo build --release --locked --target thumbv7em-none-eabihf -p qemu-m3 --no-default-features --features 'firmware,robot,capi,selftests' --bin nano-rx
     if ($LASTEXITCODE -ne 0) {
         throw "cargo build failed with exit code $LASTEXITCODE"
     }

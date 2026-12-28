@@ -1,11 +1,11 @@
-#![no_std]
+﻿#![no_std]
 #![cfg(target_os = "none")]
 //! Shared boot support for the QEMU MPS2 AN386 firmware.
 //!
 //! The library is compiled only for bare-metal targets; host workspace builds
 //! see an empty crate.
 
-#[cfg(feature = "blackbox")]
+#[cfg(feature = "robot")]
 pub mod blackbox_app;
 pub mod boot;
 pub mod preempt_test;
@@ -15,3 +15,4 @@ pub mod robot_app;
 pub mod uart_rx;
 #[cfg(feature = "usb-storage")]
 pub mod usb_app;
+

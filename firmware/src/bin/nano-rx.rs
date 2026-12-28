@@ -6,8 +6,8 @@
 //! The image is built as a small core plus optional Cargo features:
 //! `shell` (interactive UART shell, demo tasks, and shell commands),
 //! `usb-storage` (simulated USB stick and file commands), `robot` (simulated
-//! robot control task with safe motor stops), `blackbox` (persistent robot
-//! black box), `capi` (the C ABI crate), and `selftests` (boot self-tests).
+//! robot control task with safe motor stops and persistent black box), `capi`
+//! (the C ABI crate), and `selftests` (boot self-tests).
 //! `shell` and `usb-storage` are off by default and never depend on each
 //! other; disabled features compile no code, tasks, or static RAM into the
 //! image.
@@ -16,7 +16,7 @@
 mod product;
 
 use core::fmt::Write;
-#[cfg(feature = "blackbox")]
+#[cfg(feature = "robot")]
 use cortex_m_arch::fault;
 use cortex_m_arch::preempt;
 use cortex_m_rt::{entry, exception};
@@ -112,7 +112,7 @@ fn main() -> ! {
     let mut console = qemu_m3::boot::prepare_product(&mut core.NVIC);
     #[cfg(not(feature = "selftests"))]
     let _ = qemu_m3::boot::prepare_product(&mut core.NVIC);
-    #[cfg(feature = "blackbox")]
+    #[cfg(feature = "robot")]
     {
         qemu_m3::blackbox_app::init();
         fault::set_safe_state_hook(qemu_m3::blackbox_app::on_safe_state);
@@ -204,3 +204,4 @@ fn main() -> ! {
 
     preempt::start()
 }
+

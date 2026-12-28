@@ -1,22 +1,17 @@
 //! Simulated robot task for the product image.
 //!
 //! The task runs the shared deterministic controller and stops the simulated
-//! motors on every safe-state decision. With the `blackbox` feature enabled it
-//! also records every step in the persistent black box and supports the
-//! sensor-failure/crash demo; without the black box the safe-stop behavior is
-//! unchanged and no recorder storage is compiled in.
+//! motors on every safe-state decision. It also records every step in the
+//! persistent black box and supports the sensor-failure/crash demo.
 
 use cortex_m_arch::preempt;
-#[cfg(feature = "blackbox")]
 use kernel::blackbox::{BlackBoxFreezeReason, BlackBoxRecord};
 use kernel::robot::{
     ControlSettings, RobotController, RobotInputs, SimulatedTwoWheelRobot,
     ROBOT_DEFAULT_TARGET_DISTANCE_MM,
 };
-#[cfg(feature = "blackbox")]
 use kernel::safety::SafeStateReason;
 
-#[cfg(feature = "blackbox")]
 use crate::blackbox_app;
 
 /// Shared safe-stop action used by every robot build.
@@ -35,17 +30,11 @@ pub const ROBOT_CONTROL_PERIOD_TICKS: u32 = 5;
 /// Initial simulated distance to the target in millimetres.
 pub const ROBOT_INITIAL_DISTANCE_MM: i32 = 800;
 /// Normal driving steps recorded before the demo injects its sensor failure.
-#[cfg(feature = "blackbox")]
 pub const DEMO_DRIVE_STEPS: u32 = 4;
 
-/// Product robot control task: runs the shared simulated robot and stops the
-/// simulated motors on every safe-state decision.
-///
-/// With the `blackbox` feature, every control step is also recorded in the
-/// persistent black box and the sensor-failure demo is available. Without it,
-/// the task still applies the same safe-stop behavior and includes no black-box
-/// code or storage.
-#[cfg(feature = "blackbox")]
+/// Product robot control task: runs the shared simulated robot, stops the
+/// simulated motors on every safe-state decision, and records every control
+/// step in the persistent black box.
 pub extern "C" fn robot_task(_arg: u32) -> ! {
     let settings = ControlSettings::default_settings();
     let mut robot = SimulatedTwoWheelRobot::new(ROBOT_INITIAL_DISTANCE_MM);
@@ -129,41 +118,6 @@ pub extern "C" fn robot_task(_arg: u32) -> ! {
                 blackbox_app::mark_demo_crashed();
                 panic!("blackbox demo crash after sensor failure");
             }
-            let _ = preempt::sleep(1000);
-            continue;
-        }
-
-        let _ = preempt::sleep(ROBOT_CONTROL_PERIOD_TICKS);
-    }
-}
-
-/// Product robot control task without the optional black-box recorder.
-///
-/// The safe-stop path is identical: any safe-state decision or controller
-/// fault stops the simulated motors and keeps them stopped.
-#[cfg(not(feature = "blackbox"))]
-pub extern "C" fn robot_task(_arg: u32) -> ! {
-    let settings = ControlSettings::default_settings();
-    let mut robot = SimulatedTwoWheelRobot::new(ROBOT_INITIAL_DISTANCE_MM);
-    let mut controller = RobotController::new(settings);
-    let mut arm_next = true;
-
-    loop {
-        let tick = preempt::now();
-        if arm_next {
-            let _ = controller.arm(tick);
-        }
-        let sensors = robot.sensors();
-        let inputs = RobotInputs::from_sensors(tick, sensors);
-        let decision = controller.step(&inputs);
-        let should_freeze = decision.safe_state.is_some();
-
-        robot.apply_outputs(decision.output);
-        robot.step();
-        arm_next = false;
-
-        if should_freeze {
-            robot_safe_stop(&mut robot);
             let _ = preempt::sleep(1000);
             continue;
         }
