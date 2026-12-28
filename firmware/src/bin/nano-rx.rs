@@ -232,7 +232,7 @@ fn print_tasks() {
     with_console(|console| {
         let _ = write!(console, "  idle    state=Idle ");
         let _ = write_cpu_usage(console, idle_cpu, total_cpu);
-        let _ = writeln!(console);
+        let _ = writeln!(console, " switches={}", preempt::idle_switches());
     });
 }
 
