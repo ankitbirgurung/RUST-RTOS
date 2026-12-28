@@ -8,9 +8,10 @@ publish = false
 [features]
 # The QEMU firmware is built for the embedded target with `--features firmware`.
 firmware = []
-# Optional product capabilities. `shell` and `usb-storage` are deliberately
-# off by default and never depend on each other.
-default = ["capi", "selftests"]
+# Optional product capabilities. `shell`, `usb-storage`, `robot`, and `capi`
+# are deliberately off by default; `shell` and `usb-storage` never depend on
+# each other.
+default = ["selftests"]
 shell = ["kernel/shell"]
 usb-storage = ["kernel/usb-storage", "mps2-an386/usb-storage"]
 robot = ["kernel/robot", "kernel/blackbox"]
