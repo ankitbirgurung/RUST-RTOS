@@ -215,6 +215,8 @@ pub enum Command<'a> {
     WatchdogKick,
     /// Remove the shell task's watchdog entry.
     WatchdogUnregister,
+    /// Dump the persistent robot black box.
+    BlackboxDump,
     /// Unrecognized command text, trimmed of surrounding spaces and tabs.
     Unknown(&'a [u8]),
 }
@@ -242,6 +244,7 @@ pub fn parse_command(line: &[u8]) -> Command<'_> {
         b"events" => Command::Events,
         b"timers" => Command::Timers,
         b"watchdog" => Command::Watchdog,
+        b"blackbox" | b"blackbox dump" => Command::BlackboxDump,
         other => parse_extended_command(other),
     }
 }
@@ -632,6 +635,13 @@ mod tests {
         assert_eq!(
             parse_command(b"watchdog bogus"),
             Command::Unknown(b"watchdog bogus")
+        );
+
+        assert_eq!(parse_command(b"blackbox"), Command::BlackboxDump);
+        assert_eq!(parse_command(b"  blackbox dump\t"), Command::BlackboxDump);
+        assert_eq!(
+            parse_command(b"blackbox bogus"),
+            Command::Unknown(b"blackbox bogus")
         );
     }
 }

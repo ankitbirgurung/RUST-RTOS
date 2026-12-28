@@ -1,0 +1,13 @@
+[package]
+name = "nano-replay"
+version = "1.0.0"
+edition = "2021"
+license = "MIT OR Apache-2.0"
+publish = false
+
+[[bin]]
+name = "nano-replay"
+path = "src/main.rs"
+
+[dependencies]
+kernel = { workspace = true }

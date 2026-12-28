@@ -7,6 +7,7 @@ members = [
     "firmware",
     "capi",
     "tests/runtime",
+    "tools/replay",
 ]
 
 [workspace.dependencies]

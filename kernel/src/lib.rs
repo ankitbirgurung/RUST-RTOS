@@ -27,6 +27,7 @@ pub mod notification;
 pub mod platform;
 pub mod preempt;
 pub mod queue;
+pub mod replay;
 pub mod robot;
 pub mod safety;
 pub mod scheduler;
@@ -61,6 +62,7 @@ pub use notification::IrqSignal;
 pub use platform::Platform;
 pub use preempt::{PreemptScheduler, TaskExitError, TaskInfo};
 pub use queue::{MessageQueue, QueueError, ReceiveOutcome, SendOutcome, MAX_QUEUE_WAITERS};
+pub use replay::{replay_records, DecisionSnapshot, ReplayDifference, ReplayReport};
 pub use robot::{
     ControlDecision, ControlSettings, DistanceReading, DistanceSensorDriver, EncoderDriver,
     MotorDriver, MotorOutput, RobotController, RobotInputs, RobotSensors, SimulatedDistanceSensor,

@@ -11,7 +11,8 @@
 //! the shell task blocks on that queue and edits one command line with no
 //! heap. The shell handles `help`, `version`, `uptime`, `tasks`, `errors`,
 //! `demo start|stop|status`, `events`/`event`, `timers`/`timer`, `watchdog`,
-//! `reboot`, and `shutdown`, and stays running until the user shuts it down.
+//! `blackbox`, `reboot`, and `shutdown`, and stays running until the user shuts
+//! it down.
 
 use core::fmt::Write;
 use core::sync::atomic::{AtomicBool, AtomicU32, Ordering};
@@ -139,6 +140,7 @@ fn print_help() {
             console,
             "  errors   - show kernel errors and UART receive loss counters"
         );
+        let _ = writeln!(console, "  blackbox - dump the persistent robot black box");
         let _ = writeln!(console, "  reboot   - reset the system and boot again");
         let _ = writeln!(
             console,
@@ -265,6 +267,24 @@ fn print_errors() {
             dropped, overrun, queued
         );
     });
+}
+
+fn print_blackbox() {
+    let mut dumped = false;
+    let locked = qemu_m3::robot_app::with_blackbox(|blackbox| {
+        with_console(|console| {
+            dumped = blackbox.write_dump(console).is_ok();
+        });
+    });
+    if locked.is_none() {
+        with_console(|console| {
+            let _ = writeln!(console, "blackbox: busy");
+        });
+    } else if !dumped {
+        with_console(|console| {
+            let _ = writeln!(console, "blackbox: dump failed");
+        });
+    }
 }
 
 struct DemoSnapshot {
@@ -625,6 +645,10 @@ fn handle_line(line: &[u8]) -> LineAction {
         }
         Command::WatchdogUnregister => {
             handle_watchdog_unregister();
+            LineAction::Continue
+        }
+        Command::BlackboxDump => {
+            print_blackbox();
             LineAction::Continue
         }
         Command::Reboot => {

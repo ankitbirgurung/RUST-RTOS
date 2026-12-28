@@ -596,6 +596,71 @@ impl<const N: usize> BlackBox<N> {
         HEADER_CRC_BYTES + RECORD_CRC_BYTES
     }
 
+    /// Writes a stable, line-oriented text dump of the header, settings, and
+    /// all active records in chronological order.
+    ///
+    /// The output starts with `BLACKBOX v1`, ends with `BLACKBOX END`, and is
+    /// intended for the shell `blackbox` command and the host replay tool.
+    pub fn write_dump<W: fmt::Write>(&self, writer: &mut W) -> fmt::Result {
+        writeln!(writer, "BLACKBOX v{}", self.header.version)?;
+        writeln!(
+            writer,
+            "header magic=0x{:08X} version={} record_size={} capacity={} count={} head={} next_sequence={} frozen={} freeze_reason={} checksum=0x{:08X} records_crc=0x{:08X} memory_bytes={} header_bytes={} record_bytes={}",
+            self.header.magic,
+            self.header.version,
+            self.header.record_size,
+            self.header.capacity,
+            self.header.count,
+            self.header.head,
+            self.header.next_sequence,
+            self.header.frozen,
+            self.freeze_reason().name(),
+            self.header.checksum,
+            self.header.records_crc,
+            self.memory_bytes(),
+            self.header_bytes(),
+            self.record_bytes()
+        )?;
+        writeln!(
+            writer,
+            "settings target_mm={} gain={} damping={} balance={} max_command={} timeout={}",
+            self.header.settings.target_distance_mm,
+            self.header.settings.gain,
+            self.header.settings.damping_gain,
+            self.header.settings.balance_gain,
+            self.header.settings.max_command,
+            self.header.settings.command_timeout_ticks
+        )?;
+        for index in 0..self.len() {
+            let Some(record) = self.get(index) else {
+                continue;
+            };
+            let safe = record.safe_state().map_or("None", SafeStateReason::name);
+            writeln!(
+                writer,
+                "record index={} seq={} tick={} lp={} ld={} lv={} rp={} rd={} rv={} dist={} flags=0x{:04X} arm={} cmd={},{} out={},{} safe={}",
+                index,
+                record.sequence,
+                record.tick,
+                record.left_position,
+                record.left_delta,
+                record.left_velocity,
+                record.right_position,
+                record.right_delta,
+                record.right_velocity,
+                record.distance_mm,
+                record.flags,
+                u8::from(record.arm_requested()),
+                record.command_left,
+                record.command_right,
+                record.output_left,
+                record.output_right,
+                safe
+            )?;
+        }
+        writeln!(writer, "BLACKBOX END")
+    }
+
     fn compute_records_crc(&self) -> u32 {
         let mut crc = crc32_init();
         let count = usize::from(self.header.count);
@@ -913,6 +978,30 @@ mod tests {
         assert!(!record.distance_valid());
         assert_eq!(record.safe_state(), Some(SafeStateReason::Fault));
         assert_eq!(record.to_inputs(), faulted);
+    }
+
+    #[test]
+    fn dump_is_stable_and_complete() {
+        let mut blackbox = BlackBox::<4>::new(ControlSettings::default_settings());
+        let mut first = record(7, 11);
+        first.set_arm_requested(true);
+        blackbox.push(first).unwrap();
+        blackbox.push(record(9, 22)).unwrap();
+        blackbox.freeze(BlackBoxFreezeReason::SensorFailure);
+        let mut dump = std::string::String::new();
+        blackbox.write_dump(&mut dump).unwrap();
+        assert!(dump.starts_with("BLACKBOX v1\n"));
+        assert!(dump.ends_with("BLACKBOX END\n"));
+        assert!(dump.contains("count=2"));
+        assert!(dump.contains("freeze_reason=SensorFailure"));
+        assert!(dump.contains(
+            "settings target_mm=500 gain=2 damping=1 balance=1 max_command=1000 timeout=25"
+        ));
+        assert!(dump.contains("record index=0 seq=0 tick=7"));
+        assert!(dump.contains("arm=1"));
+        assert!(dump.contains("record index=1 seq=1 tick=9"));
+        assert!(dump.contains("arm=0"));
+        assert!(dump.contains("safe=None"));
     }
 
     #[test]

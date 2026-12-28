@@ -122,7 +122,8 @@ $images = @(
     @{ Name = 'qemu-watchdog'; Marker = 'QEMU-WATCHDOG RESULT: PASS' },
     @{ Name = 'robot_motor'; Marker = 'ROBOT-MOTOR RESULT: PASS' },
     @{ Name = 'qemu-safe-state'; Marker = 'QEMU-SAFE-STATE RESULT: PASS' },
-    @{ Name = 'qemu-robot'; Marker = 'QEMU-ROBOT RESULT: PASS' }
+    @{ Name = 'qemu-robot'; Marker = 'QEMU-ROBOT RESULT: PASS' },
+    @{ Name = 'qemu-blackbox'; Marker = 'QEMU-BLACKBOX RESULT: PASS' }
 )
 
 # Runs the MPS2 firmware under QEMU and captures combined stdout/stderr plus
@@ -408,7 +409,7 @@ function Invoke-QemuShellTest {
             @{
                 Name = 'help via backspace edit'
                 Input = ('helx' + [char]8 + 'p' + "`n")
-                Pattern = '(?s)Commands:.*help\s+- show this command list.*version\s+- show product.*demo\s+- demo start\|stop\|status.*events\s+- event.*timers\s+- timer.*watchdog\s+- show entries.*reboot\s+- reset.*shutdown\s+- exit QEMU'
+                Pattern = '(?s)Commands:.*help\s+- show this command list.*version\s+- show product.*demo\s+- demo start\|stop\|status.*events\s+- event.*timers\s+- timer.*watchdog\s+- show entries.*blackbox\s+- dump.*reboot\s+- reset.*shutdown\s+- exit QEMU'
             },
             @{
                 Name = 'version'
@@ -419,6 +420,11 @@ function Invoke-QemuShellTest {
                 Name = 'errors'
                 Input = "errors`n"
                 Pattern = '(?s)Kernel errors:\s+count=0.*last error:\s+none.*last fault:\s+none.*UART RX:\s+dropped=0\s+overrun=0'
+            },
+            @{
+                Name = 'blackbox dump'
+                Input = "blackbox`n"
+                Pattern = '(?s)BLACKBOX v1.*header .*capacity=64.*settings target_mm=500.*record index=0.*BLACKBOX END'
             },
             @{
                 Name = 'demo usage'

@@ -1,0 +1,530 @@
+//! Host replay and timeline tool for NANO-RX black-box dumps.
+//!
+//! The tool parses the line-oriented text dump produced by the firmware
+//! `blackbox` shell command, prints the recorded timeline, replays the same
+//! inputs through the shared deterministic robot controller, and checks that
+//! every replayed command, motor output, and safe state matches the recording.
+
+use std::env;
+use std::fs;
+use std::process::ExitCode;
+
+use kernel::blackbox::{BlackBoxRecord, NO_SAFE_STATE};
+use kernel::replay::replay_records;
+use kernel::robot::{ControlSettings, MotorOutput};
+use kernel::safety::SafeStateReason;
+
+#[derive(Debug)]
+struct DumpHeader {
+    magic: u32,
+    version: u16,
+    record_size: u16,
+    capacity: u16,
+    count: u16,
+    head: u16,
+    next_sequence: u32,
+    frozen: u8,
+    freeze_reason: String,
+    checksum: u32,
+    records_crc: u32,
+    memory_bytes: usize,
+    header_bytes: usize,
+    record_bytes: usize,
+}
+
+#[derive(Debug)]
+struct Dump {
+    header: DumpHeader,
+    settings: ControlSettings,
+    records: Vec<BlackBoxRecord>,
+}
+
+fn parse_number<T: TryFrom<u64>>(value: &str) -> Result<T, String> {
+    let parsed = if let Some(hex) = value
+        .strip_prefix("0x")
+        .or_else(|| value.strip_prefix("0X"))
+    {
+        u64::from_str_radix(hex, 16)
+    } else {
+        value.parse::<u64>()
+    }
+    .map_err(|_| format!("invalid number '{value}'"))?;
+    T::try_from(parsed).map_err(|_| format!("number '{value}' out of range"))
+}
+
+fn parse_i16(value: &str) -> Result<i16, String> {
+    value
+        .parse::<i16>()
+        .map_err(|_| format!("invalid i16 '{value}'"))
+}
+
+fn parse_i32(value: &str) -> Result<i32, String> {
+    value
+        .parse::<i32>()
+        .map_err(|_| format!("invalid i32 '{value}'"))
+}
+
+fn parse_u16(value: &str) -> Result<u16, String> {
+    parse_number(value)
+}
+
+fn parse_u32(value: &str) -> Result<u32, String> {
+    parse_number(value)
+}
+
+fn parse_u8(value: &str) -> Result<u8, String> {
+    parse_number(value)
+}
+
+fn parse_pair(value: &str) -> Result<MotorOutput, String> {
+    let (left, right) = value
+        .split_once(',')
+        .ok_or_else(|| format!("expected left,right pair, got '{value}'"))?;
+    Ok(MotorOutput::new(parse_i16(left)?, parse_i16(right)?))
+}
+
+fn parse_safe(value: &str) -> Result<Option<SafeStateReason>, String> {
+    match value {
+        "None" => Ok(None),
+        "Boot" => Ok(Some(SafeStateReason::Boot)),
+        "EmergencyStop" => Ok(Some(SafeStateReason::EmergencyStop)),
+        "Fault" => Ok(Some(SafeStateReason::Fault)),
+        "Panic" => Ok(Some(SafeStateReason::Panic)),
+        "WatchdogExpiry" => Ok(Some(SafeStateReason::WatchdogExpiry)),
+        "Reset" => Ok(Some(SafeStateReason::Reset)),
+        "CommandTimeout" => Ok(Some(SafeStateReason::CommandTimeout)),
+        other => Err(format!("unknown safe state '{other}'")),
+    }
+}
+
+fn parse_header(line: &str) -> Result<DumpHeader, String> {
+    let mut magic = None;
+    let mut version = None;
+    let mut record_size = None;
+    let mut capacity = None;
+    let mut count = None;
+    let mut head = None;
+    let mut next_sequence = None;
+    let mut frozen = None;
+    let mut freeze_reason = None;
+    let mut checksum = None;
+    let mut records_crc = None;
+    let mut memory_bytes = None;
+    let mut header_bytes = None;
+    let mut record_bytes = None;
+    for token in line.split_whitespace().skip(1) {
+        let (key, value) = token
+            .split_once('=')
+            .ok_or_else(|| format!("malformed header token '{token}'"))?;
+        match key {
+            "magic" => magic = Some(parse_u32(value)?),
+            "version" => version = Some(parse_u16(value)?),
+            "record_size" => record_size = Some(parse_u16(value)?),
+            "capacity" => capacity = Some(parse_u16(value)?),
+            "count" => count = Some(parse_u16(value)?),
+            "head" => head = Some(parse_u16(value)?),
+            "next_sequence" => next_sequence = Some(parse_u32(value)?),
+            "frozen" => frozen = Some(parse_u8(value)?),
+            "freeze_reason" => freeze_reason = Some(value.to_owned()),
+            "checksum" => checksum = Some(parse_u32(value)?),
+            "records_crc" => records_crc = Some(parse_u32(value)?),
+            "memory_bytes" => memory_bytes = Some(parse_number(value)?),
+            "header_bytes" => header_bytes = Some(parse_number(value)?),
+            "record_bytes" => record_bytes = Some(parse_number(value)?),
+            other => return Err(format!("unknown header field '{other}'")),
+        }
+    }
+    Ok(DumpHeader {
+        magic: magic.ok_or("missing header magic")?,
+        version: version.ok_or("missing header version")?,
+        record_size: record_size.ok_or("missing header record_size")?,
+        capacity: capacity.ok_or("missing header capacity")?,
+        count: count.ok_or("missing header count")?,
+        head: head.ok_or("missing header head")?,
+        next_sequence: next_sequence.ok_or("missing header next_sequence")?,
+        frozen: frozen.ok_or("missing header frozen")?,
+        freeze_reason: freeze_reason.ok_or("missing header freeze_reason")?,
+        checksum: checksum.ok_or("missing header checksum")?,
+        records_crc: records_crc.ok_or("missing header records_crc")?,
+        memory_bytes: memory_bytes.ok_or("missing header memory_bytes")?,
+        header_bytes: header_bytes.ok_or("missing header header_bytes")?,
+        record_bytes: record_bytes.ok_or("missing header record_bytes")?,
+    })
+}
+
+fn parse_settings(line: &str) -> Result<ControlSettings, String> {
+    let mut settings = ControlSettings::default_settings();
+    let mut seen_target = false;
+    let mut seen_gain = false;
+    let mut seen_damping = false;
+    let mut seen_balance = false;
+    let mut seen_max = false;
+    let mut seen_timeout = false;
+    for token in line.split_whitespace().skip(1) {
+        let (key, value) = token
+            .split_once('=')
+            .ok_or_else(|| format!("malformed settings token '{token}'"))?;
+        match key {
+            "target_mm" => {
+                settings.target_distance_mm = parse_i32(value)?;
+                seen_target = true;
+            }
+            "gain" => {
+                settings.gain = parse_i32(value)?;
+                seen_gain = true;
+            }
+            "damping" => {
+                settings.damping_gain = parse_i32(value)?;
+                seen_damping = true;
+            }
+            "balance" => {
+                settings.balance_gain = parse_i32(value)?;
+                seen_balance = true;
+            }
+            "max_command" => {
+                settings.max_command = parse_i16(value)?;
+                seen_max = true;
+            }
+            "timeout" => {
+                settings.command_timeout_ticks = parse_u32(value)?;
+                seen_timeout = true;
+            }
+            other => return Err(format!("unknown settings field '{other}'")),
+        }
+    }
+    if !(seen_target && seen_gain && seen_damping && seen_balance && seen_max && seen_timeout) {
+        return Err("settings line is missing one or more fields".to_owned());
+    }
+    Ok(settings)
+}
+
+fn parse_record(line: &str) -> Result<BlackBoxRecord, String> {
+    let mut record = BlackBoxRecord::zero();
+    let mut arm = None;
+    let mut cmd = None;
+    let mut out = None;
+    let mut safe = None;
+    let mut seen_sequence = false;
+    let mut seen_tick = false;
+    let mut seen_left_position = false;
+    let mut seen_left_delta = false;
+    let mut seen_left_velocity = false;
+    let mut seen_right_position = false;
+    let mut seen_right_delta = false;
+    let mut seen_right_velocity = false;
+    let mut seen_distance = false;
+    let mut seen_flags = false;
+    for token in line.split_whitespace().skip(1) {
+        let (key, value) = token
+            .split_once('=')
+            .ok_or_else(|| format!("malformed record token '{token}'"))?;
+        match key {
+            "index" => {
+                let _ = parse_number::<usize>(value)?;
+            }
+            "seq" => {
+                record.sequence = parse_u32(value)?;
+                seen_sequence = true;
+            }
+            "tick" => {
+                record.tick = parse_u32(value)?;
+                seen_tick = true;
+            }
+            "lp" => {
+                record.left_position = parse_i32(value)?;
+                seen_left_position = true;
+            }
+            "ld" => {
+                record.left_delta = parse_i32(value)?;
+                seen_left_delta = true;
+            }
+            "lv" => {
+                record.left_velocity = parse_i32(value)?;
+                seen_left_velocity = true;
+            }
+            "rp" => {
+                record.right_position = parse_i32(value)?;
+                seen_right_position = true;
+            }
+            "rd" => {
+                record.right_delta = parse_i32(value)?;
+                seen_right_delta = true;
+            }
+            "rv" => {
+                record.right_velocity = parse_i32(value)?;
+                seen_right_velocity = true;
+            }
+            "dist" => {
+                record.distance_mm = parse_i32(value)?;
+                seen_distance = true;
+            }
+            "flags" => {
+                record.flags = parse_u16(value)?;
+                seen_flags = true;
+            }
+            "arm" => arm = Some(parse_u8(value)?),
+            "cmd" => cmd = Some(parse_pair(value)?),
+            "out" => out = Some(parse_pair(value)?),
+            "safe" => safe = Some(parse_safe(value)?),
+            other => return Err(format!("unknown record field '{other}'")),
+        }
+    }
+    if !(seen_sequence
+        && seen_tick
+        && seen_left_position
+        && seen_left_delta
+        && seen_left_velocity
+        && seen_right_position
+        && seen_right_delta
+        && seen_right_velocity
+        && seen_distance
+        && seen_flags)
+    {
+        return Err("record is missing one or more numeric fields".to_owned());
+    }
+    let cmd = cmd.ok_or("record missing cmd")?;
+    let out = out.ok_or("record missing out")?;
+    record.command_left = cmd.left;
+    record.command_right = cmd.right;
+    record.output_left = out.left;
+    record.output_right = out.right;
+    record.safe_state = safe
+        .ok_or("record missing safe")?
+        .map_or(NO_SAFE_STATE, SafeStateReason::as_u8);
+    if let Some(arm) = arm {
+        if (arm != 0) != record.arm_requested() {
+            return Err("record arm field disagrees with flags".to_owned());
+        }
+    }
+    Ok(record)
+}
+
+fn parse_dump(text: &str) -> Result<Dump, String> {
+    let mut lines = text.lines().map(str::trim).filter(|line| !line.is_empty());
+    let first = lines.next().ok_or("empty dump")?;
+    if first != "BLACKBOX v1" {
+        return Err(format!("unexpected dump header '{first}'"));
+    }
+    let header = parse_header(lines.next().ok_or("missing header line")?)?;
+    let settings = parse_settings(lines.next().ok_or("missing settings line")?)?;
+    let mut records = Vec::new();
+    let mut saw_end = false;
+    for line in lines {
+        if line == "BLACKBOX END" {
+            saw_end = true;
+            break;
+        }
+        if line.starts_with("record ") {
+            records.push(parse_record(line)?);
+        } else {
+            return Err(format!("unexpected dump line '{line}'"));
+        }
+    }
+    if !saw_end {
+        return Err("dump is missing BLACKBOX END".to_owned());
+    }
+    if header.version != 1 {
+        return Err(format!("unsupported dump version {}", header.version));
+    }
+    if usize::from(header.count) != records.len() {
+        return Err(format!(
+            "header count {} does not match {} records",
+            header.count,
+            records.len()
+        ));
+    }
+    if header.count > header.capacity || header.capacity == 0 {
+        return Err("header count/capacity is invalid".to_owned());
+    }
+    if header.frozen > 1 {
+        return Err("header frozen flag is invalid".to_owned());
+    }
+    if usize::from(header.record_size) != header.record_bytes {
+        return Err("header record_size/record_bytes is invalid".to_owned());
+    }
+    Ok(Dump {
+        header,
+        settings,
+        records,
+    })
+}
+
+fn safe_name(safe: Option<SafeStateReason>) -> &'static str {
+    safe.map_or("None", SafeStateReason::name)
+}
+
+fn print_timeline(dump: &Dump) {
+    println!("timeline:");
+    for (index, record) in dump.records.iter().enumerate() {
+        let cmd = record.command();
+        let out = record.output();
+        println!(
+            "  #{:02} seq={} tick={} dist={} valid={} estop={} fault={} arm={} cmd=({}, {}) out=({}, {}) safe={}",
+            index,
+            record.sequence,
+            record.tick,
+            record.distance_mm,
+            record.distance_valid(),
+            record.emergency_stop(),
+            record.fault_requested(),
+            record.arm_requested(),
+            cmd.left,
+            cmd.right,
+            out.left,
+            out.right,
+            safe_name(record.safe_state())
+        );
+    }
+}
+
+fn print_report(dump: &Dump) {
+    println!("NANO-RX black box replay");
+    println!(
+        "header: magic=0x{:08X} version={} record_size={} capacity={} count={} head={} next_sequence={} frozen={} reason={} checksum=0x{:08X} records_crc=0x{:08X}",
+        dump.header.magic,
+        dump.header.version,
+        dump.header.record_size,
+        dump.header.capacity,
+        dump.header.count,
+        dump.header.head,
+        dump.header.next_sequence,
+        dump.header.frozen,
+        dump.header.freeze_reason,
+        dump.header.checksum,
+        dump.header.records_crc
+    );
+    println!(
+        "recorder RAM: total={} bytes header={} record={} bytes ({} records max)",
+        dump.header.memory_bytes,
+        dump.header.header_bytes,
+        dump.header.record_bytes,
+        dump.header.capacity
+    );
+    println!(
+        "settings: target_mm={} gain={} damping={} balance={} max_command={} timeout={}",
+        dump.settings.target_distance_mm,
+        dump.settings.gain,
+        dump.settings.damping_gain,
+        dump.settings.balance_gain,
+        dump.settings.max_command,
+        dump.settings.command_timeout_ticks
+    );
+    print_timeline(dump);
+    let report = replay_records(&dump.records, dump.settings);
+    println!(
+        "replay: records={} matched={} outputs_match={}",
+        report.total,
+        report.matched,
+        report.outputs_match()
+    );
+    if let Some(difference) = report.first_difference {
+        println!(
+            "first difference: index={} seq={} tick={} recorded_cmd=({}, {}) recorded_out=({}, {}) recorded_safe={} replayed_cmd=({}, {}) replayed_out=({}, {}) replayed_safe={}",
+            difference.index,
+            difference.sequence,
+            difference.tick,
+            difference.recorded.command.left,
+            difference.recorded.command.right,
+            difference.recorded.output.left,
+            difference.recorded.output.right,
+            safe_name(difference.recorded.safe_state),
+            difference.replayed.command.left,
+            difference.replayed.command.right,
+            difference.replayed.output.left,
+            difference.replayed.output.right,
+            safe_name(difference.replayed.safe_state)
+        );
+    }
+}
+
+fn run(args: &[String]) -> Result<bool, String> {
+    let path = args
+        .iter()
+        .find(|arg| !arg.starts_with("--"))
+        .ok_or("usage: nano-replay <blackbox-dump.txt>")?;
+    let text =
+        fs::read_to_string(path).map_err(|error| format!("cannot read '{path}': {error}"))?;
+    let dump = parse_dump(&text)?;
+    print_report(&dump);
+    let report = replay_records(&dump.records, dump.settings);
+    Ok(report.outputs_match())
+}
+
+fn main() -> ExitCode {
+    let args: Vec<String> = env::args().skip(1).collect();
+    match run(&args) {
+        Ok(true) => ExitCode::SUCCESS,
+        Ok(false) => ExitCode::from(1),
+        Err(error) => {
+            eprintln!("nano-replay: {error}");
+            ExitCode::from(2)
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use kernel::blackbox::BlackBox;
+    use kernel::robot::{ControlSettings, RobotController, RobotInputs, SimulatedTwoWheelRobot};
+
+    fn sample_dump() -> String {
+        let settings = ControlSettings::default_settings();
+        let mut blackbox = BlackBox::<16>::new(settings);
+        let mut robot = SimulatedTwoWheelRobot::new(800);
+        let mut controller = RobotController::new(settings);
+        let mut tick = 0u32;
+        for index in 0..5 {
+            let arm = index == 0;
+            if arm {
+                assert!(controller.arm(tick));
+            }
+            let inputs = RobotInputs::from_sensors(tick, robot.sensors());
+            let decision = controller.step(&inputs);
+            let mut record = BlackBoxRecord::from_decision(&inputs, &decision);
+            record.set_arm_requested(arm);
+            blackbox.push(record).unwrap();
+            robot.apply_outputs(decision.output);
+            robot.step();
+            tick += 5;
+        }
+        blackbox.freeze(kernel::blackbox::BlackBoxFreezeReason::Manual);
+        let mut text = String::new();
+        blackbox.write_dump(&mut text).unwrap();
+        text
+    }
+
+    #[test]
+    fn parses_dump_and_replays_exact_outputs() {
+        let dump = parse_dump(&sample_dump()).unwrap();
+        assert_eq!(dump.header.count, 5);
+        assert_eq!(dump.records.len(), 5);
+        assert_eq!(dump.settings, ControlSettings::default_settings());
+        let report = replay_records(&dump.records, dump.settings);
+        assert!(report.outputs_match());
+        assert_eq!(report.matched, 5);
+        assert_eq!(dump.header.freeze_reason, "Manual");
+    }
+
+    #[test]
+    fn detects_recorded_output_mismatch() {
+        let text = sample_dump();
+        let altered = text.replacen("out=600,600", "out=601,600", 1);
+        assert_ne!(text, altered);
+        let dump = parse_dump(&altered).unwrap();
+        let report = replay_records(&dump.records, dump.settings);
+        assert!(!report.outputs_match());
+        let difference = report.first_difference.unwrap();
+        assert_eq!(difference.index, 0);
+        assert_eq!(difference.recorded.output.left, 601);
+        assert_eq!(difference.replayed.output.left, 600);
+    }
+
+    #[test]
+    fn rejects_truncated_or_inconsistent_dumps() {
+        let text = sample_dump();
+        assert!(parse_dump(&text.replacen("BLACKBOX END", "", 1)).is_err());
+        assert!(parse_dump(&text.replacen("count=5", "count=4", 1)).is_err());
+        assert!(parse_dump("").is_err());
+    }
+}

@@ -39,7 +39,8 @@ $images = @(
     'qemu-watchdog',
     'robot_motor',
     'qemu-safe-state',
-    'qemu-robot'
+    'qemu-robot',
+    'qemu-blackbox'
 )
 
 Push-Location $repoRoot
