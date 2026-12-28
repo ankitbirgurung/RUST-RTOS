@@ -12,8 +12,8 @@ use std::process::ExitCode;
 const USAGE: &str = "usage: nano-replay <blackbox-dump.txt> [--gain <n>] [--damping <n>] [--balance <n>] [--target-mm <n>] [--max-command <n>] [--timeout <ticks>]";
 
 use kernel::blackbox::{
-    BlackBoxRecord, BLACKBOX_VERSION, NO_SAFE_STATE, RECORD_FLAG_PRE_ARMED,
-    RECORD_FLAG_PRE_LAST_COMMAND,
+    BlackBoxFreezeReason, BlackBoxRecord, BLACKBOX_MAGIC, BLACKBOX_VERSION, HEADER_RAM_BYTES,
+    NO_SAFE_STATE, RECORD_FLAG_PRE_ARMED, RECORD_FLAG_PRE_LAST_COMMAND, RECORD_RAM_BYTES,
 };
 use kernel::replay::replay_records;
 use kernel::robot::{ControlSettings, MotorOutput};
@@ -100,6 +100,96 @@ fn parse_safe(value: &str) -> Result<Option<SafeStateReason>, String> {
         "CommandTimeout" => Ok(Some(SafeStateReason::CommandTimeout)),
         other => Err(format!("unknown safe state '{other}'")),
     }
+}
+
+const CRC32_POLY: u32 = 0xEDB8_8320;
+
+fn crc32_init() -> u32 {
+    0xFFFF_FFFF
+}
+
+fn crc32_finish(state: u32) -> u32 {
+    state ^ 0xFFFF_FFFF
+}
+
+fn crc32_update(mut state: u32, bytes: &[u8]) -> u32 {
+    for &byte in bytes {
+        state ^= u32::from(byte);
+        for _ in 0..8 {
+            if state & 1 != 0 {
+                state = (state >> 1) ^ CRC32_POLY;
+            } else {
+                state >>= 1;
+            }
+        }
+    }
+    state
+}
+
+fn crc32_u8(state: u32, value: u8) -> u32 {
+    crc32_update(state, &[value])
+}
+
+fn crc32_u16(state: u32, value: u16) -> u32 {
+    crc32_update(state, &value.to_le_bytes())
+}
+
+fn crc32_u32(state: u32, value: u32) -> u32 {
+    crc32_update(state, &value.to_le_bytes())
+}
+
+fn compute_header_checksum(
+    header: &DumpHeader,
+    freeze_reason: u8,
+    settings: &ControlSettings,
+) -> u32 {
+    let mut crc = crc32_init();
+    crc = crc32_u32(crc, header.magic);
+    crc = crc32_u16(crc, header.version);
+    crc = crc32_u16(crc, header.record_size);
+    crc = crc32_u16(crc, header.capacity);
+    crc = crc32_u8(crc, header.frozen);
+    crc = crc32_u8(crc, freeze_reason);
+    crc = crc32_u16(crc, header.head);
+    crc = crc32_u16(crc, header.count);
+    crc = crc32_u32(crc, header.next_sequence);
+    crc = crc32_u32(crc, header.records_crc);
+    crc = crc32_u32(crc, settings.target_distance_mm as u32);
+    crc = crc32_u32(crc, settings.gain as u32);
+    crc = crc32_u32(crc, settings.damping_gain as u32);
+    crc = crc32_u32(crc, settings.balance_gain as u32);
+    crc = crc32_u16(crc, settings.max_command as u16);
+    crc = crc32_u32(crc, settings.command_timeout_ticks);
+    crc32_finish(crc)
+}
+
+fn crc32_record(mut crc: u32, record: &BlackBoxRecord) -> u32 {
+    crc = crc32_u32(crc, record.sequence);
+    crc = crc32_u32(crc, record.tick);
+    crc = crc32_u32(crc, record.left_position as u32);
+    crc = crc32_u32(crc, record.left_delta as u32);
+    crc = crc32_u32(crc, record.left_velocity as u32);
+    crc = crc32_u32(crc, record.right_position as u32);
+    crc = crc32_u32(crc, record.right_delta as u32);
+    crc = crc32_u32(crc, record.right_velocity as u32);
+    crc = crc32_u32(crc, record.distance_mm as u32);
+    crc = crc32_u16(crc, record.flags);
+    crc = crc32_u16(crc, record.command_left as u16);
+    crc = crc32_u16(crc, record.command_right as u16);
+    crc = crc32_u16(crc, record.output_left as u16);
+    crc = crc32_u16(crc, record.output_right as u16);
+    crc = crc32_u8(crc, record.safe_state);
+    crc = crc32_u32(crc, record.pre_last_command_tick);
+    crc = crc32_u8(crc, record.pre_safe_state);
+    crc
+}
+
+fn compute_records_crc(records: &[BlackBoxRecord]) -> u32 {
+    let mut crc = crc32_init();
+    for record in records {
+        crc = crc32_record(crc, record);
+    }
+    crc
 }
 
 fn parse_header(line: &str) -> Result<DumpHeader, String> {
@@ -331,19 +421,28 @@ fn parse_record(line: &str) -> Result<BlackBoxRecord, String> {
 }
 
 fn parse_dump(text: &str) -> Result<Dump, String> {
-    let mut lines = text.lines().map(str::trim).filter(|line| !line.is_empty());
-    let first = lines.next().ok_or("empty dump")?;
+    let lines: Vec<&str> = text.lines().map(str::trim).collect();
+    let start = lines
+        .iter()
+        .position(|line| line.starts_with("BLACKBOX v"))
+        .ok_or("no BLACKBOX dump found in input")?;
+    let first = lines[start];
     if first != format!("BLACKBOX v{BLACKBOX_VERSION}") {
-        return Err(format!("unexpected dump header '{first}'"));
+        return Err(format!("unsupported dump header '{first}'"));
     }
-    let header = parse_header(lines.next().ok_or("missing header line")?)?;
-    let settings = parse_settings(lines.next().ok_or("missing settings line")?)?;
+    let header_line = lines.get(start + 1).ok_or("missing header line")?;
+    let settings_line = lines.get(start + 2).ok_or("missing settings line")?;
+    let header = parse_header(header_line)?;
+    let settings = parse_settings(settings_line)?;
     let mut records = Vec::new();
     let mut saw_end = false;
-    for line in lines {
-        if line == "BLACKBOX END" {
+    for line in &lines[start + 3..] {
+        if *line == "BLACKBOX END" {
             saw_end = true;
             break;
+        }
+        if line.is_empty() {
+            continue;
         }
         if line.starts_with("record ") {
             records.push(parse_record(line)?);
@@ -357,6 +456,9 @@ fn parse_dump(text: &str) -> Result<Dump, String> {
     if header.version != BLACKBOX_VERSION {
         return Err(format!("unsupported dump version {}", header.version));
     }
+    if header.magic != BLACKBOX_MAGIC {
+        return Err(format!("invalid header magic 0x{:08X}", header.magic));
+    }
     if usize::from(header.count) != records.len() {
         return Err(format!(
             "header count {} does not match {} records",
@@ -367,11 +469,45 @@ fn parse_dump(text: &str) -> Result<Dump, String> {
     if header.count > header.capacity || header.capacity == 0 {
         return Err("header count/capacity is invalid".to_owned());
     }
+    if header.head >= header.capacity {
+        return Err("header head is outside the ring capacity".to_owned());
+    }
+    if header.count < header.capacity && header.head != header.count {
+        return Err("header head/count geometry is invalid".to_owned());
+    }
     if header.frozen > 1 {
         return Err("header frozen flag is invalid".to_owned());
     }
-    if usize::from(header.record_size) != header.record_bytes {
+    if usize::from(header.record_size) != header.record_bytes
+        || header.record_bytes != RECORD_RAM_BYTES
+        || std::mem::size_of::<BlackBoxRecord>() != RECORD_RAM_BYTES
+    {
         return Err("header record_size/record_bytes is invalid".to_owned());
+    }
+    if header.header_bytes != HEADER_RAM_BYTES
+        || header.memory_bytes
+            != header.header_bytes + usize::from(header.capacity) * header.record_bytes
+    {
+        return Err("header memory_bytes/header_bytes is invalid".to_owned());
+    }
+    let freeze_reason = BlackBoxFreezeReason::from_name(&header.freeze_reason)
+        .ok_or_else(|| format!("unknown freeze reason '{}'", header.freeze_reason))?;
+    if (header.frozen != 0) != (freeze_reason != BlackBoxFreezeReason::None) {
+        return Err("header frozen flag disagrees with freeze_reason".to_owned());
+    }
+    let computed_header = compute_header_checksum(&header, freeze_reason.as_u8(), &settings);
+    if computed_header != header.checksum {
+        return Err(format!(
+            "header checksum mismatch: computed 0x{:08X}, dump 0x{:08X}",
+            computed_header, header.checksum
+        ));
+    }
+    let computed_records = compute_records_crc(&records);
+    if computed_records != header.records_crc {
+        return Err(format!(
+            "records checksum mismatch: computed 0x{:08X}, dump 0x{:08X}",
+            computed_records, header.records_crc
+        ));
     }
     Ok(Dump {
         header,
@@ -642,7 +778,7 @@ mod tests {
     use kernel::blackbox::BlackBox;
     use kernel::robot::{ControlSettings, RobotController, RobotInputs, SimulatedTwoWheelRobot};
 
-    fn sample_dump() -> String {
+    fn sample_dump_with(mut alter: impl FnMut(&mut BlackBoxRecord)) -> String {
         let settings = ControlSettings::default_settings();
         let mut blackbox = BlackBox::<16>::new(settings);
         let mut robot = SimulatedTwoWheelRobot::new(800);
@@ -659,6 +795,9 @@ mod tests {
             let mut record = BlackBoxRecord::from_decision(&inputs, &decision);
             record.set_arm_requested(arm);
             record.set_pre_step_state(pre_state);
+            if index == 0 {
+                alter(&mut record);
+            }
             blackbox.push(record).unwrap();
             robot.apply_outputs(decision.output);
             robot.step();
@@ -668,6 +807,10 @@ mod tests {
         let mut text = String::new();
         blackbox.write_dump(&mut text).unwrap();
         text
+    }
+
+    fn sample_dump() -> String {
+        sample_dump_with(|_| {})
     }
 
     #[test]
@@ -683,11 +826,11 @@ mod tests {
     }
 
     #[test]
-    fn detects_recorded_output_mismatch() {
-        let text = sample_dump();
-        let altered = text.replacen("out=600,600", "out=601,600", 1);
-        assert_ne!(text, altered);
-        let dump = parse_dump(&altered).unwrap();
+    fn detects_recorded_output_mismatch_in_a_checksum_valid_dump() {
+        let text = sample_dump_with(|record| {
+            record.output_left = record.output_left.wrapping_add(1);
+        });
+        let dump = parse_dump(&text).unwrap();
         let report = replay_records(&dump.records, dump.settings);
         assert!(!report.outputs_match());
         let difference = report.first_difference.unwrap();
@@ -697,11 +840,87 @@ mod tests {
     }
 
     #[test]
+    fn rejects_altered_dumps_via_header_and_record_checksums() {
+        let text = sample_dump();
+        let altered_record = text.replacen("out=600,600", "out=601,600", 1);
+        assert_ne!(text, altered_record);
+        let error = parse_dump(&altered_record).unwrap_err();
+        assert!(error.contains("checksum"), "unexpected error: {error}");
+
+        let altered_header = text.replacen("gain=2", "gain=3", 1);
+        assert_ne!(text, altered_header);
+        let error = parse_dump(&altered_header).unwrap_err();
+        assert!(
+            error.contains("header checksum"),
+            "unexpected error: {error}"
+        );
+
+        let altered_reason = text.replacen("freeze_reason=Manual", "freeze_reason=Fault", 1);
+        assert_ne!(text, altered_reason);
+        assert!(parse_dump(&altered_reason).is_err());
+
+        let altered_checksum = text.replacen("checksum=0x", "checksum=0x1", 1);
+        assert_ne!(text, altered_checksum);
+        assert!(parse_dump(&altered_checksum).is_err());
+
+        let altered_records_crc = text.replacen("records_crc=0x", "records_crc=0x1", 1);
+        assert_ne!(text, altered_records_crc);
+        assert!(parse_dump(&altered_records_crc).is_err());
+
+        let altered_pre_state = text.replacen("pre_armed=1", "pre_armed=0", 1);
+        assert_ne!(text, altered_pre_state);
+        assert!(parse_dump(&altered_pre_state).is_err());
+    }
+
+    #[test]
     fn rejects_truncated_or_inconsistent_dumps() {
         let text = sample_dump();
         assert!(parse_dump(&text.replacen("BLACKBOX END", "", 1)).is_err());
         assert!(parse_dump(&text.replacen("count=5", "count=4", 1)).is_err());
         assert!(parse_dump("").is_err());
+    }
+
+    #[test]
+    fn accepts_a_full_terminal_transcript_containing_a_dump() {
+        let dump = sample_dump().replace('\n', "\r\n");
+        let transcript = format!(
+            "NANO-RX 1.1.0 (2026) - Ankit Bir Gurung\r\n\
+             Platform: MPS2 AN386\r\n\
+             Boot self-tests: 12 passed, 0 failed (8 kernel + 4 platform)\r\n\
+             NANO-RX READY\r\n\
+             nano-rx> blackbox\r\n\
+             blackbox\r\n\
+             {dump}\
+             nano-rx> shutdown\r\n\
+             Shutting down...\r\n"
+        );
+        let parsed = parse_dump(&transcript).unwrap();
+        assert_eq!(parsed.header.count, 5);
+        let report = replay_records(&parsed.records, parsed.settings);
+        assert!(report.outputs_match());
+        assert_eq!(report.matched, 5);
+
+        let demo_transcript = format!(
+            "Blackbox demo: injecting sensor failure\r\n\
+             [PANIC] blackbox demo crash after sensor failure\r\n\
+             NANO-RX READY\r\n\
+             BLACKBOX DEMO DUMP BEGIN\r\n\
+             {dump}\
+             BLACKBOX DEMO DUMP END\r\n\
+             nano-rx> "
+        );
+        let parsed = parse_dump(&demo_transcript).unwrap();
+        assert_eq!(parsed.records.len(), 5);
+    }
+
+    #[test]
+    fn rejects_an_altered_dump_embedded_in_a_transcript() {
+        let dump = sample_dump()
+            .replace('\n', "\r\n")
+            .replacen("out=600,600", "out=601,600", 1);
+        let transcript =
+            format!("banner\r\nBLACKBOX DEMO DUMP BEGIN\r\n{dump}BLACKBOX DEMO DUMP END\r\n");
+        assert!(parse_dump(&transcript).is_err());
     }
 
     #[test]
