@@ -19,7 +19,7 @@ checksum = "46afbd2983a5d5a7bd740ccb198caf5b82f45c40c09c0eed36052d91cb92e719"
 
 [[package]]
 name = "capi"
-version = "0.2.0"
+version = "1.0.0"
 dependencies = [
  "cortex-m-arch",
  "kernel",
@@ -42,7 +42,7 @@ dependencies = [
 
 [[package]]
 name = "cortex-m-arch"
-version = "0.2.0"
+version = "1.0.0"
 dependencies = [
  "cortex-m",
  "cortex-m-rt",
@@ -104,11 +104,11 @@ checksum = "361a90feb7004eca4019fb28352a9465666b24f840f5c3cddf0ff13920590b89"
 
 [[package]]
 name = "kernel"
-version = "0.2.0"
+version = "1.0.0"
 
 [[package]]
 name = "mps2-an386"
-version = "0.2.0"
+version = "1.0.0"
 dependencies = [
  "cortex-m",
  "cortex-m-arch",
@@ -141,7 +141,7 @@ dependencies = [
 
 [[package]]
 name = "qemu-m3"
-version = "0.2.0"
+version = "1.0.0"
 dependencies = [
  "capi",
  "cortex-m",
@@ -162,7 +162,7 @@ dependencies = [
 
 [[package]]
 name = "runtime-tests"
-version = "0.2.0"
+version = "1.0.0"
 dependencies = [
  "kernel",
 ]

@@ -1,6 +1,6 @@
-# Learning Notes: Urgent Interrupts, Async Executor, and v1.0 Features
+# Learning Notes: Urgent Interrupts, Async Executor, and v1.0.0 Features
 
-These notes explain the v0.2.0 stages and the v1.0 additions in plain language
+These notes explain the v0.2.0 stages and the v1.0.0 additions in plain language
 and point to the few code lines that matter most. Each section ends with one
 small exercise you can try on the host or in a QEMU image. The last section
 covers how flash, RAM, and stack numbers are measured without making
@@ -274,7 +274,7 @@ the future was polled twice in that single call and the result is
 `PollOutcome::Complete`. Then add a second task that stays pending and assert
 that a wake for the first task does not increment the second task's poll count.
 
-## v1.0 item 2: Event signals and bounded waits
+## v1.0.0 item 2: Event signals and bounded waits
 
 1. **Latched bits, not pulses.** `kernel::EventState` keeps a 32-bit `bits`
    value and a waiter mask. `set` ORs bits in and never clears them; `clear`
@@ -308,7 +308,7 @@ Add a task that waits with `EventWaitMode::All` for two bits while another task
 sets only one bit and lets the timeout expire; assert the waiter is removed and
 the second bit set later wakes nobody until a new wait is started.
 
-## v1.0 item 3: Software timers and task exit with safe slot reuse
+## v1.0.0 item 3: Software timers and task exit with safe slot reuse
 
 1. **A timer is a handle plus a fixed slot.** `SoftwareTimer` is a tiny static
    handle holding an atomic slot index. On its first successful start the
@@ -350,7 +350,7 @@ task exit while that timer is still running. Confirm the timer keeps firing
 into the event with no task holding its old slot, then spawn a replacement and
 check that its priority and CPU tick counter start clean.
 
-## v1.0 item 4: Nested mutex locking and transitive priority inheritance
+## v1.0.0 item 4: Nested mutex locking and transitive priority inheritance
 
 1. **Why nested locks need more than a count.** A task can legitimately need
    two locks (for example a device lock and a queue lock) at once. Tracking
@@ -396,7 +396,7 @@ wait on B, and HIGH wait on C. Print each task's effective priority while the
 chain is blocked, then unlock A and B from LOW in either order and confirm the
 boosts unwind only as each wait edge disappears.
 
-## v1.0 item 5: MPU stack guards
+## v1.0.0 item 5: MPU stack guards
 
 1. **A guard is geometry, not a separate allocation.** Every task stack is a
    static 128-byte-aligned `[u32]` slice. The low 32 words (128 bytes) are
@@ -468,7 +468,7 @@ Change one task's static stack declaration to `#[repr(align(8))]` and confirm
 restore 128-byte alignment, make task A write to `guard_base + 4` instead of
 the base, and explain why the MPU still faults with `MMFAR` at the guard base
 (the region covers all 128 bytes, not just the first word).
-## v1.0 item 6: Critical-task watchdog reset
+## v1.0.0 item 6: Critical-task watchdog reset
 
 1. **A software watchdog needs a time base and a policy, not a peripheral.**
    `kernel::watchdog::Watchdog<const N: usize>` is hardware-independent and
@@ -516,7 +516,7 @@ checking in, and stop the shorter-timeout task. Explain why `poll` returning
 the first expired entry is sufficient when `report_watchdog_timeout` resets the
 core if the reporter returns, and why a reporter that exits the emulator
 directly must validate the entry itself.
-## v1.0 item 7: Robot motor demo with urgent emergency stop
+## v1.0.0 item 7: Robot motor demo with urgent emergency stop
 
 1. **Keep the plant hardware-independent.** `kernel::motor` contains only
    integer logic: `SimulatedEncoder` is a deterministic first-order motor model
@@ -567,7 +567,7 @@ Then make the urgent handler read `preempt::now()` (a kernel call) and explain
 why that violates the urgent-context rule even though the handler would still
 compile and run inside the critical section.
 
-## v1.0 item 8: C ABI v4 and useful shell commands
+## v1.0.0 item 8: C ABI v4 and useful shell commands
 
 1. **The C ABI is a thin, validated skin over the kernel.** `capi/src/lib.rs`
    exports `extern "C"` functions that check context first (urgent, then
@@ -610,7 +610,7 @@ compile and run inside the critical section.
    pass; QEMU execution of `qemu-capi` and the shell commands is **NOT RUN**
    here because `qemu-system-arm` is not installed.
 
-## v1.0 item 9: Measuring flash, RAM, and stacks honestly
+## v1.0.0 item 9: Measuring flash, RAM, and stacks honestly
 
 1. **Count the bytes the linker actually placed.** The flat `.bin` size is the
    code-region image: `.vector_table + .text + .rodata + .data`. The `.data`

@@ -1,7 +1,7 @@
 #![no_std]
 #![no_main]
 
-//! NANO-RX v0.2.0 product image for QEMU MPS2 AN386.
+//! NANO-RX v1.0.0 product image for QEMU MPS2 AN386.
 //!
 //! The product boots with a short identification line, runs the required
 //! kernel/platform self-tests silently, and starts a small interactive system:

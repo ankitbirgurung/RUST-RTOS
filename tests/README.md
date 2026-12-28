@@ -1,7 +1,7 @@
 # Tests and Verification
 
 The project has three host-side verification layers, a build-time C ABI layout
-check, one emulator harness that is written but not yet executed for v0.2.0,
+check, one emulator harness that is written but not yet executed for v1.0.0,
 and one firmware package built as nineteen images:
 
 1. **Host runtime/unit tests** in `tests/runtime/` and `kernel` exercise the
@@ -469,7 +469,7 @@ with failure if any image timed out, exited non-zero, or missed its marker.
 | `qemu-mpu-recursion.elf` | Exit 0 | Same boot checks plus `QEMU-MPU-RECURSION RESULT: PASS` after verifying real recursive stack growth to the guard, `CFSR.MSTKERR` on SysTick exception stacking, a `MemManage`/`FaultMemManage` report with zeroed frame fields and no read of the missing frame, the active guard, diagnostics record, self-tests, and unchanged sentinel words below the guard. |
 | `qemu-watchdog.elf` | Exit 0 | Same boot checks plus `QEMU-WATCHDOG RESULT: PASS` on the second boot after verifying the critical task's missed check-in produced a `WatchdogTimeout` report/diagnostics record with the expected task ID, timeout, check-in, and deadline, the keeper task stayed healthy, the reporter wrote the `.uninit` reset marker, and the core reset via `SYSRESETREQ`. |
 | `robot_motor.elf` | Exit 0 | Same boot checks plus `ROBOT-MOTOR RESULT: PASS` after verifying the fixed-rate 5-tick control loop, closed-loop progress before the stop, urgent Timer1 execution inside the kernel `BASEPRI` critical section with `BASEPRI` still `0x80`, a single latched emergency stop, zero post-stop commands, and the simulated plant coasting to zero velocity. |
-| `nano-rx.elf` | Product run; exits 0 on `shutdown` | Short boot checks (`NANO-RX 0.2.0 (2026)`, `Boot self-tests: 12 passed, 0 failed`, `NANO-RX READY`, prompt, no per-test `[PASS]` lines), then `tasks` immediately after boot and after reboot followed by `uptime`; fail if any of the six percentages exceeds 100% or task plus idle ticks exceed uptime. Serial-driven replies for backspace-edited `help`, `version`, `errors` (0 kernel errors, 0 dropped/overrun), `demo` usage, `events`/`event set|clear|wait` (including a timeout), `timers`/`timer start` one-shot and periodic/`timer stop`, `watchdog register|status|kick|unregister`, `bogus` (unknown), and an 80-character line (too long). `demo start` must be acknowledged; polling `demo status` must show running, nonzero produced/consumed, and a checksum; `demo stop` then status must show stopped with nonzero counters. `reboot` must return to a fresh banner and prompt; `shutdown` must exit QEMU with status 0. Echo stops at 64 bytes; excess characters are not echoed. |
+| `nano-rx.elf` | Product run; exits 0 on `shutdown` | Short boot checks (`NANO-RX 1.0.0 (2026)`, `Boot self-tests: 12 passed, 0 failed`, `NANO-RX READY`, prompt, no per-test `[PASS]` lines), then `tasks` immediately after boot and after reboot followed by `uptime`; fail if any of the six percentages exceeds 100% or task plus idle ticks exceed uptime. Serial-driven replies for backspace-edited `help`, `version`, `errors` (0 kernel errors, 0 dropped/overrun), `demo` usage, `events`/`event set|clear|wait` (including a timeout), `timers`/`timer start` one-shot and periodic/`timer stop`, `watchdog register|status|kick|unregister`, `bogus` (unknown), and an 80-character line (too long). `demo start` must be acknowledged; polling `demo status` must show running, nonzero produced/consumed, and a checksum; `demo stop` then status must show stopped with nonzero counters. `reboot` must return to a fresh banner and prompt; `shutdown` must exit QEMU with status 0. Echo stops at 64 bytes; excess characters are not echoed. |
 
 The harness starts `nano-rx` with stdin/stdout pipes, sends commands one
 byte at a time with a short delay (QEMU's Windows stdio backend can drop input
@@ -479,11 +479,12 @@ QEMU through `shutdown` and semihosting, so a passing run ends with exit code 0
 rather than a harness kill.
 
 **Current status:** QEMU is not installed in this environment, so the harness
-has been run only through its missing-executable paths (default `target/firmware`
-and an explicit copied `-FirmwareDir` with `-LogPath`); each writes a log with
+has been run only through its missing-executable paths (default `target/firmware`,
+an explicit copied `-FirmwareDir` with `-LogPath`, `-SkipBuild`, and the
+`-NoBuild` alias); each writes a log with
 `overall: NOT RUN (QEMU executable not found)` and exits with an error, and the
-copied-directory path records `skip build: True` without building. It has not
-run any image. Final static flash/RAM/stack measurements for all 19 images are
+copied-directory and no-build paths record `skip build: True` without
+building. It has not run any image. Final static flash/RAM/stack measurements for all 19 images are
 in [MEMORY.md](../MEMORY.md) and [BENCHMARKS.md](../BENCHMARKS.md); they are
 host-side ELF measurements with no runtime or real-time claim. The user
 reported that an external QEMU 8.2.2 run on the
@@ -491,9 +492,9 @@ previous stage (commit `d4fe6db`) passed all ten exit-based images then present
 (`qemu-m3`, `qemu-preempt-yield`, `qemu-preempt-slice`, `qemu-preempt-sleep`,
 `qemu-preempt-overflow`, `qemu-preempt-priority`, `qemu-preempt-mutex`,
 `qemu-preempt-queue`, `qemu-preempt-isr-sleep`, and `qemu-capi`) three runs
-each. That run predates v0.1.0 and v0.2.0, including the BASEPRI priority
+each. That run predates v0.1.0, v0.2.0, and v1.0.0, including the BASEPRI priority
 model, ABI v2/v3/v4, events/timeouts, software timers/task exit, MPU guards,
 watchdog reset, robot motor demo, async executor, and shell commands. The
-current v0.2.0 images are **NOT RUN** here or externally. See
+current v1.0.0 images are **NOT RUN** here or externally. See
 [DEVELOPMENT.md](../DEVELOPMENT.md#qemu-regression) for the exact command, flags,
 and expected output.

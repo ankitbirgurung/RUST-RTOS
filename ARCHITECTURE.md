@@ -1,4 +1,4 @@
-# NANO-RX Architecture (v0.2.0)
+# NANO-RX Architecture (v1.0.0)
 
 ## Purpose and scope
 
@@ -29,7 +29,7 @@ emergency stop), and the cooperative compatibility image `qemu-m3`.
 The earlier STM32F446RE examples, hardware crate, and auxiliary test images
 were removed.
 
-The kernel, UART shell, C ABI, and v0.2.0 product stages provide:
+The kernel, UART shell, C ABI, and v1.0.0 product stages provide:
 
 1. A hardware-independent `kernel` crate with no `unsafe`, no heap, and no
    MCU/PAC dependencies.
@@ -146,7 +146,7 @@ The kernel, UART shell, C ABI, and v0.2.0 product stages provide:
     sets static atomics. The control task latches the stop, commands zero
     output, and verifies the simulated plant coasts to rest.
 
-v0.2.0 does **not** include priority aging, recursive mutex ownership,
+v1.0.0 does **not** include priority aging, recursive mutex ownership,
 notification-based preemptive blocking, SMP, dynamic allocation, filesystems,
 networking, a bootloader, or a general-purpose motor-control framework beyond
 the small `robot_motor` demonstration. MPU protection is limited to one
@@ -156,7 +156,7 @@ from each other or from kernel memory.
 **Verification status:** host tests (142: 100 kernel unit + 42 integration),
 formatting, host clippy, target clippy, target compilation, host-side image
 verification, the C ABI layout checks, packaging checks, and the final static
-flash/RAM/stack measurements for all 19 images pass. The v0.2.0 images have
+flash/RAM/stack measurements for all 19 images pass. The v1.0.0 images have
 **not** been executed in QEMU in this environment because
 `qemu-system-arm` is not installed. The measurement tables in `MEMORY.md` and
 `BENCHMARKS.md` are static ELF measurements and make no runtime or real-time
@@ -165,10 +165,10 @@ prior stage (commit `d4fe6db`) passed all ten exit-based images then present
 (`qemu-m3`, `qemu-preempt-yield`, `qemu-preempt-slice`, `qemu-preempt-sleep`,
 `qemu-preempt-overflow`, `qemu-preempt-priority`, `qemu-preempt-mutex`,
 `qemu-preempt-queue`, `qemu-preempt-isr-sleep`, and `qemu-capi`) three runs
-each. That run predates v0.1.0 and v0.2.0, including the BASEPRI priority
+each. That run predates v0.1.0, v0.2.0, and v1.0.0, including the BASEPRI priority
 model, ABI v2/v3/v4, events/timeouts, software timers/task exit, MPU guards,
 watchdog reset, robot motor demo, async executor, and shell commands; the
-current v0.2.0 images are **NOT RUN** here or externally.
+current v1.0.0 images are **NOT RUN** here or externally.
 
 ## Layers
 
@@ -647,9 +647,9 @@ kernel-aware interrupts with `BASEPRI` around a formatted write so preemptive
 output cannot interleave while urgent interrupts stay enabled.
 The image prints `QEMU-PREEMPT-YIELD RESULT: PASS` or `FAIL` and exits 0/1.
 
-**QEMU execution status: NOT RUN for the v0.2.0 stage in this environment
+**QEMU execution status: NOT RUN for the v1.0.0 stage in this environment
 (`qemu-system-arm` is not installed).** The user-reported external QEMU 8.2.2
-run on the prior stage (commit `d4fe6db`) predates v0.1.0 and v0.2.0; this
+run on the prior stage (commit `d4fe6db`) predates v0.1.0, v0.2.0, and v1.0.0; this
 image has not been run here or externally.
 
 ## Preemptive QEMU image: `qemu-preempt-slice` (Stage 4)
@@ -682,9 +682,9 @@ which masks kernel-aware interrupts with `BASEPRI` around the whole formatted
 write so preemptive output cannot interleave while urgent interrupts stay
 enabled.
 
-**QEMU execution status: NOT RUN for the v0.2.0 stage in this environment
+**QEMU execution status: NOT RUN for the v1.0.0 stage in this environment
 (`qemu-system-arm` is not installed).** The user-reported external QEMU 8.2.2
-run on the prior stage (commit `d4fe6db`) predates v0.1.0 and v0.2.0; this
+run on the prior stage (commit `d4fe6db`) predates v0.1.0, v0.2.0, and v1.0.0; this
 image has not been run here or externally.
 
 ## Preemptive QEMU image: `qemu-preempt-sleep`
@@ -711,9 +711,9 @@ pends `PendSV` so expired sleepers wake and idle can leave `WFI`.
 - The last task verifies wake timing, wake order, idle entry, and the 12
   self-tests, prints `QEMU-PREEMPT-SLEEP RESULT: PASS` or `FAIL`, and exits 0/1.
 
-**QEMU execution status: NOT RUN for the v0.2.0 stage in this environment
+**QEMU execution status: NOT RUN for the v1.0.0 stage in this environment
 (`qemu-system-arm` is not installed).** The user-reported external QEMU 8.2.2
-run on the prior stage (commit `d4fe6db`) predates v0.1.0 and v0.2.0; this
+run on the prior stage (commit `d4fe6db`) predates v0.1.0, v0.2.0, and v1.0.0; this
 image has not been run here or externally.
 
 ## Preemptive QEMU image: `qemu-preempt-overflow`
@@ -749,9 +749,9 @@ stack memory, this image preserves and proves the after-the-fact canary
 detector; it does not touch the MPU guard. The separate `qemu-mpu-guard` image
 exercises the MPU guard fault path.
 
-**QEMU execution status: NOT RUN for the v0.2.0 stage in this environment
+**QEMU execution status: NOT RUN for the v1.0.0 stage in this environment
 (`qemu-system-arm` is not installed).** The user-reported external QEMU 8.2.2
-run on the prior stage (commit `d4fe6db`) predates v0.1.0 and v0.2.0; this
+run on the prior stage (commit `d4fe6db`) predates v0.1.0, v0.2.0, and v1.0.0; this
 image has not been run here or externally.
 
 ## Preemptive QEMU image: `qemu-mpu-guard`
@@ -773,7 +773,7 @@ that `mpu::guard_region()` equals their own stack's 128-byte guard region.
 - If the store is not blocked, task A prints `FAIL` and exits 1; task B prints
   `FAIL` if it is ever scheduled again after task A faults.
 
-**QEMU execution status: NOT RUN for the v0.2.0 stage in this environment
+**QEMU execution status: NOT RUN for the v1.0.0 stage in this environment
 (`qemu-system-arm` is not installed).** This image has not been run here or
 externally.
 
@@ -803,7 +803,7 @@ lies strictly below the guard.
   word below the guard is unchanged. It prints
   `QEMU-MPU-RECURSION RESULT: PASS` and exits 0 only if every check passes.
 
-**QEMU execution status: NOT RUN for the v0.2.0 stage in this environment
+**QEMU execution status: NOT RUN for the v1.0.0 stage in this environment
 (`qemu-system-arm` is not installed).** This image has not been run here or
 externally.
 
@@ -840,9 +840,9 @@ priorities:
   `QEMU-PREEMPT-PRIORITY RESULT: PASS`/`FAIL`, then exits 0/1. A 300-tick
   watchdog in `SysTick` fails the run on a hang.
 
-**QEMU execution status: NOT RUN for the v0.2.0 stage in this environment
+**QEMU execution status: NOT RUN for the v1.0.0 stage in this environment
 (`qemu-system-arm` is not installed).** The user-reported external QEMU 8.2.2
-run on the prior stage (commit `d4fe6db`) predates v0.1.0 and v0.2.0; this
+run on the prior stage (commit `d4fe6db`) predates v0.1.0, v0.2.0, and v1.0.0; this
 image has not been run here or externally.
 
 ## Preemptive QEMU image: `qemu-preempt-mutex`
@@ -884,9 +884,9 @@ priorities: `LOW` (0), `MID` (1), `NOISE` (2), and `HIGH` (3).
   would starve `LOW` during phase 2, and either failure hits the 300-tick
   watchdog.
 
-**QEMU execution status: NOT RUN for the v0.2.0 stage in this environment
+**QEMU execution status: NOT RUN for the v1.0.0 stage in this environment
 (`qemu-system-arm` is not installed).** The user-reported external QEMU 8.2.2
-run on the prior stage (commit `d4fe6db`) predates v0.1.0 and v0.2.0; this
+run on the prior stage (commit `d4fe6db`) predates v0.1.0, v0.2.0, and v1.0.0; this
 image has not been run here or externally.
 
 ## Preemptive QEMU image: `qemu-preempt-queue`
@@ -916,9 +916,9 @@ then spawns two tasks on static 4 KiB stacks sharing a fixed-capacity
   self-tests), the Timer0 handler calls `mps2_an386::selftest::timer0_isr()`
   and returns so `interrupt.timer0_nvic` passes.
 
-**QEMU execution status: NOT RUN for the v0.2.0 stage in this environment
+**QEMU execution status: NOT RUN for the v1.0.0 stage in this environment
 (`qemu-system-arm` is not installed).** The user-reported external QEMU 8.2.2
-run on the prior stage (commit `d4fe6db`) predates v0.1.0 and v0.2.0; this
+run on the prior stage (commit `d4fe6db`) predates v0.1.0, v0.2.0, and v1.0.0; this
 image has not been run here or externally.
 
 ## Preemptive QEMU image: `qemu-preempt-isr-sleep`
@@ -948,16 +948,16 @@ stacks sharing a 1-message queue (`preempt::Queue<1>`):
   `Yield`, so `LOW` resumed immediately and the sleep check failed. After the
   fix the image passes.
 
-**QEMU execution status: NOT RUN for the v0.2.0 stage in this environment
+**QEMU execution status: NOT RUN for the v1.0.0 stage in this environment
 (`qemu-system-arm` is not installed).** The user-reported external QEMU 8.2.2
-run on the prior stage (commit `d4fe6db`) predates v0.1.0 and v0.2.0; this
+run on the prior stage (commit `d4fe6db`) predates v0.1.0, v0.2.0, and v1.0.0; this
 image has not been run here or externally.
 
 ## Product QEMU image: `nano-rx`
 
-`nano-rx` is the v0.2.0 product image. Unlike the regression images, it uses
+`nano-rx` is the v1.0.0 product image. Unlike the regression images, it uses
 `firmware::boot::prepare_product()` and `run_selftests_quiet()`: it prints a
-compact two-line identification (`NANO-RX 0.2.0 (2026) - Ankit Bir Gurung` and
+compact two-line identification (`NANO-RX 1.0.0 (2026) - Ankit Bir Gurung` and
 the platform line), runs the same 12 required self-tests through a silent
 `fmt::Write` sink, and prints one summary line
 (`Boot self-tests: 12 passed, 0 failed (6 kernel + 6 platform)`). A failed
@@ -1060,7 +1060,7 @@ finally sends `shutdown` and requires QEMU to exit with status 0. Windows QEMU
 stdio strips CR from redirected stdin, so the test feeds LF-terminated lines;
 CR and CRLF handling are covered by host tests.
 
-**QEMU execution status: NOT RUN for the v0.2.0 stage in this environment
+**QEMU execution status: NOT RUN for the v1.0.0 stage in this environment
 (`qemu-system-arm` is not installed).** The user-reported external QEMU 8.2.2
 run on the prior stage (commit `d4fe6db`) predates the product shell, CPU
 accounting, demo, reboot, shutdown, and BASEPRI priority changes; the current
@@ -1105,9 +1105,9 @@ minimum, 128-byte alignment, event/timer storage, watchdog snapshot, and ABI
 version 4) and compile the C demo with the Arm GNU Toolchain for the same
 Cortex-M4 hard-float ABI as Rust; only `qemu-capi` pulls in the C object.
 
-**QEMU execution status: NOT RUN for the v0.2.0 stage in this environment
+**QEMU execution status: NOT RUN for the v1.0.0 stage in this environment
 (`qemu-system-arm` is not installed).** The user-reported external QEMU 8.2.2
-run on the prior stage (commit `d4fe6db`) predates v0.1.0 and v0.2.0; this
+run on the prior stage (commit `d4fe6db`) predates v0.1.0, v0.2.0, and v1.0.0; this
 image has not been run here or externally.
 
 ## Interrupt priority QEMU image: `qemu-irq-priority`
@@ -1147,7 +1147,7 @@ queue checks followed by `QEMU-IRQ-PRIORITY RESULT: PASS` (exit 0) or `FAIL`
 priority/masking contract on the emulated core; it is not a latency benchmark
 and no real-time timing is claimed from it.
 
-**QEMU execution status: NOT RUN for the v0.2.0 stage in this environment
+**QEMU execution status: NOT RUN for the v1.0.0 stage in this environment
 (`qemu-system-arm` is not installed).** This new image has not been run here or
 externally.
 
@@ -1202,7 +1202,7 @@ it prints `Async exec`/`Async checks` lines and
 `QEMU-ASYNC-EXEC RESULT: PASS` (exit 0) or `FAIL` (exit 1). A 300-tick SysTick
 watchdog fails a hang.
 
-**QEMU execution status: NOT RUN for the v0.2.0 stage in this environment
+**QEMU execution status: NOT RUN for the v1.0.0 stage in this environment
 (`qemu-system-arm` is not installed).** This new image has not been run here or
 externally.
 
@@ -1720,10 +1720,13 @@ safety comment.
 - **Diagnostics in `.data`:** `DIAGNOSTICS` has nonzero initial values
   (`u32::MAX` task sentinels and `u8::MAX` task-state slots), so it is placed in
   `.data` (108 bytes, plus 4 bytes each in `qemu-preempt-overflow` and
-  `qemu-preempt-priority`, and 16 bytes in `qemu-preempt-mutex`, for their
-  nonzero-initialized atomics; `nano-rx` adds the 8-byte `DEMO_LOCK` and
-  `qemu-irq-priority` adds its 8-byte `MUTEX`, both 116 bytes total) with a
-  load image in the code region that `cortex-m-rt` copies to RAM before `main`.
+  `qemu-preempt-priority` for their `u32::MAX` sentinel atomics; 32 bytes in
+  `qemu-preempt-mutex` for four 8-byte static mutexes; 12 bytes each in
+  `nano-rx`, `qemu-irq-priority`, and `qemu-events-timeouts` for an 8-byte
+  mutex and a 4-byte timer handle; 16 bytes in `qemu-timers-exit` for an 8-byte
+  mutex and two 4-byte timer handles; and 4 bytes in `qemu-watchdog` for a
+  task-ID atomic) with a load image in the code region that `cortex-m-rt` copies
+  to RAM before `main`.
 - **No heap:** tasks, executors, diagnostics, and self-test reports are
   fixed-size values.
 - **Abort on panic:** release profile uses `panic = "abort"`, `opt-level = "z"`,

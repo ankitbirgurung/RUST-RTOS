@@ -5,7 +5,7 @@ complete runnable product image for QEMU's `mps2-an386` machine. It is built
 around a preemptive fixed-priority scheduler, has no heap, and keeps the
 hardware-independent kernel free of `unsafe` code.
 
-The v0.2.0 product image is **`nano-rx.elf`**. It boots to a short banner and
+The v1.0.0 product image is **`nano-rx.elf`**. It boots to a short banner and
 the `nano-rx> ` prompt, then stays running until you type `shutdown` or stop
 QEMU. The same firmware package also builds eighteen regression and demo
 images that test the scheduler, mutex, queue, events and timeouts, software
@@ -125,7 +125,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\tools\package.ps1
 
 This builds the product ELF with `--remap-path-prefix`, strips debug
 information, verifies the ELF contains no local `C:\Users` or repository path,
-and writes `target\dist\nano-rx-v0.2.0.zip` containing:
+and writes `target\dist\nano-rx-v1.0.0.zip` containing:
 
 - `nano-rx.elf`
 - `LICENSE-MIT`
@@ -268,5 +268,5 @@ Copyright 2026 Ankit Bir Gurung.
 - [BENCHMARKS.md](BENCHMARKS.md): measured image sizes, hashes, and timing
   notes.
 - [docs/learning.md](docs/learning.md): plain-language notes, key code lines,
-  and one exercise for each stage and v1.0 feature through the C ABI and shell
+  and one exercise for each stage and v1.0.0 feature through the C ABI and shell
   commands.

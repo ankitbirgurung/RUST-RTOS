@@ -368,7 +368,7 @@ function Invoke-QemuShellTest {
             $failure = 'shell prompt missing'
         } else {
             $bootText = $state.Output.ToString()
-            if ($bootText -notmatch 'NANO-RX 0\.2\.0 \(2026\)') {
+            if ($bootText -notmatch 'NANO-RX 1\.0\.0 \(2026\)') {
                 $failure = 'product boot identification missing'
             } elseif ($bootText -notmatch 'Boot self-tests:\s+12 passed, 0 failed') {
                 $failure = 'boot self-test summary did not report 12 passed, 0 failed'
@@ -411,7 +411,7 @@ function Invoke-QemuShellTest {
             @{
                 Name = 'version'
                 Input = "version`n"
-                Pattern = '(?s)NANO-RX 0\.2\.0.*Kernel\s*:\s*0\.2\.0.*Release\s*:\s*2026.*Build\s*:\s*0\.2\.0\+thumbv7em-none-eabihf\.release'
+                Pattern = '(?s)NANO-RX 1\.0\.0.*Kernel\s*:\s*1\.0\.0.*Release\s*:\s*2026.*Build\s*:\s*1\.0\.0\+thumbv7em-none-eabihf\.release'
             },
             @{
                 Name = 'errors'
@@ -589,7 +589,7 @@ function Invoke-QemuShellTest {
         if ([string]::IsNullOrEmpty($failure)) {
             $from = $state.Output.Length
             Send-QemuShellText -State $state -Text "reboot`n"
-            $pattern = '(?s)Rebooting\.\.\..*NANO-RX 0\.2\.0 \(2026\).*Boot self-tests:\s+12 passed, 0 failed.*NANO-RX READY.*nano-rx> '
+            $pattern = '(?s)Rebooting\.\.\..*NANO-RX 1\.0\.0 \(2026\).*Boot self-tests:\s+12 passed, 0 failed.*NANO-RX READY.*nano-rx> '
             if (-not (Wait-QemuShellText -State $state -Pattern $pattern -TimeoutMs (& $remaining 15000) -From $from)) {
                 $failure = 'reboot did not return to a fresh banner and prompt'
             }
@@ -621,7 +621,7 @@ function Invoke-QemuShellTest {
         if ([string]::IsNullOrEmpty($failure)) {
             $from = $state.Output.Length
             Send-QemuShellText -State $state -Text "version`n"
-            if (-not (Wait-QemuShellText -State $state -Pattern '(?s)NANO-RX 0\.2\.0.*Release\s*:\s*2026' -TimeoutMs (& $remaining 5000) -From $from)) {
+            if (-not (Wait-QemuShellText -State $state -Pattern '(?s)NANO-RX 1\.0\.0.*Release\s*:\s*2026' -TimeoutMs (& $remaining 5000) -From $from)) {
                 $failure = 'prompt after reboot did not answer version'
             }
         }
