@@ -848,9 +848,7 @@ mod tests {
     #[test]
     fn damaged_media_is_rejected_on_insert_and_operations() {
         let mut corrupt = MemoryDisk::new();
-        for byte in &mut corrupt.data {
-            *byte = 0xA5;
-        }
+        corrupt.data.fill(0xA5);
         let mut storage = Storage::new(corrupt);
         assert_eq!(storage.insert(), Err(StorageError::Damaged));
         assert_eq!(storage.state(), MediaState::Ejected);
@@ -877,7 +875,8 @@ mod tests {
         // Locate the first root-directory block by scanning for the short
         // name entry of ok.txt and overwriting its first bytes and size.
         let mut offset = None;
-        for (index, chunk) in disk.data.chunks_exact(BLOCK_SIZE).enumerate() {
+        let (chunks, _) = disk.data.as_chunks::<BLOCK_SIZE>();
+        for (index, chunk) in chunks.iter().enumerate() {
             if chunk.windows(11).any(|w| w == b"OK      TXT") {
                 offset = Some(index * BLOCK_SIZE);
                 break;

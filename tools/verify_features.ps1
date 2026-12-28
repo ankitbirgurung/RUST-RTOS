@@ -119,6 +119,8 @@ $shellMarkers = @('task_shell', 'task_demo_producer', 'task_demo_consumer', 'she
 # File-command parser helpers are compiled into the shell only when both
 # `shell` and `usb-storage` are enabled.
 $shellFileMarkers = @('parse_path_token', 'parse_single_path_command')
+# Every build with the robot task must keep the shared safe motor stop.
+$safeStopMarkers = @('robot_safe_stop')
 $robotMarkers = @('robot_task', 'blackbox_app', 'kernel8blackbox')
 $allFeatureMarkers = @(
     'task_shell',
@@ -135,16 +137,16 @@ $allFeatureMarkers = @(
     'nano_rx_abi_version'
 )
 
-Assert-Markers $images['core'] @() ($allFeatureMarkers + $shellFileMarkers)
-Assert-Markers $images['shell'] $shellMarkers (@('usb_storage_task', 'SemihostingDisk', 'robot_task', 'blackbox_app', 'kernel8blackbox', 'kernel8selftest', 'nano_rx_abi_version') + $shellFileMarkers)
-Assert-Markers $images['usb-storage'] $usbMarkers (@('task_shell', 'kernel5shell', 'robot_task', 'blackbox_app', 'kernel8blackbox', 'kernel8selftest', 'nano_rx_abi_version') + $shellFileMarkers)
-Assert-Markers $images['robot'] @('robot_task') (@('task_shell', 'kernel5shell', 'usb_storage_task', 'SemihostingDisk', 'blackbox_app', 'kernel8blackbox', 'kernel8selftest', 'nano_rx_abi_version') + $shellFileMarkers)
-Assert-Markers $images['blackbox'] @('robot_task', 'blackbox_app', 'kernel8blackbox') (@('task_shell', 'kernel5shell', 'usb_storage_task', 'SemihostingDisk', 'kernel8selftest', 'nano_rx_abi_version') + $shellFileMarkers)
-Assert-Markers $images['selftests'] @('kernel8selftest') (@('task_shell', 'kernel5shell', 'usb_storage_task', 'SemihostingDisk', 'robot_task', 'blackbox_app', 'kernel8blackbox', 'nano_rx_abi_version') + $shellFileMarkers)
-Assert-Markers $images['shell+usb-storage'] ($shellMarkers + $usbMarkers + $shellFileMarkers) @('robot_task', 'blackbox_app', 'kernel8blackbox', 'kernel8selftest', 'nano_rx_abi_version')
-Assert-Markers $images['all'] ($shellMarkers + $usbMarkers + $shellFileMarkers + $robotMarkers + @('kernel8selftest')) @('nano_rx_abi_version')
-Assert-Markers $images['selftests-only'] @('kernel8selftest') (@('task_shell', 'usb_storage_task', 'SemihostingDisk', 'robot_task', 'blackbox_app', 'kernel8blackbox', 'nano_rx_abi_version') + $shellFileMarkers)
-Assert-Markers $images['capi'] @('kernel8selftest', 'nano_rx_abi_version', 'nano_rx_task_create') (@('task_shell', 'kernel5shell', 'usb_storage_task', 'SemihostingDisk', 'robot_task', 'blackbox_app', 'kernel8blackbox') + $shellFileMarkers)
+Assert-Markers $images['core'] @() ($allFeatureMarkers + $shellFileMarkers + $safeStopMarkers)
+Assert-Markers $images['shell'] $shellMarkers (@('usb_storage_task', 'SemihostingDisk', 'robot_task', 'blackbox_app', 'kernel8blackbox', 'kernel8selftest', 'nano_rx_abi_version') + $shellFileMarkers + $safeStopMarkers)
+Assert-Markers $images['usb-storage'] $usbMarkers (@('task_shell', 'kernel5shell', 'robot_task', 'blackbox_app', 'kernel8blackbox', 'kernel8selftest', 'nano_rx_abi_version') + $shellFileMarkers + $safeStopMarkers)
+Assert-Markers $images['robot'] (@('robot_task') + $safeStopMarkers) (@('task_shell', 'kernel5shell', 'usb_storage_task', 'SemihostingDisk', 'blackbox_app', 'kernel8blackbox', 'kernel8selftest', 'nano_rx_abi_version') + $shellFileMarkers)
+Assert-Markers $images['blackbox'] (@('robot_task', 'blackbox_app', 'kernel8blackbox') + $safeStopMarkers) (@('task_shell', 'kernel5shell', 'usb_storage_task', 'SemihostingDisk', 'kernel8selftest', 'nano_rx_abi_version') + $shellFileMarkers)
+Assert-Markers $images['selftests'] @('kernel8selftest') (@('task_shell', 'kernel5shell', 'usb_storage_task', 'SemihostingDisk', 'robot_task', 'blackbox_app', 'kernel8blackbox', 'nano_rx_abi_version') + $shellFileMarkers + $safeStopMarkers)
+Assert-Markers $images['shell+usb-storage'] ($shellMarkers + $usbMarkers + $shellFileMarkers) (@('robot_task', 'blackbox_app', 'kernel8blackbox', 'kernel8selftest', 'nano_rx_abi_version') + $safeStopMarkers)
+Assert-Markers $images['all'] ($shellMarkers + $usbMarkers + $shellFileMarkers + $robotMarkers + $safeStopMarkers + @('kernel8selftest')) @('nano_rx_abi_version')
+Assert-Markers $images['selftests-only'] @('kernel8selftest') (@('task_shell', 'usb_storage_task', 'SemihostingDisk', 'robot_task', 'blackbox_app', 'kernel8blackbox', 'nano_rx_abi_version') + $shellFileMarkers + $safeStopMarkers)
+Assert-Markers $images['capi'] @('kernel8selftest', 'nano_rx_abi_version', 'nano_rx_task_create') (@('task_shell', 'kernel5shell', 'usb_storage_task', 'SemihostingDisk', 'robot_task', 'blackbox_app', 'kernel8blackbox') + $shellFileMarkers + $safeStopMarkers)
 
 # Static task stacks and feature-owned RAM must exist only in builds that enable them.
 $coreSymbols = Get-Symbols -Elf $images['core'].Elf
@@ -204,7 +206,7 @@ foreach ($row in $rows) {
     $report.Add(('| {0} | `{1}` | {2} | {3} | {4} | {5} | {6} | {7} | {8} |' -f $row.Variant, $row.Features, $row.Flash, $row.Text, $row.Rodata, $row.Data, $row.Bss, $row.Uninit, $row.Ram))
 }
 $report.Add('')
-$report.Add('Symbol checks: feature tasks, shell parser and USB file-command helpers, USB storage task/device/FAT symbols, black-box storage, self-tests, and C ABI symbols appear only in builds that enable them; `shell` and `usb-storage` are independent features.')
+$report.Add('Symbol checks: feature tasks, shell parser and USB file-command helpers, USB storage task/device/FAT symbols, the shared robot safe-stop path, black-box storage, self-tests, and C ABI symbols appear only in builds that enable them; `shell` and `usb-storage` are independent features.')
 $reportPath = Join-Path $outDir 'report.md'
 [System.IO.File]::WriteAllLines($reportPath, $report)
 Write-Host ''

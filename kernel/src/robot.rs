@@ -712,6 +712,31 @@ mod tests {
     }
 
     #[test]
+    fn every_safe_state_reason_forces_zero_motor_outputs() {
+        let reasons = [
+            SafeStateReason::Boot,
+            SafeStateReason::EmergencyStop,
+            SafeStateReason::Fault,
+            SafeStateReason::Panic,
+            SafeStateReason::WatchdogExpiry,
+            SafeStateReason::Reset,
+            SafeStateReason::CommandTimeout,
+        ];
+        for reason in reasons {
+            let mut controller = RobotController::new(ControlSettings::default_settings());
+            assert!(controller.arm(0));
+            controller.trip(reason);
+            let robot = SimulatedTwoWheelRobot::new(800);
+            let sensors = robot.sensors();
+            let decision = controller.step(&RobotInputs::from_sensors(1, sensors));
+            assert_eq!(decision.command, MotorOutput::ZERO);
+            assert_eq!(decision.output, MotorOutput::ZERO);
+            assert_eq!(decision.safe_state, Some(reason));
+            assert!(controller.is_safe());
+        }
+    }
+
+    #[test]
     fn sensor_fault_stops_a_running_closed_loop_robot() {
         let mut robot = SimulatedTwoWheelRobot::new(800);
         let mut controller = RobotController::new(ControlSettings::default_settings());

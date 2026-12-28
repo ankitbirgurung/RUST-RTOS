@@ -6,6 +6,12 @@
 //! wait on kernel events; file work therefore never runs in the robot control
 //! task or in interrupt handlers.
 //!
+//! The `Storage` value itself is a local on the storage task's stack, so no
+//! other task or interrupt handler can reach the filesystem object. Client
+//! calls reject interrupt context and only publish a request; the request
+//! buffer is protected by the client mutex and the response is published only
+//! after the storage task finishes the operation.
+//!
 //! On QEMU the block device is [`mps2_an386::usb_disk::SemihostingDisk`], which
 //! reads and writes the single fixed host image `nano-rx-usb.img` through ARM
 //! semihosting. Real USB hardware is not implemented.
@@ -121,15 +127,13 @@ impl Response {
     }
 }
 
-/// Wrapper that lets a single-owner value live in a `static`.
+/// Wrapper that lets the request/response buffers live in a `static`.
 struct Shared<T>(UnsafeCell<T>);
 
 // SAFETY: access is serialized by the request/response event handshake and
 // the client mutex; see the comments on each access below.
 unsafe impl<T> Sync for Shared<T> {}
 
-static USB_STORAGE: Shared<Storage<SemihostingDisk>> =
-    Shared(UnsafeCell::new(Storage::new(SemihostingDisk::new())));
 static USB_REQUEST: Shared<Request> = Shared(UnsafeCell::new(Request::new()));
 static USB_RESPONSE: Shared<Response> = Shared(UnsafeCell::new(Response::new()));
 
@@ -210,7 +214,10 @@ fn wait_response_ready() -> Result<(), StorageError> {
 }
 
 fn with_client<R>(operation: impl FnOnce() -> Result<R, StorageError>) -> Result<R, StorageError> {
-    if USB_CLIENT_LOCK.lock().is_err() {
+    // File work is task-context only: never touch the request/response
+    // buffers from an interrupt handler. The mutex below also rejects
+    // interrupt context; this check makes the rule explicit.
+    if preempt::in_interrupt() || USB_CLIENT_LOCK.lock().is_err() {
         return Err(StorageError::Io);
     }
     let result = operation();
@@ -512,10 +519,13 @@ fn handle_request(storage: &mut Storage<SemihostingDisk>, request: &Request) {
 }
 
 /// Storage task: the only context that performs file I/O.
+///
+/// The `Storage` object lives on this task's stack, so filesystem state cannot
+/// be reached from the robot control task or an interrupt handler. Other tasks
+/// only exchange fixed-size requests and responses through the event
+/// handshake.
 pub extern "C" fn usb_storage_task(_arg: u32) -> ! {
-    // SAFETY: `usb_storage_task` is spawned exactly once and is the only
-    // context that dereferences the storage cell.
-    let storage = unsafe { &mut *USB_STORAGE.0.get() };
+    let mut storage = Storage::new(SemihostingDisk::new());
     loop {
         if REQUEST_EVENT
             .wait(REQUEST_BIT, preempt::EventWaitMode::Any)
@@ -527,6 +537,6 @@ pub extern "C" fn usb_storage_task(_arg: u32) -> ! {
         // SAFETY: the client wrote the request before setting REQUEST_EVENT
         // and waits for the response before reusing the buffer.
         let request = unsafe { &*USB_REQUEST.0.get() };
-        handle_request(storage, request);
+        handle_request(&mut storage, request);
     }
 }

@@ -251,8 +251,10 @@ the prompt. `tasks` reports CPU usage from context-switch tick accounting at
 1 ms tick resolution.
 
 The `usb` and file commands are compiled only when both `shell` and
-`usb-storage` are enabled. All FAT work runs in a dedicated low-priority
-storage task, never in the shell, robot, or interrupt handlers. On QEMU the
+`usb-storage` are enabled. All FAT work runs in a dedicated lowest-priority
+storage task with its filesystem state on that task's stack, never in the
+shell, robot, or interrupt handlers; the robot task keeps its shared safe-stop
+path in every build with the robot feature. On QEMU the
 stick is a single fixed host file, `nano-rx-usb.img`, accessed through
 semihosting; real USB hardware is not implemented. Create the image with
 `cargo run --locked -p usb-image -- .\nano-rx-usb.img 1024` and run QEMU with

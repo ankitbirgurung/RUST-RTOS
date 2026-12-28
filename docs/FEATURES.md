@@ -61,8 +61,10 @@ The script checks that:
   storage, self-test symbols, and C ABI exports appear only in builds that
   enable them;
 - feature-owned static RAM (`STACK_SHELL`, `STACK_DEMO_PRODUCER`,
-  `STACK_DEMO_CONSUMER`, `STACK_ROBOT`, `BLACKBOX`) is absent from the core
-  build;
+  `STACK_DEMO_CONSUMER`, `STACK_ROBOT`, `STACK_USB_STORAGE`, `BLACKBOX`) is
+  absent from the core build;
+- the shared `robot_safe_stop` path appears in every build with the robot
+  feature and is absent from builds without it;
 - the core image is the smallest product image, and `shell`/`usb-storage` do
   not pull in each other or the robot/black-box/self-test features;
 - the C API symbols appear in `qemu-capi` and not in a build without `capi`.
@@ -83,12 +85,13 @@ generated table is written to `target/feature-check/report.md`):
 
 The `usb-storage` row above is the feature-split baseline: at that commit the
 feature flag existed but its storage layer had not yet been added, so the
-image matched the core exactly. After the storage implementation and item 4
-shell commands, the `usb-storage` build is 59,348 bytes of flash and 16,396
-bytes of static RAM; `shell+usb-storage` is 79,948 / 29,928 and `all` is
-93,668 / 37,428. The final per-build sizes after the stack and tickless items
-are recorded in the v1.2 results section of
-[BENCHMARKS.md](../BENCHMARKS.md) and [MEMORY.md](../MEMORY.md).
+image matched the core exactly. After item 5 (storage on the storage task's
+stack, lowest-priority storage task, and the shared robot safe-stop path), the
+`usb-storage` build is 59,380 bytes of flash and 16,380 bytes of static RAM;
+`shell+usb-storage` is 79,884 / 29,912 and `all` is 93,412 / 37,412. The final
+per-build sizes after the stack and tickless items are recorded in the v1.2
+results section of [BENCHMARKS.md](../BENCHMARKS.md) and
+[MEMORY.md](../MEMORY.md).
 
 ## USB storage (item 3)
 
@@ -154,6 +157,40 @@ all FAT operations. The parser tests are compiled with and without
 `usb-storage` so the commands are rejected when the feature is absent. QEMU
 execution of these commands is **NOT RUN** here; host tests exercise the
 underlying file operations against a real FAT image.
+
+## File-work isolation and safe motor stops (item 5)
+
+File work is isolated from control and interrupt contexts:
+
+- The `Storage<SemihostingDisk>` value is a local on the `usb_storage_task`
+  stack, not a shared static. No other task or interrupt handler can reach the
+  filesystem object; clients exchange fixed-size requests and responses
+  through the client mutex and kernel events.
+- `usb_storage_task` runs at `LOWEST_PRIORITY` (0), below the robot control
+  task and worker (1), heartbeat and demo tasks (2), and shell (3). The shell
+  blocks on the response event, so file work never extends a shell or control
+  task's execution and the robot task can preempt it.
+- Client calls reject interrupt context before touching the request/response
+  buffers (`preempt::in_interrupt()`), in addition to the mutex's own
+  interrupt-context rejection.
+- The robot task and black-box code contain no storage calls. In builds without
+  `usb-storage`, the ELF verification confirms that no storage, semihosting
+  disk, or storage-task symbols are present.
+
+Safe motor stops remain in every robot build:
+
+- Both `robot_task` variants (with and without `blackbox`) call the shared,
+  out-of-line `robot_safe_stop` helper whenever a safe-state decision, frozen
+  black box, or demo failure stops the simulated motors. `tools/verify_features.ps1`
+  requires `robot_safe_stop` in the `robot`, `blackbox`, and `all` ELFs and
+  forbids it everywhere else.
+- The kernel robot test `every_safe_state_reason_forces_zero_motor_outputs`
+  checks every `SafeStateReason` (`Boot`, `EmergencyStop`, `Fault`, `Panic`,
+  `WatchdogExpiry`, `Reset`, `CommandTimeout`) forces zero command and output
+  while preserving the latched reason.
+
+QEMU execution of these paths remains **NOT RUN** here; the isolation and
+safe-stop checks are static, host-tested, and ELF-verified.
 
 ## Notes
 

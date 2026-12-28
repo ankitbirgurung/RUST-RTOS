@@ -19,6 +19,17 @@ use kernel::safety::SafeStateReason;
 #[cfg(feature = "blackbox")]
 use crate::blackbox_app;
 
+/// Shared safe-stop action used by every robot build.
+///
+/// Both motors are driven to zero through this out-of-line helper so ELF
+/// verification can prove the safe-stop path is present in every build that
+/// enables the robot task, with or without the black box or USB storage
+/// features.
+#[inline(never)]
+fn robot_safe_stop(robot: &mut SimulatedTwoWheelRobot) {
+    core::hint::black_box(robot).stop_motors();
+}
+
 /// Simulated robot control period in kernel ticks.
 pub const ROBOT_CONTROL_PERIOD_TICKS: u32 = 5;
 /// Initial simulated distance to the target in millimetres.
@@ -64,7 +75,7 @@ pub extern "C" fn robot_task(_arg: u32) -> ! {
         if blackbox_app::is_frozen() {
             // Preserve the frozen evidence and keep the simulated motors off
             // until an operator clears the failure record.
-            robot.stop_motors();
+            robot_safe_stop(&mut robot);
             let _ = preempt::sleep(50);
             continue;
         }
@@ -113,7 +124,7 @@ pub extern "C" fn robot_task(_arg: u32) -> ! {
         arm_next = false;
 
         if should_freeze {
-            robot.stop_motors();
+            robot_safe_stop(&mut robot);
             if demo_requested {
                 blackbox_app::mark_demo_crashed();
                 panic!("blackbox demo crash after sensor failure");
@@ -152,7 +163,7 @@ pub extern "C" fn robot_task(_arg: u32) -> ! {
         arm_next = false;
 
         if should_freeze {
-            robot.stop_motors();
+            robot_safe_stop(&mut robot);
             let _ = preempt::sleep(1000);
             continue;
         }

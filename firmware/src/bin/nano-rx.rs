@@ -55,8 +55,11 @@ const WORKER_PRIORITY: preempt::Priority = 1;
 const SHELL_PRIORITY: preempt::Priority = 3;
 #[cfg(feature = "shell")]
 const DEMO_PRIORITY: preempt::Priority = 2;
+// File work runs at the lowest task priority so the robot control task,
+// worker, demo, heartbeat, and shell always preempt it. The shell blocks on
+// kernel events while the storage task completes the request.
 #[cfg(feature = "usb-storage")]
-const USB_STORAGE_PRIORITY: preempt::Priority = 1;
+const USB_STORAGE_PRIORITY: preempt::Priority = preempt::LOWEST_PRIORITY;
 
 const HEARTBEAT_SLEEP_TICKS: u32 = 250;
 const WORKER_SLEEP_TICKS: u32 = 40;
