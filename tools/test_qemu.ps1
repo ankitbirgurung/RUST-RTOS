@@ -121,7 +121,8 @@ $images = @(
     @{ Name = 'qemu-mpu-recursion'; Marker = 'QEMU-MPU-RECURSION RESULT: PASS' },
     @{ Name = 'qemu-watchdog'; Marker = 'QEMU-WATCHDOG RESULT: PASS' },
     @{ Name = 'robot_motor'; Marker = 'ROBOT-MOTOR RESULT: PASS' },
-    @{ Name = 'qemu-safe-state'; Marker = 'QEMU-SAFE-STATE RESULT: PASS' }
+    @{ Name = 'qemu-safe-state'; Marker = 'QEMU-SAFE-STATE RESULT: PASS' },
+    @{ Name = 'qemu-robot'; Marker = 'QEMU-ROBOT RESULT: PASS' }
 )
 
 # Runs the MPS2 firmware under QEMU and captures combined stdout/stderr plus

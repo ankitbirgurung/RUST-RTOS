@@ -26,6 +26,7 @@ pub mod notification;
 pub mod platform;
 pub mod preempt;
 pub mod queue;
+pub mod robot;
 pub mod safety;
 pub mod scheduler;
 pub mod selftest;
@@ -55,6 +56,13 @@ pub use notification::IrqSignal;
 pub use platform::Platform;
 pub use preempt::{PreemptScheduler, TaskExitError, TaskInfo};
 pub use queue::{MessageQueue, QueueError, ReceiveOutcome, SendOutcome, MAX_QUEUE_WAITERS};
+pub use robot::{
+    ControlDecision, ControlSettings, DistanceReading, DistanceSensorDriver, EncoderDriver,
+    MotorDriver, MotorOutput, RobotController, RobotInputs, RobotSensors, SimulatedDistanceSensor,
+    SimulatedMotorDriver, SimulatedTwoWheelRobot, ROBOT_DEFAULT_BALANCE_GAIN,
+    ROBOT_DEFAULT_COMMAND_TIMEOUT_TICKS, ROBOT_DEFAULT_DAMPING_GAIN, ROBOT_DEFAULT_GAIN,
+    ROBOT_DEFAULT_TARGET_DISTANCE_MM, ROBOT_MAX_COMMAND,
+};
 pub use safety::{SafeState, SafeStateReason};
 pub use scheduler::Schedule;
 pub use stack::{

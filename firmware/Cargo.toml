@@ -156,6 +156,13 @@ test = false
 bench = false
 required-features = ["firmware"]
 
+[[bin]]
+name = "qemu-robot"
+path = "src/bin/qemu-robot.rs"
+test = false
+bench = false
+required-features = ["firmware"]
+
 # The firmware targets the bare-metal MPS2 AN386 machine only; host workspace
 # builds see an empty library and do not pull in Cortex-M crates.
 [target.'cfg(all(target_arch = "arm", target_os = "none"))'.dependencies]
