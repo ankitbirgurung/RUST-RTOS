@@ -16,6 +16,7 @@
 //! these modules directly.
 
 pub mod async_exec;
+pub mod blackbox;
 pub mod context;
 pub mod diag;
 pub mod event;
@@ -38,6 +39,10 @@ pub mod timer;
 pub mod watchdog;
 
 pub use async_exec::{AsyncExecutor, AsyncTaskId, PollOutcome, WakeSet, MAX_WAKE_TASKS};
+pub use blackbox::{
+    BlackBox, BlackBoxError, BlackBoxFreezeReason, BlackBoxRecord, BLACKBOX_MAGIC,
+    BLACKBOX_VERSION, HEADER_CRC_BYTES, NO_SAFE_STATE, RECORD_CRC_BYTES,
+};
 pub use diag::{
     BootIdentity, Diagnostics, DiagnosticsSnapshot, ErrorCode, FaultCode, KernelError,
     RuntimeDiagnostics, SelfTestSummary, Severity, DIAGNOSTICS,

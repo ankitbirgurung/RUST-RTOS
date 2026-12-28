@@ -5,18 +5,19 @@
 //!
 //! The product boots with a short identification line, runs the required
 //! kernel/platform self-tests silently, and starts a small interactive system:
-//! a highest-priority shell task, a heartbeat task, a worker task, and a
-//! producer/consumer demo. `UART0RX` passes each received byte to a
-//! fixed-capacity preemptive queue with `send_from_isr`; the shell task blocks
-//! on that queue and edits one command line with no heap. The shell handles
-//! `help`, `version`, `uptime`, `tasks`, `errors`, `demo start|stop|status`,
-//! `events`/`event`, `timers`/`timer`, `watchdog`, `reboot`, and `shutdown`,
-//! and stays running until the user shuts it down.
+//! a highest-priority shell task, a heartbeat task, a worker task, a simulated
+//! robot control task, and a producer/consumer demo. `UART0RX` passes each
+//! received byte to a fixed-capacity preemptive queue with `send_from_isr`;
+//! the shell task blocks on that queue and edits one command line with no
+//! heap. The shell handles `help`, `version`, `uptime`, `tasks`, `errors`,
+//! `demo start|stop|status`, `events`/`event`, `timers`/`timer`, `watchdog`,
+//! `reboot`, and `shutdown`, and stays running until the user shuts it down.
 
 use core::fmt::Write;
 use core::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 
 use cortex_m::peripheral::NVIC;
+use cortex_m_arch::fault;
 use cortex_m_arch::preempt;
 use cortex_m_rt::{entry, exception};
 use kernel::diag::{AUTHOR, BUILD_ID, DIAGNOSTICS, KERNEL_VERSION, RELEASE_YEAR};
@@ -52,6 +53,7 @@ static mut STACK_HEARTBEAT: AlignedStack = AlignedStack([0; 1024]);
 static mut STACK_WORKER: AlignedStack = AlignedStack([0; 1024]);
 static mut STACK_DEMO_PRODUCER: AlignedStack = AlignedStack([0; 1024]);
 static mut STACK_DEMO_CONSUMER: AlignedStack = AlignedStack([0; 1024]);
+static mut STACK_ROBOT: AlignedStack = AlignedStack([0; 1024]);
 
 static HEARTBEAT_COUNT: AtomicU32 = AtomicU32::new(0);
 static WORKER_COUNT: AtomicU32 = AtomicU32::new(0);
@@ -770,6 +772,8 @@ fn fail(stage: u32) -> ! {
 fn main() -> ! {
     let mut core = cortex_m_arch::boot::init();
     let mut console = qemu_m3::boot::prepare_product(&mut core.NVIC);
+    qemu_m3::robot_app::init();
+    fault::set_safe_state_hook(qemu_m3::robot_app::on_safe_state);
 
     timer::init(&mut core.SYST);
     let report = qemu_m3::boot::run_selftests_quiet();
@@ -813,6 +817,8 @@ fn main() -> ! {
     // SAFETY: as above, `STACK_DEMO_CONSUMER` is borrowed once for the demo consumer.
     let stack_demo_consumer: &'static mut [u32] =
         unsafe { &mut (*core::ptr::addr_of_mut!(STACK_DEMO_CONSUMER)).0 };
+    // SAFETY: as above, `STACK_ROBOT` is borrowed once for the robot task.
+    let stack_robot: &'static mut [u32] = unsafe { &mut (*core::ptr::addr_of_mut!(STACK_ROBOT)).0 };
 
     if preempt::spawn(stack_shell, task_shell, 0, SHELL_PRIORITY).is_err() {
         fail(1);
@@ -828,6 +834,16 @@ fn main() -> ! {
     }
     if preempt::spawn(stack_demo_consumer, task_demo_consumer, 4, DEMO_PRIORITY).is_err() {
         fail(5);
+    }
+    if preempt::spawn(
+        stack_robot,
+        qemu_m3::robot_app::robot_task,
+        5,
+        WORKER_PRIORITY,
+    )
+    .is_err()
+    {
+        fail(6);
     }
 
     preempt::start()

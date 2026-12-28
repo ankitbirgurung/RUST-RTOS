@@ -285,8 +285,8 @@ function Get-CpuAccountingFailure {
 
     $cpuPattern = 'cpu=(\d+)\s+ticks\s+\((\d+(?:\.\d+)?)%\)'
     $cpuMatches = [regex]::Matches($TasksText, $cpuPattern)
-    if ($cpuMatches.Count -ne 6) {
-        return "tasks output did not report six CPU entries (got $($cpuMatches.Count))"
+    if ($cpuMatches.Count -ne 7) {
+        return "tasks output did not report seven CPU entries (got $($cpuMatches.Count))"
     }
     $totalCpuTicks = [long]0
     foreach ($match in $cpuMatches) {
@@ -379,7 +379,7 @@ function Invoke-QemuShellTest {
             }
         }
 
-        $tasksPattern = '(?s)Tasks:\s+5.*id=0\s+state=Running\s+priority=3\s+cpu=\d+\s+ticks\s+\(\d+\.\d+%\).*id=1\s+state=\w+\s+priority=2\s+cpu=\d+\s+ticks\s+\(\d+\.\d+%\).*id=2\s+state=\w+\s+priority=1\s+cpu=\d+\s+ticks\s+\(\d+\.\d+%\).*id=3\s+state=\w+\s+priority=2\s+cpu=\d+\s+ticks\s+\(\d+\.\d+%\).*id=4\s+state=\w+\s+priority=2\s+cpu=\d+\s+ticks\s+\(\d+\.\d+%\).*idle\s+state=Idle\s+cpu=\d+\s+ticks\s+\(\d+\.\d+%\)'
+        $tasksPattern = '(?s)Tasks:\s+6.*id=0\s+state=Running\s+priority=3\s+cpu=\d+\s+ticks\s+\(\d+\.\d+%\).*id=1\s+state=\w+\s+priority=2\s+cpu=\d+\s+ticks\s+\(\d+\.\d+%\).*id=2\s+state=\w+\s+priority=1\s+cpu=\d+\s+ticks\s+\(\d+\.\d+%\).*id=3\s+state=\w+\s+priority=2\s+cpu=\d+\s+ticks\s+\(\d+\.\d+%\).*id=4\s+state=\w+\s+priority=2\s+cpu=\d+\s+ticks\s+\(\d+\.\d+%\).*id=5\s+state=\w+\s+priority=1\s+cpu=\d+\s+ticks\s+\(\d+\.\d+%\).*idle\s+state=Idle\s+cpu=\d+\s+ticks\s+\(\d+\.\d+%\)'
 
         # Run tasks immediately after boot, then read uptime after tasks, and
         # verify CPU percentages and tick totals are internally consistent.

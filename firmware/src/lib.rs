@@ -7,4 +7,5 @@
 
 pub mod boot;
 pub mod preempt_test;
+pub mod robot_app;
 pub mod uart_rx;
