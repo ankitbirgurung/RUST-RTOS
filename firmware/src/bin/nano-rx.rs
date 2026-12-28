@@ -23,6 +23,8 @@ use kernel::diag::DIAGNOSTICS;
 use kernel::diag::{AUTHOR, BUILD_ID, KERNEL_VERSION, RELEASE_YEAR};
 #[cfg(feature = "selftests")]
 use kernel::selftest::KERNEL_CASES;
+#[cfg(all(feature = "shell", feature = "usb-storage"))]
+use kernel::shell::UsbAction;
 #[cfg(feature = "shell")]
 use kernel::shell::{parse_command, Command, DemoAction, LineEditor, LineEvent, MAX_LINE_BYTES};
 #[cfg(feature = "shell")]
@@ -185,6 +187,16 @@ fn print_help() {
             let _ = writeln!(
                 console,
                 "  blackbox - dump, clear, or demo the persistent robot black box"
+            );
+        }
+        if cfg!(feature = "usb-storage") {
+            let _ = writeln!(
+                console,
+                "  usb      - usb insert|eject|status (simulated stick)"
+            );
+            let _ = writeln!(
+                console,
+                "  files    - ls [path]|cat <path>|write <path> <text>|cp <src> <dst>|rm <path>|mkdir <path>"
             );
         }
         let _ = writeln!(console, "  reboot   - reset the system and boot again");
@@ -658,6 +670,158 @@ fn handle_watchdog_unregister() {
     }
 }
 
+#[cfg(all(feature = "shell", feature = "usb-storage"))]
+fn handle_usb(action: UsbAction) {
+    match action {
+        UsbAction::Insert => match qemu_m3::usb_app::insert() {
+            Ok(()) => with_console(|console| {
+                let _ = writeln!(console, "USB inserted: mounted");
+            }),
+            Err(error) => with_console(|console| {
+                let _ = writeln!(console, "usb insert failed: {:?}", error);
+            }),
+        },
+        UsbAction::Eject => match qemu_m3::usb_app::eject() {
+            Ok(()) => with_console(|console| {
+                let _ = writeln!(console, "USB ejected");
+            }),
+            Err(error) => with_console(|console| {
+                let _ = writeln!(console, "usb eject failed: {:?}", error);
+            }),
+        },
+        UsbAction::Status => match qemu_m3::usb_app::status() {
+            Ok(status) => with_console(|console| {
+                if status.mounted {
+                    let _ = writeln!(
+                        console,
+                        "USB status: mounted cluster={} total={} bytes free={} bytes",
+                        status.cluster_size, status.total_bytes, status.free_bytes
+                    );
+                } else {
+                    let _ = writeln!(console, "USB status: ejected");
+                }
+            }),
+            Err(error) => with_console(|console| {
+                let _ = writeln!(console, "usb status failed: {:?}", error);
+            }),
+        },
+    }
+}
+
+#[cfg(all(feature = "shell", feature = "usb-storage"))]
+fn handle_file_list(path: &str) {
+    let display = if path.is_empty() { "/" } else { path };
+    with_console(|console| {
+        let _ = writeln!(console, "USB ls {}:", display);
+    });
+    let result = qemu_m3::usb_app::list(path, |name, is_dir, size| {
+        with_console(|console| {
+            if is_dir {
+                let _ = writeln!(console, "  {}/", name);
+            } else {
+                let _ = writeln!(console, "  {} {} bytes", name, size);
+            }
+        });
+    });
+    match result {
+        Ok(report) => {
+            if report.total > report.listed {
+                with_console(|console| {
+                    let _ = writeln!(
+                        console,
+                        "  ... {} more entries not shown",
+                        report.total - report.listed
+                    );
+                });
+            }
+        }
+        Err(error) => with_console(|console| {
+            let _ = writeln!(console, "ls failed: {:?}", error);
+        }),
+    }
+}
+
+#[cfg(all(feature = "shell", feature = "usb-storage"))]
+fn handle_file_read(path: &str) {
+    let mut last_byte = None;
+    let result = qemu_m3::usb_app::read(path, |chunk| {
+        if let Some(&byte) = chunk.last() {
+            last_byte = Some(byte);
+        }
+        with_console(|console| {
+            for &byte in chunk {
+                console.put_byte(byte);
+            }
+        });
+    });
+    match result {
+        Ok(total) => with_console(|console| {
+            if last_byte != Some(b'\n') {
+                let _ = writeln!(console);
+            }
+            let _ = writeln!(console, "cat: read {} bytes", total);
+        }),
+        Err(error) => with_console(|console| {
+            if last_byte.is_some() && last_byte != Some(b'\n') {
+                let _ = writeln!(console);
+            }
+            let _ = writeln!(console, "cat failed: {:?}", error);
+        }),
+    }
+}
+
+#[cfg(all(feature = "shell", feature = "usb-storage"))]
+fn handle_file_write(path: &str, data: &[u8]) {
+    match qemu_m3::usb_app::write(path, data) {
+        Ok(bytes) => with_console(|console| {
+            let _ = writeln!(console, "Wrote {} bytes to {}", bytes, path);
+        }),
+        Err(error) => with_console(|console| {
+            let _ = writeln!(console, "write failed: {:?}", error);
+        }),
+    }
+}
+
+#[cfg(all(feature = "shell", feature = "usb-storage"))]
+fn handle_file_copy(source: &str, destination: &str) {
+    match qemu_m3::usb_app::copy(source, destination) {
+        Ok(bytes) => with_console(|console| {
+            let _ = writeln!(
+                console,
+                "Copied {} bytes: {} -> {}",
+                bytes, source, destination
+            );
+        }),
+        Err(error) => with_console(|console| {
+            let _ = writeln!(console, "cp failed: {:?}", error);
+        }),
+    }
+}
+
+#[cfg(all(feature = "shell", feature = "usb-storage"))]
+fn handle_file_remove(path: &str) {
+    match qemu_m3::usb_app::remove(path) {
+        Ok(()) => with_console(|console| {
+            let _ = writeln!(console, "Removed {}", path);
+        }),
+        Err(error) => with_console(|console| {
+            let _ = writeln!(console, "rm failed: {:?}", error);
+        }),
+    }
+}
+
+#[cfg(all(feature = "shell", feature = "usb-storage"))]
+fn handle_file_mkdir(path: &str) {
+    match qemu_m3::usb_app::mkdir(path) {
+        Ok(()) => with_console(|console| {
+            let _ = writeln!(console, "Created directory {}", path);
+        }),
+        Err(error) => with_console(|console| {
+            let _ = writeln!(console, "mkdir failed: {:?}", error);
+        }),
+    }
+}
+
 #[cfg(feature = "shell")]
 enum LineAction {
     Continue,
@@ -783,6 +947,51 @@ fn handle_line(line: &[u8]) -> LineAction {
             with_console(|console| {
                 let _ = writeln!(console, "blackbox: feature disabled");
             });
+            LineAction::Continue
+        }
+        #[cfg(feature = "usb-storage")]
+        Command::Usb(action) => {
+            handle_usb(action);
+            LineAction::Continue
+        }
+        #[cfg(feature = "usb-storage")]
+        Command::UsbUsage => {
+            with_console(|console| {
+                let _ = writeln!(console, "usage: usb insert|eject|status");
+            });
+            LineAction::Continue
+        }
+        #[cfg(feature = "usb-storage")]
+        Command::FileList(path) => {
+            handle_file_list(path);
+            LineAction::Continue
+        }
+        #[cfg(feature = "usb-storage")]
+        Command::FileRead(path) => {
+            handle_file_read(path);
+            LineAction::Continue
+        }
+        #[cfg(feature = "usb-storage")]
+        Command::FileWrite { path, data } => {
+            handle_file_write(path, data);
+            LineAction::Continue
+        }
+        #[cfg(feature = "usb-storage")]
+        Command::FileCopy {
+            source,
+            destination,
+        } => {
+            handle_file_copy(source, destination);
+            LineAction::Continue
+        }
+        #[cfg(feature = "usb-storage")]
+        Command::FileRemove(path) => {
+            handle_file_remove(path);
+            LineAction::Continue
+        }
+        #[cfg(feature = "usb-storage")]
+        Command::FileMkdir(path) => {
+            handle_file_mkdir(path);
             LineAction::Continue
         }
         Command::Reboot => {

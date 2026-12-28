@@ -236,12 +236,28 @@ backspace/delete, and limits a command line to 64 bytes.
 | `blackbox` / `blackbox dump` | Dump the persistent, checksummed robot black box (header, control settings, and recorded steps). |
 | `blackbox clear` | Clear the persistent black box, including a latched failure, so the robot runs and records again. |
 | `blackbox demo` | Drive the robot with changing outputs, inject a distance-sensor failure, freeze the box as `SensorFailure`, crash, reboot, and dump the black box automatically. |
+| `usb insert` / `usb eject` / `usb status` | Insert, eject, or show the simulated FAT stick (requires `shell` and `usb-storage`; not in the default build). |
+| `ls [path]` | List a directory on the simulated stick (root when omitted; FAT short names). |
+| `cat <path>` | Print a file from the simulated stick. |
+| `write <path> <text>` | Create or replace a file with inline text (up to 64 bytes). |
+| `cp <source> <destination>` | Copy one file on the simulated stick. |
+| `rm <path>` | Remove a file or empty directory on the simulated stick. |
+| `mkdir <path>` | Create a directory on the simulated stick. |
 | `reboot` | Request a Cortex-M system reset; the image boots back to a working prompt. |
 | `shutdown` | Exit QEMU with semihosting status 0. |
 
 The demo tasks never print to the console, so starting the demo cannot flood
 the prompt. `tasks` reports CPU usage from context-switch tick accounting at
 1 ms tick resolution.
+
+The `usb` and file commands are compiled only when both `shell` and
+`usb-storage` are enabled. All FAT work runs in a dedicated low-priority
+storage task, never in the shell, robot, or interrupt handlers. On QEMU the
+stick is a single fixed host file, `nano-rx-usb.img`, accessed through
+semihosting; real USB hardware is not implemented. Create the image with
+`cargo run --locked -p usb-image -- .\nano-rx-usb.img 1024` and run QEMU with
+`-semihosting-config enable=on,target=native` from the directory containing
+it. QEMU execution of these commands is **NOT RUN** in this environment.
 
 ### Black box replay and what-if mode
 

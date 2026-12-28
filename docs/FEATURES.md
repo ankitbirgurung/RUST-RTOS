@@ -57,8 +57,9 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\tools\verify_features.ps1
 The script checks that:
 
 - feature tasks (`task_shell`, `task_demo_producer`, `task_demo_consumer`,
-  `robot_task`), shell parser symbols, black-box storage, self-test symbols,
-  and C ABI exports appear only in builds that enable them;
+  `robot_task`), shell parser and USB file-command helper symbols, black-box
+  storage, self-test symbols, and C ABI exports appear only in builds that
+  enable them;
 - feature-owned static RAM (`STACK_SHELL`, `STACK_DEMO_PRODUCER`,
   `STACK_DEMO_CONSUMER`, `STACK_ROBOT`, `BLACKBOX`) is absent from the core
   build;
@@ -82,12 +83,12 @@ generated table is written to `target/feature-check/report.md`):
 
 The `usb-storage` row above is the feature-split baseline: at that commit the
 feature flag existed but its storage layer had not yet been added, so the
-image matched the core exactly. After the storage implementation, the
-`usb-storage` build is 59,420 bytes of flash and 16,396 bytes of static RAM;
-`shell+usb-storage` is 74,916 / 29,920 and `all` is 88,648 / 37,420. The final
-per-build sizes after the shell-file, stack, and tickless items are recorded in
-the v1.2 results section of [BENCHMARKS.md](../BENCHMARKS.md) and
-[MEMORY.md](../MEMORY.md).
+image matched the core exactly. After the storage implementation and item 4
+shell commands, the `usb-storage` build is 59,348 bytes of flash and 16,396
+bytes of static RAM; `shell+usb-storage` is 79,948 / 29,928 and `all` is
+93,668 / 37,428. The final per-build sizes after the stack and tickless items
+are recorded in the v1.2 results section of
+[BENCHMARKS.md](../BENCHMARKS.md) and [MEMORY.md](../MEMORY.md).
 
 ## USB storage (item 3)
 
@@ -123,6 +124,36 @@ The firmware is run with QEMU semihosting enabled
 directory. The image tool and kernel storage layer are host-tested; QEMU
 execution of the simulated stick is **NOT RUN** here because `qemu-system-arm`
 is not installed. Real USB hardware is not implemented.
+
+## Shell USB and file commands (item 4)
+
+The shell commands below are parsed only when both `shell` and `usb-storage`
+are enabled, and the firmware handlers are compiled under the same condition.
+Neither feature enables the other, and the default build has neither.
+
+| Command | Behavior |
+| --- | --- |
+| `usb insert` | Open `nano-rx-usb.img` and mount its FAT filesystem. |
+| `usb eject` | Close and unmount the simulated stick. |
+| `usb status` | Show ejected/mounted state and, when mounted, cluster size, total bytes, and free bytes. |
+| `ls [path]` | List a directory (root when omitted); directories print with `/`, files with their byte size. Lists are capped at 16 entries with a truncation notice. |
+| `cat <path>` | Stream a file to the console in 256-byte chunks, then report the byte count. |
+| `write <path> <text>` | Create or replace a file with up to 64 bytes of inline text (the command line itself is capped at 64 bytes). |
+| `cp <source> <destination>` | Copy one file; the destination is replaced. |
+| `rm <path>` | Remove a file or empty directory. |
+| `mkdir <path>` | Create a directory; an existing directory is an error. |
+
+Paths are limited to 48 bytes in one request, `/` separates components, and
+FAT short (8.3) names are used because the no-heap `fatfs` build has no long
+file names. Failures print the `StorageError` name (for example `NoMedia`,
+`Ejected`, `Full`, `Damaged`, `NotFound`) rather than panicking.
+
+The shell task only copies arguments into the fixed request buffer, waits on
+kernel events, and prints the response; the dedicated storage task performs
+all FAT operations. The parser tests are compiled with and without
+`usb-storage` so the commands are rejected when the feature is absent. QEMU
+execution of these commands is **NOT RUN** here; host tests exercise the
+underlying file operations against a real FAT image.
 
 ## Notes
 

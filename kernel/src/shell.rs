@@ -156,6 +156,18 @@ pub enum DemoAction {
     Status,
 }
 
+/// Action accepted by the `usb` shell command.
+#[cfg(feature = "usb-storage")]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum UsbAction {
+    /// Insert the simulated stick and mount its FAT filesystem.
+    Insert,
+    /// Eject the simulated stick.
+    Eject,
+    /// Show media and capacity status.
+    Status,
+}
+
 /// Built-in shell command parsed from a completed line.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Command<'a> {
@@ -221,6 +233,40 @@ pub enum Command<'a> {
     BlackboxClear,
     /// Run the sensor-failure/crash/reboot/dump black-box demo.
     BlackboxDemo,
+    /// Insert, eject, or query the simulated USB stick.
+    #[cfg(feature = "usb-storage")]
+    Usb(UsbAction),
+    /// Show the accepted `usb` subcommands.
+    #[cfg(feature = "usb-storage")]
+    UsbUsage,
+    /// List a directory on the simulated USB stick (`/` when omitted).
+    #[cfg(feature = "usb-storage")]
+    FileList(&'a str),
+    /// Read a file on the simulated USB stick to the console.
+    #[cfg(feature = "usb-storage")]
+    FileRead(&'a str),
+    /// Create or replace a file on the simulated USB stick with inline data.
+    #[cfg(feature = "usb-storage")]
+    FileWrite {
+        /// Destination path.
+        path: &'a str,
+        /// Bytes to store.
+        data: &'a [u8],
+    },
+    /// Copy one file on the simulated USB stick to another path.
+    #[cfg(feature = "usb-storage")]
+    FileCopy {
+        /// Existing source path.
+        source: &'a str,
+        /// Destination path.
+        destination: &'a str,
+    },
+    /// Remove a file or empty directory on the simulated USB stick.
+    #[cfg(feature = "usb-storage")]
+    FileRemove(&'a str),
+    /// Create a directory on the simulated USB stick.
+    #[cfg(feature = "usb-storage")]
+    FileMkdir(&'a str),
     /// Unrecognized command text, trimmed of surrounding spaces and tabs.
     Unknown(&'a [u8]),
 }
@@ -307,7 +353,105 @@ fn parse_extended_command<'a>(trimmed: &'a [u8]) -> Command<'a> {
         b"event" => parse_event_command(trimmed, rest),
         b"timer" => parse_timer_command(trimmed, rest),
         b"watchdog" => parse_watchdog_command(trimmed, rest),
+        #[cfg(feature = "usb-storage")]
+        b"usb" => parse_usb_command(trimmed, rest),
+        #[cfg(feature = "usb-storage")]
+        b"ls" => parse_ls_command(trimmed, rest),
+        #[cfg(feature = "usb-storage")]
+        b"cat" => parse_single_path_command(trimmed, rest)
+            .map_or(Command::Unknown(trimmed), Command::FileRead),
+        #[cfg(feature = "usb-storage")]
+        b"rm" => parse_single_path_command(trimmed, rest)
+            .map_or(Command::Unknown(trimmed), Command::FileRemove),
+        #[cfg(feature = "usb-storage")]
+        b"mkdir" => parse_single_path_command(trimmed, rest)
+            .map_or(Command::Unknown(trimmed), Command::FileMkdir),
+        #[cfg(feature = "usb-storage")]
+        b"write" => parse_write_command(trimmed, rest),
+        #[cfg(feature = "usb-storage")]
+        b"cp" => parse_copy_command(trimmed, rest),
         _ => Command::Unknown(trimmed),
+    }
+}
+
+#[cfg(feature = "usb-storage")]
+fn parse_path_token(token: &[u8]) -> Option<&str> {
+    core::str::from_utf8(token).ok()
+}
+
+#[cfg(feature = "usb-storage")]
+fn parse_usb_command<'a>(trimmed: &'a [u8], rest: &'a [u8]) -> Command<'a> {
+    let Some((subcommand, args)) = split_token(rest) else {
+        return Command::UsbUsage;
+    };
+    if split_token(args).is_some() {
+        return Command::Unknown(trimmed);
+    }
+    match subcommand {
+        b"insert" => Command::Usb(UsbAction::Insert),
+        b"eject" => Command::Usb(UsbAction::Eject),
+        b"status" => Command::Usb(UsbAction::Status),
+        _ => Command::Unknown(trimmed),
+    }
+}
+
+#[cfg(feature = "usb-storage")]
+fn parse_ls_command<'a>(trimmed: &'a [u8], rest: &'a [u8]) -> Command<'a> {
+    let Some((token, tail)) = split_token(rest) else {
+        return Command::FileList("");
+    };
+    if split_token(tail).is_some() {
+        return Command::Unknown(trimmed);
+    }
+    match parse_path_token(token) {
+        Some(path) => Command::FileList(path),
+        None => Command::Unknown(trimmed),
+    }
+}
+
+#[cfg(feature = "usb-storage")]
+fn parse_single_path_command<'a>(_trimmed: &'a [u8], rest: &'a [u8]) -> Option<&'a str> {
+    let (token, tail) = split_token(rest)?;
+    if split_token(tail).is_some() {
+        return None;
+    }
+    parse_path_token(token)
+}
+
+#[cfg(feature = "usb-storage")]
+fn parse_write_command<'a>(trimmed: &'a [u8], rest: &'a [u8]) -> Command<'a> {
+    let Some((token, data)) = split_token(rest) else {
+        return Command::Unknown(trimmed);
+    };
+    let Some(path) = parse_path_token(token) else {
+        return Command::Unknown(trimmed);
+    };
+    Command::FileWrite {
+        path,
+        data: trim_ascii_whitespace(data),
+    }
+}
+
+#[cfg(feature = "usb-storage")]
+fn parse_copy_command<'a>(trimmed: &'a [u8], rest: &'a [u8]) -> Command<'a> {
+    let Some((source_token, tail)) = split_token(rest) else {
+        return Command::Unknown(trimmed);
+    };
+    let Some((destination_token, tail)) = split_token(tail) else {
+        return Command::Unknown(trimmed);
+    };
+    if split_token(tail).is_some() {
+        return Command::Unknown(trimmed);
+    }
+    let (Some(source), Some(destination)) = (
+        parse_path_token(source_token),
+        parse_path_token(destination_token),
+    ) else {
+        return Command::Unknown(trimmed);
+    };
+    Command::FileCopy {
+        source,
+        destination,
     }
 }
 
@@ -651,6 +795,98 @@ mod tests {
         assert_eq!(
             parse_command(b"blackbox bogus"),
             Command::Unknown(b"blackbox bogus")
+        );
+    }
+
+    #[cfg(feature = "usb-storage")]
+    #[test]
+    fn parse_command_parses_usb_and_file_commands() {
+        assert_eq!(parse_command(b"usb"), Command::UsbUsage);
+        assert_eq!(
+            parse_command(b"usb insert"),
+            Command::Usb(UsbAction::Insert)
+        );
+        assert_eq!(
+            parse_command(b"  usb eject\t"),
+            Command::Usb(UsbAction::Eject)
+        );
+        assert_eq!(
+            parse_command(b"usb status"),
+            Command::Usb(UsbAction::Status)
+        );
+        assert_eq!(
+            parse_command(b"usb insert extra"),
+            Command::Unknown(b"usb insert extra")
+        );
+        assert_eq!(parse_command(b"usb bogus"), Command::Unknown(b"usb bogus"));
+
+        assert_eq!(parse_command(b"ls"), Command::FileList(""));
+        assert_eq!(parse_command(b"  ls docs\t"), Command::FileList("docs"));
+        assert_eq!(parse_command(b"ls a b"), Command::Unknown(b"ls a b"));
+        assert_eq!(
+            parse_command(b"cat docs/a.txt"),
+            Command::FileRead("docs/a.txt")
+        );
+        assert_eq!(parse_command(b"cat"), Command::Unknown(b"cat"));
+        assert_eq!(parse_command(b"cat a b"), Command::Unknown(b"cat a b"));
+        assert_eq!(
+            parse_command(b"write notes.txt hello world  "),
+            Command::FileWrite {
+                path: "notes.txt",
+                data: b"hello world"
+            }
+        );
+        assert_eq!(
+            parse_command(b"write empty.txt"),
+            Command::FileWrite {
+                path: "empty.txt",
+                data: b""
+            }
+        );
+        assert_eq!(parse_command(b"write"), Command::Unknown(b"write"));
+        assert_eq!(
+            parse_command(b"cp a.txt b.txt"),
+            Command::FileCopy {
+                source: "a.txt",
+                destination: "b.txt"
+            }
+        );
+        assert_eq!(parse_command(b"cp a.txt"), Command::Unknown(b"cp a.txt"));
+        assert_eq!(
+            parse_command(b"cp a.txt b.txt c.txt"),
+            Command::Unknown(b"cp a.txt b.txt c.txt")
+        );
+        assert_eq!(
+            parse_command(b"rm docs/a.txt"),
+            Command::FileRemove("docs/a.txt")
+        );
+        assert_eq!(parse_command(b"rm"), Command::Unknown(b"rm"));
+        assert_eq!(parse_command(b"mkdir docs"), Command::FileMkdir("docs"));
+        assert_eq!(parse_command(b"mkdir"), Command::Unknown(b"mkdir"));
+        assert_eq!(parse_command(b"mkdir a b"), Command::Unknown(b"mkdir a b"));
+    }
+
+    #[cfg(not(feature = "usb-storage"))]
+    #[test]
+    fn parse_command_rejects_usb_and_file_commands_without_feature() {
+        assert_eq!(
+            parse_command(b"usb insert"),
+            Command::Unknown(b"usb insert")
+        );
+        assert_eq!(parse_command(b"ls"), Command::Unknown(b"ls"));
+        assert_eq!(parse_command(b"cat a.txt"), Command::Unknown(b"cat a.txt"));
+        assert_eq!(
+            parse_command(b"write a.txt data"),
+            Command::Unknown(b"write a.txt data")
+        );
+        assert_eq!(
+            parse_command(b"cp a.txt b.txt"),
+            Command::Unknown(b"cp a.txt b.txt")
+        );
+        assert_eq!(parse_command(b"rm a.txt"), Command::Unknown(b"rm a.txt"));
+        assert_eq!(
+            parse_command(b"mkdir docs"),
+            Command::Unknown(b"mkdir docs")
         );
     }
 }
