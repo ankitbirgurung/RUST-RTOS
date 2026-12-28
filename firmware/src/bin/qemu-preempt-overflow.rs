@@ -4,7 +4,7 @@
 //! Milestone 4 preemptive stack-overflow detection test image for QEMU MPS2 AN386.
 //!
 //! Task A deliberately overwrites the canary word at the low end of its own
-//! usable static 4 KiB stack (immediately above the 32-byte MPU guard) and
+//! usable static 4 KiB stack (immediately above the 128-byte MPU guard) and
 //! then yields. `PendSV` checks the outgoing stack's canary and saved PSP
 //! before switching, so the damage must be reported as
 //! `FaultCode::StackOverflow` with task A's ID and the system must halt before
@@ -36,7 +36,7 @@ const DAMAGED_CANARY: u32 = 0xDEAD_BEE0;
 
 const STACK_WORDS: usize = 1024;
 
-#[repr(align(32))]
+#[repr(align(128))]
 struct AlignedStack([u32; STACK_WORDS]);
 
 static mut STACK_A: AlignedStack = AlignedStack([0; STACK_WORDS]);
@@ -114,7 +114,7 @@ fn report_overflow(info: &StackOverflowInfo) {
 extern "C" fn task_a(_arg: u32) -> ! {
     let canary_addr = STACK_A_CANARY.load(Ordering::SeqCst) as *mut u32;
     // SAFETY: `canary_addr` is the low word of `STACK_A`'s usable stack (the
-    // word immediately above the 32-byte MPU guard), moved into `spawn` for
+    // word immediately above the 128-byte MPU guard), moved into `spawn` for
     // this task. This write is an intentional test of after-the-fact overflow
     // detection: it simulates a task overwriting its own stack canary before
     // the next PendSV switch checks it without touching the MPU guard below.

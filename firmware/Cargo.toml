@@ -129,6 +129,13 @@ bench = false
 required-features = ["firmware"]
 
 [[bin]]
+name = "qemu-mpu-recursion"
+path = "src/bin/qemu-mpu-recursion.rs"
+test = false
+bench = false
+required-features = ["firmware"]
+
+[[bin]]
 name = "qemu-watchdog"
 path = "src/bin/qemu-watchdog.rs"
 test = false

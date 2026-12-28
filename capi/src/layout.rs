@@ -11,13 +11,13 @@ pub const ABI_VERSION: u32 = 4;
 /// Maximum number of preemptive tasks; matches `cortex_m_arch::preempt::MAX_TASKS`.
 pub const MAX_TASKS: usize = 8;
 
-/// Minimum task stack size in 32-bit words including the 8-word MPU guard;
+/// Minimum task stack size in 32-bit words including the 32-word MPU guard;
 /// matches `kernel::stack::MIN_STACK_WORDS`.
-pub const MIN_STACK_WORDS: u32 = 88;
+pub const MIN_STACK_WORDS: u32 = 112;
 
 /// Required alignment of a task stack, in bytes; matches
 /// `kernel::stack::MPU_GUARD_ALIGNMENT`.
-pub const STACK_ALIGNMENT: usize = 32;
+pub const STACK_ALIGNMENT: usize = 128;
 
 /// Capacity of the C ABI queue.
 pub const QUEUE_CAPACITY: usize = 8;

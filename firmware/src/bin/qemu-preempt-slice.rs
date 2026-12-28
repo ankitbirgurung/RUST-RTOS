@@ -3,7 +3,7 @@
 
 //! Milestone 4 preemptive time-slicing test image for QEMU MPS2 AN386.
 //!
-//! Two tasks with static 32-byte-aligned 4 KiB stacks never yield. SysTick
+//! Two tasks with static 128-byte-aligned 4 KiB stacks never yield. SysTick
 //! pends PendSV every tick (1 ms slices), and PendSV switches tasks through
 //! `Schedule`. Each task keeps known values in `r4`..`r11` and `s16`..`s31`
 //! while spinning, and verifies progress and register preservation after the
@@ -28,7 +28,7 @@ const WATCHDOG_TICKS: u32 = 300;
 const PROBES: u32 = 4;
 const SPIN_ITERATIONS: u32 = 3_000_000;
 
-#[repr(align(32))]
+#[repr(align(128))]
 struct AlignedStack([u32; 1024]);
 
 static mut STACK_A: AlignedStack = AlignedStack([0; 1024]);

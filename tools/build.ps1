@@ -35,6 +35,7 @@ $images = @(
     'qemu-events-timeouts',
     'qemu-timers-exit',
     'qemu-mpu-guard',
+    'qemu-mpu-recursion',
     'qemu-watchdog',
     'robot_motor'
 )

@@ -3,9 +3,12 @@
 //! Configurable faults are enabled so `MemManage`, `BusFault`, and
 //! `UsageFault` are reported with their own exception name instead of all
 //! escalating to `HardFault`. Each handler captures the fault status registers
-//! and the stacked exception frame, records a structured error in
-//! [`DIAGNOSTICS`], and hands a [`FaultInfo`] to the reporter installed by the
-//! firmware. Stack-overflow detection from `PendSV` uses the same fatal
+//! and, when exception stacking succeeded, the stacked exception frame, records
+//! a structured error in [`DIAGNOSTICS`], and hands a [`FaultInfo`] to the
+//! reporter installed by the firmware. A MemManage `MSTKERR` stacking error is
+//! reported as `MemManage` without reading the stacked frame, because the
+//! hardware failed to write that frame and reading it could escalate to
+//! `HardFault`. Stack-overflow detection from `PendSV` uses the same fatal
 //! convention with a [`StackOverflowInfo`] report. Fatal paths never return:
 //! the installed exit hook runs (for example QEMU semihosting exit) or the core
 //! parks in `WFI`.
@@ -39,21 +42,22 @@ pub struct FaultInfo {
     pub bfar: u32,
     /// System Handler Control and State Register.
     pub shcsr: u32,
-    /// Stacked R0.
+    /// Stacked R0. Zero when `MSTKERR` prevents reading the frame.
     pub r0: u32,
-    /// Stacked R1.
+    /// Stacked R1. Zero when `MSTKERR` prevents reading the frame.
     pub r1: u32,
-    /// Stacked R2.
+    /// Stacked R2. Zero when `MSTKERR` prevents reading the frame.
     pub r2: u32,
-    /// Stacked R3.
+    /// Stacked R3. Zero when `MSTKERR` prevents reading the frame.
     pub r3: u32,
-    /// Stacked R12.
+    /// Stacked R12. Zero when `MSTKERR` prevents reading the frame.
     pub r12: u32,
-    /// Stacked LR.
+    /// Stacked LR. Zero when `MSTKERR` prevents reading the frame.
     pub lr: u32,
-    /// Stacked PC (faulting instruction).
+    /// Stacked PC (faulting instruction). Zero when `MSTKERR` prevents
+    /// reading the frame.
     pub pc: u32,
-    /// Stacked xPSR.
+    /// Stacked xPSR. Zero when `MSTKERR` prevents reading the frame.
     pub xpsr: u32,
 }
 
@@ -365,28 +369,65 @@ pub fn report_watchdog_timeout(info: &WatchdogTimeoutInfo) -> ! {
     crate::boot::system_reset()
 }
 
-fn capture_and_report(code: ErrorCode, exception: &'static str, frame: &ExceptionFrame) -> ! {
+/// `CFSR.MSTKERR`: a MemManage fault occurred during exception stacking.
+const CFSR_MSTKERR: u32 = 1 << 4;
+
+fn capture_and_report(code: ErrorCode, exception: &'static str, frame: *const ExceptionFrame) -> ! {
     // SAFETY: the SCB register block is a fixed memory-mapped peripheral; all
     // accesses below are reads of status registers.
     let scb = unsafe { &*SCB::PTR };
+    let cfsr = scb.cfsr.read();
+    let hfsr = scb.hfsr.read();
+    let mmfar = scb.mmfar.read();
+    let bfar = scb.bfar.read();
+    let shcsr = scb.shcsr.read();
+
+    // On MSTKERR the hardware could not write the exception frame to the
+    // task stack. Reading the stacked frame from the (possibly guard-adjacent)
+    // PSP can fault inside the MemManage handler and escalate to HardFault, so
+    // report MemManage without touching the frame and leave the register
+    // snapshot zeroed.
+    let mstkerr = cfsr & CFSR_MSTKERR != 0;
+    let (code, exception) = if mstkerr {
+        (ErrorCode::FaultMemManage, "MemManage")
+    } else {
+        (code, exception)
+    };
+    let (r0, r1, r2, r3, r12, lr, pc, xpsr) = if mstkerr || frame.is_null() {
+        (0, 0, 0, 0, 0, 0, 0, 0)
+    } else {
+        // SAFETY: the fault trampoline passed the stacked exception frame
+        // pointer for a fault whose exception entry completed successfully.
+        let frame = unsafe { &*frame };
+        (
+            frame.r0(),
+            frame.r1(),
+            frame.r2(),
+            frame.r3(),
+            frame.r12(),
+            frame.lr(),
+            frame.pc(),
+            frame.xpsr(),
+        )
+    };
     let fault_code = code.fault_code().unwrap_or(FaultCode::HardFault);
     let info = FaultInfo {
         fault_code,
         code,
         exception,
-        cfsr: scb.cfsr.read(),
-        hfsr: scb.hfsr.read(),
-        mmfar: scb.mmfar.read(),
-        bfar: scb.bfar.read(),
-        shcsr: scb.shcsr.read(),
-        r0: frame.r0(),
-        r1: frame.r1(),
-        r2: frame.r2(),
-        r3: frame.r3(),
-        r12: frame.r12(),
-        lr: frame.lr(),
-        pc: frame.pc(),
-        xpsr: frame.xpsr(),
+        cfsr,
+        hfsr,
+        mmfar,
+        bfar,
+        shcsr,
+        r0,
+        r1,
+        r2,
+        r3,
+        r12,
+        lr,
+        pc,
+        xpsr,
     };
 
     DIAGNOSTICS.record_fault(KernelError::new(code, info.pc));
@@ -404,14 +445,29 @@ fn capture_and_report(code: ErrorCode, exception: &'static str, frame: &Exceptio
     fatal_exit(1)
 }
 
-// Configurable fault trampolines. Like cortex-m-rt's HardFault trampoline,
-// they pass the stacked exception frame (MSP or PSP, selected from
-// EXC_RETURN) as the first argument of the Rust handler. This is required
-// because cortex-m-rt's `#[exception]` attribute only permits an
-// `&ExceptionFrame` argument on `HardFault`.
+// Fault trampolines. They pass the stacked exception frame address (MSP or
+// PSP, selected from EXC_RETURN) as a raw pointer to the Rust handler, so the
+// handler can check `CFSR.MSTKERR` before forming any frame reference. This is
+// required because cortex-m-rt's `#[exception]` trampoline forms an
+// `&ExceptionFrame` before the handler runs, which would be invalid for a
+// failed exception stacking.
 core::arch::global_asm!(
     r#"
     .section .text.nano_rx_fault_trampolines, "ax"
+    .thumb_func
+    .global HardFault
+    .type HardFault,%function
+HardFault:
+    mov r0, lr
+    movs r1, #4
+    tst r0, r1
+    bne 1f
+    mrs r0, MSP
+    b nano_rx_hard_fault
+1:  mrs r0, PSP
+    b nano_rx_hard_fault
+    .size HardFault, . - HardFault
+
     .thumb_func
     .global MemoryManagement
     .type MemoryManagement,%function
@@ -457,23 +513,25 @@ UsageFault:
 );
 
 #[no_mangle]
-extern "C" fn nano_rx_memory_management_fault(frame: &ExceptionFrame) -> ! {
+extern "C" fn nano_rx_memory_management_fault(frame: *const ExceptionFrame) -> ! {
     capture_and_report(ErrorCode::FaultMemManage, "MemManage", frame)
 }
 
 #[no_mangle]
-extern "C" fn nano_rx_bus_fault(frame: &ExceptionFrame) -> ! {
+extern "C" fn nano_rx_bus_fault(frame: *const ExceptionFrame) -> ! {
     capture_and_report(ErrorCode::FaultBus, "BusFault", frame)
 }
 
 #[no_mangle]
-extern "C" fn nano_rx_usage_fault(frame: &ExceptionFrame) -> ! {
+extern "C" fn nano_rx_usage_fault(frame: *const ExceptionFrame) -> ! {
     capture_and_report(ErrorCode::FaultUsage, "UsageFault", frame)
 }
 
-/// HardFault handler. Uses cortex-m-rt's trampoline so the stacked frame is
-/// available for both MSP and PSP fault entries.
-#[cortex_m_rt::exception(trampoline = true)]
-unsafe fn HardFault(frame: &ExceptionFrame) -> ! {
+/// HardFault handler called by the custom trampoline with the stacked frame
+/// address for both MSP and PSP fault entries. If `CFSR.MSTKERR` is set, the
+/// shared capture path reports a MemManage stacking error without reading the
+/// frame.
+#[no_mangle]
+extern "C" fn nano_rx_hard_fault(frame: *const ExceptionFrame) -> ! {
     capture_and_report(ErrorCode::FaultHard, "HardFault", frame)
 }

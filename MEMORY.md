@@ -2,14 +2,14 @@
 
 ## QEMU MPS2 AN386 memory
 
-The single firmware target is the QEMU **MPS2 AN386** machine, built as eighteen
+The single firmware target is the QEMU **MPS2 AN386** machine, built as nineteen
 images (`qemu-m3`, `qemu-preempt-yield`, `qemu-preempt-slice`,
 `qemu-preempt-sleep`, `qemu-preempt-overflow`, `qemu-preempt-priority`,
 `qemu-preempt-mutex`, `qemu-preempt-queue`, `qemu-preempt-isr-sleep`,
 `nano-rx`, `robot_motor`, `qemu-capi`, `qemu-irq-priority`, `qemu-async-exec`,
-`qemu-events-timeouts`, `qemu-timers-exit`, `qemu-mpu-guard`, and
-`qemu-watchdog`). It is an Arm Cortex-M4 board model, not an STM32 and not an
-x86 386.
+`qemu-events-timeouts`, `qemu-timers-exit`, `qemu-mpu-guard`,
+`qemu-mpu-recursion`, and `qemu-watchdog`). It is an Arm Cortex-M4 board model,
+not an STM32 and not an x86 386.
 
 | Region | Address range | Size | Use |
 | --- | --- | --- | --- |
@@ -30,9 +30,10 @@ rejection check), 1-message queue, and scenario state live in `.bss`; its
 
 The `qemu-capi` image also adds no new memory region: its two 4 KiB C task
 stacks, two 256-word (1 KiB) stacks for the ephemeral and mutex-holder tasks,
-the 88-word (352-byte: 8 MPU guard words + 80 usable words) minimum-stack task,
-the 88-word validation stack, the C-owned mutex/queue/event/timer objects, the
-watchdog-info snapshot and scenario flags all live in `.bss`; the C demo
+the 112-word (448-byte: 32 MPU guard words + 80 usable words) minimum-stack task,
+the 112-word validation stack (32 MPU guard words + 80 usable words each), the
+C-owned mutex/queue/event/timer objects, the watchdog-info snapshot and scenario
+flags all live in `.bss`; the C demo
 object's `.rodata` (expected values) is in the code region. There is no heap
 and no C runtime allocation.
 
@@ -50,6 +51,10 @@ the kernel runtime cell also carries the fixed 8-slot software timer table
 inside the existing scheduler storage. `qemu-mpu-guard` has two static 4 KiB
 task stacks and scenario/fault flags in `.bss`; its fault reporter state and
 the active guard state live in the existing runtime cell and diagnostics block.
+`qemu-mpu-recursion` has one static 128-byte-aligned `GuardedStack` containing
+a 64-word (256-byte) sentinel region below a 4 KiB task stack, plus scenario
+state in `.bss`; its sentinel region and task stack are adjacent so the guard
+sits directly above the sentinel.
 `qemu-watchdog` has two static 4 KiB task stacks, the fixed 8-slot watchdog
 table inside the existing runtime cell, and scenario flags in `.bss`; its
 4-byte reset-observation marker is placed in `.uninit` so it survives
@@ -92,13 +97,17 @@ MEMORY
 The main stack is the Cortex-M main stack (MSP) and grows downward from the
 stack top. Cooperative `qemu-m3` tasks run on MSP. Preemptive tasks run on PSP
 using static per-task stacks; the built-in idle task has its own 1 KiB usable
-static PSP stack plus a 32-byte MPU guard. Interrupts and `PendSV` continue to
-use MSP. Each preemptive task stack and the idle stack starts with a 32-byte
-no-access MPU guard region, followed by a canary word at word 8 and the usable
-stack. `PendSV` reprograms MPU region 0 for the incoming task (or idle), and the
-MPU is enabled with the first task's guard at `try_start`; the switch-time
+static PSP stack plus a 128-byte MPU guard. Interrupts and `PendSV` continue to
+use MSP. Each preemptive task stack and the idle stack starts with a 128-byte
+no-access MPU guard region, followed by a canary word at word 32 and the usable
+stack. The 128-byte guard holds a worst-case hardware exception frame (up to
+108 bytes including alignment padding), so exception stacking that reaches it
+sets `CFSR.MSTKERR` and is reported as `MemManage` without reading the missing
+frame. `PendSV` reprograms MPU region 0 for the incoming task (or idle), and
+the MPU is enabled with the first task's guard at `try_start`; the switch-time
 canary/PSP check remains as after-the-fact detection for deliberate canary
-damage or an out-of-bounds saved PSP.
+damage, an out-of-bounds saved PSP, or a very large local frame that skips over
+the guard in one stack-pointer adjustment.
 
 ## Kernel memory model
 
@@ -114,16 +123,16 @@ The runtime adds no heap:
   base and effective priorities, per-task CPU tick counters, mutex ownership
   state, and queue waiter bitmasks), the pending task action, idle bookkeeping
   (including the idle stack's guard, canary, and bounds and the idle CPU tick
-  counter), and the built-in idle task's 32-byte-aligned 1 KiB (`256` x `u32`)
-  usable stack preceded by a 32-byte guard. Each preemptive task's stack is a
-  separate 32-byte-aligned static 4 KiB array supplied by the firmware, not a
-  heap allocation. The first 8 words (32 bytes) are reserved as the no-access
-  MPU guard; `spawn` requires at least 88 total words (8 guard words + 80
+  counter), and the built-in idle task's 128-byte-aligned 1 KiB (`256` x `u32`)
+  usable stack preceded by a 128-byte guard. Each preemptive task's stack is a
+  separate 128-byte-aligned static 4 KiB array supplied by the firmware, not a
+  heap allocation. The first 32 words (128 bytes) are reserved as the no-access
+  MPU guard; `spawn` requires at least 112 total words (32 guard words + 80
   usable words: canary + 52-word initial frame + 26-word full PendSV save + 1
-  alignment-slack word) and a 32-byte-aligned stack base; the initial frame's
-  top is rounded down to 8 bytes, so odd-word stacks such as 89 or 1031 words
+  alignment-slack word) and a 128-byte-aligned stack base; the initial frame's
+  top is rounded down to 8 bytes, so odd-word stacks such as 113 or 1031 words
   leave one word unused at the top. It fills the usable stack with
-  `STACK_FILL_PATTERN = 0xA5A5_A5A5`, writes the canary at word 8 (the first
+  `STACK_FILL_PATTERN = 0xA5A5_A5A5`, writes the canary at word 32 (the first
   usable word), and records the task's fixed priority.
   `preempt::task_info` scans that fill
   pattern from the canary upward without writing memory. The latest tick
@@ -166,7 +175,7 @@ The runtime adds no heap:
   queue (`g_queue`), one event group (`g_event`), one timer handle (`g_timer`),
   and four dummy objects for interrupt-context init checks are static `.bss`
   values, as are two 1024-word C task stacks, two 256-word stacks (ephemeral
-  and holder tasks), two 88-word stacks (the minimum-stack task and the
+  and holder tasks), two 112-word stacks (the minimum-stack task and the
   validation stack), a 64-byte alignment-probe buffer, and the volatile
   scenario flags/received array. The Rust `qemu-capi` binary adds no heap; the
   C demo is compiled freestanding with `-fno-builtin` and has no libc startup
@@ -197,8 +206,9 @@ The runtime adds no heap:
   `qemu-irq-priority`, and `qemu-events-timeouts`; 4096 bytes for the single
   executor task in `qemu-async-exec`; 16384 bytes for the four stacks in
   `qemu-timers-exit`; 8192 bytes for two stacks in `qemu-mpu-guard` and
-  `qemu-watchdog`; 4096 bytes for the single stack in `robot_motor`), the
-  runtime's 1 KiB idle stack plus its 32-byte guard, platform statics, and
+  `qemu-watchdog`; 4096 bytes plus the 256-byte below-guard sentinel in
+  `qemu-mpu-recursion`; 4096 bytes for the single stack in `robot_motor`), the
+  runtime's 1 KiB idle stack plus its 128-byte guard, platform statics, and
   small atomic scenario state (progress counters, wake/delta tables, error
   masks, canary address, queue state, and completion flags). `nano-rx`
   additionally stores `uart_rx`'s `Queue<64>`, the 8-entry demo queue, the
@@ -210,7 +220,7 @@ The runtime adds no heap:
   scenario flags in `.bss`; its `AsyncExecutor<2>` and pinned futures live on
   the executor task stack. `qemu-capi` stores two 4 KiB C task stacks (8192
   bytes), two 256-word stacks (2048 bytes: ephemeral and holder tasks), two
-  88-word stacks (704 bytes total: the minimum-stack task and the validation
+  112-word stacks (704 bytes total: the minimum-stack task and the validation
   stack), a 64-byte probe buffer, C mutex/queue/event/timer objects, the
   watchdog snapshot, and scenario flags in `.bss`. In
   `qemu-preempt-overflow`, `EXPECTED_TASK_ID` has a nonzero
@@ -238,7 +248,7 @@ The runtime adds no heap:
 
 ## Section layout and measured usage
 
-Measured from the final release images (all eighteen) built on `rustc 1.101.0`
+Measured from the final release images (all nineteen) built on `rustc 1.101.0`
 on 2026-12-27; see [BENCHMARKS.md](BENCHMARKS.md) for exact commands, file
 sizes, and SHA-256 hashes. QEMU was **not** run for v0.2.0 in this environment.
 Every number below is a static host-side ELF measurement, not a runtime or
@@ -361,32 +371,33 @@ Notes:
 ### Static stack reservations and stack measurements
 
 Every image links the preemptive runtime cell, which contains the built-in idle
-stack: 264 words total (1,056 bytes = 8-word/32-byte MPU guard + 256-word idle
-slice including its canary). Each static task stack includes its own 8-word
-(32-byte) no-access MPU guard at the low end and a canary at word 8. Main stack
+stack: 288 words total (1,152 bytes = 32-word/128-byte MPU guard + 256-word idle
+slice including its canary). Each static task stack includes its own 32-word
+(128-byte) no-access MPU guard at the low end and a canary at word 32. Main stack
 (MSP) space is not a fixed reservation; it grows down from `0x2040_0000`
 toward `__ebss`.
 
 | Image | Static task stacks | Idle stack | Total static stack | Main-stack headroom | Notes |
 | --- | ---: | ---: | ---: | ---: | --- |
-| `qemu-m3` | 0 | 1056 | 1056 | 4192236 | Cooperative tasks share MSP; runtime cell still contains idle stack |
-| `qemu-preempt-yield` | 2 x 4096 = 8192 | 1056 | 9248 | 4184016 | Two 4 KiB task stacks |
-| `qemu-preempt-slice` | 2 x 4096 = 8192 | 1056 | 9248 | 4184024 | Two 4 KiB task stacks |
-| `qemu-preempt-sleep` | 2 x 4096 = 8192 | 1056 | 9248 | 4184004 | Two 4 KiB task stacks |
-| `qemu-preempt-overflow` | 2 x 4096 = 8192 | 1056 | 9248 | 4184040 | Two 4 KiB task stacks |
-| `qemu-preempt-priority` | 4 x 4096 = 16384 | 1056 | 17440 | 4175772 | Four 4 KiB task stacks |
-| `qemu-preempt-mutex` | 4 x 4096 = 16384 | 1056 | 17440 | 4175724 | Four 4 KiB task stacks |
-| `qemu-preempt-queue` | 2 x 4096 = 8192 | 1056 | 9248 | 4183976 | Two 4 KiB task stacks |
-| `qemu-preempt-isr-sleep` | 2 x 4096 = 8192 | 1056 | 9248 | 4184012 | Two 4 KiB task stacks |
-| `nano-rx` | 5 x 4096 = 20480 | 1056 | 21536 | 4171344 | Shell, heartbeat, worker, demo producer, demo consumer |
-| `qemu-capi` | 2 x 4096 + 2 x 1024 + 2 x 352 = 10944 | 1056 | 12000 | 4180948 | LOW/HIGH 4 KiB; ephemeral/holder 256 words; minimum-stack task and validation stack 88 words (8 guard + 80 usable) |
-| `qemu-irq-priority` | 2 x 4096 = 8192 | 1056 | 9248 | 4183948 | One task stack plus one reserved for the urgent-spawn rejection check |
-| `qemu-async-exec` | 1 x 4096 = 4096 | 1056 | 5152 | 4188096 | One executor task stack |
-| `qemu-events-timeouts` | 2 x 4096 = 8192 | 1056 | 9248 | 4183996 | HIGH/LOW |
-| `qemu-timers-exit` | 4 x 4096 = 16384 | 1056 | 17440 | 4175832 | Initial LOW/controller pair plus two replacement stacks |
-| `qemu-mpu-guard` | 2 x 4096 = 8192 | 1056 | 9248 | 4184040 | Two 4 KiB task stacks |
-| `qemu-watchdog` | 2 x 4096 = 8192 | 1056 | 9248 | 4184008 | Keeper and critical tasks; 4-byte `.uninit` marker separate |
-| `robot_motor` | 1 x 4096 = 4096 | 1056 | 5152 | 4188132 | One 4 KiB control task stack |
+| `qemu-m3` | 0 | 1152 | 1152 | 4192236 | Cooperative tasks share MSP; runtime cell still contains idle stack |
+| `qemu-preempt-yield` | 2 x 4096 = 8192 | 1152 | 9344 | 4184016 | Two 4 KiB task stacks |
+| `qemu-preempt-slice` | 2 x 4096 = 8192 | 1152 | 9344 | 4184024 | Two 4 KiB task stacks |
+| `qemu-preempt-sleep` | 2 x 4096 = 8192 | 1152 | 9344 | 4184004 | Two 4 KiB task stacks |
+| `qemu-preempt-overflow` | 2 x 4096 = 8192 | 1152 | 9344 | 4184040 | Two 4 KiB task stacks |
+| `qemu-preempt-priority` | 4 x 4096 = 16384 | 1152 | 17536 | 4175772 | Four 4 KiB task stacks |
+| `qemu-preempt-mutex` | 4 x 4096 = 16384 | 1152 | 17536 | 4175724 | Four 4 KiB task stacks |
+| `qemu-preempt-queue` | 2 x 4096 = 8192 | 1152 | 9344 | 4183976 | Two 4 KiB task stacks |
+| `qemu-preempt-isr-sleep` | 2 x 4096 = 8192 | 1152 | 9344 | 4184012 | Two 4 KiB task stacks |
+| `nano-rx` | 5 x 4096 = 20480 | 1152 | 21632 | 4171344 | Shell, heartbeat, worker, demo producer, demo consumer |
+| `qemu-capi` | 2 x 4096 + 2 x 1024 + 2 x 448 = 11136 | 1152 | 12288 | 4180948 | LOW/HIGH 4 KiB; ephemeral/holder 256 words; minimum-stack task and validation stack 112 words (32 guard + 80 usable) |
+| `qemu-irq-priority` | 2 x 4096 = 8192 | 1152 | 9344 | 4183948 | One task stack plus one reserved for the urgent-spawn rejection check |
+| `qemu-async-exec` | 1 x 4096 = 4096 | 1152 | 5248 | 4188096 | One executor task stack |
+| `qemu-events-timeouts` | 2 x 4096 = 8192 | 1152 | 9344 | 4183996 | HIGH/LOW |
+| `qemu-timers-exit` | 4 x 4096 = 16384 | 1152 | 17536 | 4175832 | Initial LOW/controller pair plus two replacement stacks |
+| `qemu-mpu-guard` | 2 x 4096 = 8192 | 1152 | 9344 | 4184040 | Two 4 KiB task stacks |
+| `qemu-mpu-recursion` | 1 x 4096 = 4096 | 1152 | 5248 | 4184040 | One task stack with a 64-word sentinel region below the guard |
+| `qemu-watchdog` | 2 x 4096 = 8192 | 1152 | 9344 | 4184008 | Keeper and critical tasks; 4-byte `.uninit` marker separate |
+| `robot_motor` | 1 x 4096 = 4096 | 1152 | 5248 | 4188132 | One 4 KiB control task stack |
 
 - **Runtime stack high-water marks are not measured.** The kernel fills each
   usable stack with `0xA5A5_A5A5` at spawn and can report the peak touched words
@@ -404,7 +415,7 @@ toward `__ebss`.
 The MPS2 AN386 vector table has 16 system exception entries followed by 32
 external interrupt entries, for 48 entries total (192 bytes). `device.x`
 provides weak aliases for all 32 IRQs; `src/vectors.rs` defines
-`__INTERRUPTS`; `src/interrupt.rs` declares the handler names. All eighteen
+`__INTERRUPTS`; `src/interrupt.rs` declares the handler names. All nineteen
 images override `SVCall`, `PendSV`, `SysTick` (core exceptions 11, 14, 15) and
 `TIMER0` (external IRQ 8). `nano-rx` also provides a strong `UART0RX` handler
 (external IRQ 0, vector index 16), and `qemu-capi`, `qemu-irq-priority`, and
@@ -437,19 +448,22 @@ image.
 
 ## Memory limitations
 
-- One MPU region (region 0) guards the 32-byte region immediately below the
+- One MPU region (region 0) guards the 128-byte region immediately below the
   running stack's canary. A write into that guard faults in `MemManage` with
-  `DACCVIOL`/`MMARVALID` and `MMFAR` at the guard base before modifying memory.
-  The guard does not isolate memory outside that 32-byte region; the `PendSV`
-  canary and saved-PSP bounds check remains as after-the-fact detection for
-  deliberate canary damage or an out-of-bounds saved PSP.
-- Preemptive tasks have fixed 4 KiB stacks (8 guard words + 1016 usable words),
-  except the `qemu-capi` minimum-stack task, which uses an 88-word stack (8
+  `DACCVIOL`/`MMARVALID` and `MMFAR` at the guard base before modifying memory;
+  exception stacking into the guard sets `MSTKERR` and is reported as
+  `MemManage` without reading the failed frame. The guard does not isolate
+  memory outside that 128-byte region, and a very large local frame can skip
+  over the guard in one stack-pointer adjustment; the `PendSV` canary and
+  saved-PSP bounds check remains as after-the-fact detection for deliberate
+  canary damage, an out-of-bounds saved PSP, or such a skipped guard.
+- Preemptive tasks have fixed 4 KiB stacks (32 guard words + 992 usable words),
+  except the `qemu-capi` minimum-stack task, which uses a 112-word stack (32
   guard words + 80 usable words); the built-in idle task has a fixed 1 KiB
-  usable stack plus its 32-byte guard. `nano-rx` reports fill-pattern peak stack
-  use for its five tasks at runtime, but actual stack depth for all images is
-  unmeasured in this environment, and the static `.bss`/`.data` sizes do not
-  bound stack usage.
+  usable stack plus its 128-byte guard (288 words / 1,152 bytes total). `nano-rx`
+  reports fill-pattern peak stack use for its five tasks at runtime, but actual
+  stack depth for all images is unmeasured in this environment, and the static
+  `.bss`/`.data` sizes do not bound stack usage.
 - The `nano-rx` RX path is a fixed 64-entry queue and 64-byte line buffer;
   bytes arriving faster than the shell drains them are counted as dropped, and
   there is no flow control or dynamic buffering.

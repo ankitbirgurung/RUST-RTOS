@@ -3,7 +3,7 @@
 
 //! Milestone 4 preemptive yield test image for QEMU MPS2 AN386.
 //!
-//! Two tasks with static 32-byte-aligned 4 KiB stacks run on PSP and switch
+//! Two tasks with static 128-byte-aligned 4 KiB stacks run on PSP and switch
 //! through PendSV only when they yield. Each task records its order and probes
 //! callee-saved integer and FPU registers across every switch. The last task
 //! verifies alternation, register preservation, PSP use, and FP context state.
@@ -25,7 +25,7 @@ use mps2_an386::uart::with_console;
 const ITERATIONS: u32 = 8;
 const LOG_CAPACITY: usize = (ITERATIONS * 2) as usize;
 
-#[repr(align(32))]
+#[repr(align(128))]
 struct AlignedStack([u32; 1024]);
 
 static mut STACK_A: AlignedStack = AlignedStack([0; 1024]);

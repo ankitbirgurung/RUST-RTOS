@@ -7,21 +7,26 @@ hardware-independent kernel free of `unsafe` code.
 
 The v0.2.0 product image is **`nano-rx.elf`**. It boots to a short banner and
 the `nano-rx> ` prompt, then stays running until you type `shutdown` or stop
-QEMU. The same firmware package also builds seventeen regression and demo
+QEMU. The same firmware package also builds eighteen regression and demo
 images that test the scheduler, mutex, queue, events and timeouts, software
 timers and task exit, interrupt priorities and paths, async executor, stack
-protection, watchdog reset, robot motor control, and C ABI.
+protection and exception-stacking overflow handling, watchdog reset, robot
+motor control, and C ABI.
 
 ## Features
 
 - **Preemptive scheduler:** static tasks with fixed priorities, equal-priority
   round-robin, `PendSV` context switching, tick-based sleep, and a built-in
   `WFI` idle context.
-- **MPU stack guards:** every task stack and the idle stack reserve a 32-byte
-  no-access MPU guard region at the low end. `PendSV` reprograms the active
-  guard on each switch, and a downward overflow faults in `MemManage` before
-  corrupting memory below the stack; the switch-time canary/bounds check
-  remains as an after-the-fact detector for deliberate canary damage.
+- **MPU stack guards:** every task stack and the idle stack reserve a 128-byte
+  no-access MPU guard region at the low end, large enough to hold a worst-case
+  hardware exception frame (up to 108 bytes including alignment padding).
+  `PendSV` reprograms the active guard on each switch, and a downward overflow
+  faults in `MemManage` before corrupting memory below the stack. Exception
+  stacking that hits the guard sets `MSTKERR` and is reported as `MemManage`
+  without reading the missing stacked frame; the switch-time canary/bounds
+  check remains as an after-the-fact detector for deliberate canary damage or
+  a very large local frame that skips over the guard.
 - **Synchronization:** blocking mutex with nested locking (up to four distinct
   mutexes per task) and transitive priority inheritance through the ownership
   chain, plus a fixed-capacity message queue with blocking task calls and
@@ -138,6 +143,7 @@ and writes `target\dist\nano-rx-v0.2.0.zip` containing:
 | `qemu-preempt-sleep.elf` | Sleep deadlines, wake order, and idle `WFI` |
 | `qemu-preempt-overflow.elf` | Stack-canary overflow detection (after-the-fact) |
 | `qemu-mpu-guard.elf` | MPU stack-guard switching and `MemManage` fault before corruption |
+| `qemu-mpu-recursion.elf` | Real recursive stack growth, `MSTKERR` exception-stacking fault, and unchanged memory below the guard |
 | `qemu-watchdog.elf` | Critical-task watchdog timeout, report, and system reset |
 | `robot_motor.elf` | Simulated encoder, fixed-rate control loop, and urgent latched emergency stop |
 | `qemu-preempt-priority.elf` | Fixed-priority selection and preemption |
@@ -160,7 +166,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\tools\test_qemu.ps1
 
 See [tests/README.md](tests/README.md) and [DEVELOPMENT.md](DEVELOPMENT.md) for
 the detailed test matrix, image verification rules, and QEMU harness behavior.
-Final static flash/RAM/stack measurements for all 18 images are in
+Final static flash/RAM/stack measurements for all 19 images are in
 [MEMORY.md](MEMORY.md) and [BENCHMARKS.md](BENCHMARKS.md); they are host-side
 ELF measurements, and QEMU execution is **NOT RUN** in this environment.
 
@@ -219,10 +225,13 @@ tools/                  Build, run, QEMU harness, and release packaging scripts
   never masked by kernel critical sections, so they must not call kernel
   functions, touch kernel state, or print to the console. Kernel-aware
   handlers (priority `0x80`) may call only the non-blocking `*_from_isr` APIs.
-- **MPU scope.** The MPU guard protects only the 32-byte region immediately
+- **MPU scope.** The MPU guard protects only the 128-byte region immediately
   below each task stack (and the idle stack). It does not isolate tasks from
   each other or protect other memory; urgent handlers still must not touch
-  kernel state.
+  kernel state. A very large local frame can still skip over the guard in one
+  stack-pointer adjustment and write below it without touching guard
+  addresses; the switch-time canary/bounds check remains the after-the-fact
+  fallback for that case.
 - **Watchdog scope.** The critical-task watchdog is a software watchdog polled
   from the 1 ms SysTick tick hook; it is not an independent hardware watchdog.
   It resets the core through `SYSRESETREQ` after reporting the missed check-in.

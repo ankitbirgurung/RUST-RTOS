@@ -3,8 +3,8 @@
 
 //! MPU stack-guard test image for QEMU MPS2 AN386.
 //!
-//! Two tasks run on 32-byte-aligned static 4 KiB stacks. The higher-priority
-//! task B runs first, verifies that its own 32-byte guard region is active,
+//! Two tasks run on 128-byte-aligned static 4 KiB stacks. The higher-priority
+//! task B runs first, verifies that its own 128-byte guard region is active,
 //! and sleeps for 5 ticks so lower-priority task A can run. Task A then runs,
 //! verifies that the MPU guard switched to its
 //! region, and deliberately stores to the first word of that guard. The MPU
@@ -33,7 +33,7 @@ use mps2_an386::uart::with_console;
 
 const STACK_WORDS: usize = 1024;
 
-#[repr(align(32))]
+#[repr(align(128))]
 struct AlignedStack([u32; STACK_WORDS]);
 
 static mut STACK_A: AlignedStack = AlignedStack([0; STACK_WORDS]);
@@ -119,7 +119,7 @@ extern "C" fn task_a(_arg: u32) -> ! {
     if !mpu::is_enabled() || mpu::guard_region() != expected {
         fail(20);
     }
-    // SAFETY: `guard_a` is the 32-byte-aligned base of `STACK_A`, the static
+    // SAFETY: `guard_a` is the 128-byte-aligned base of `STACK_A`, the static
     // stack moved into `spawn` for this task. The store intentionally targets
     // the no-access MPU guard region; it must fault in MemManage before
     // modifying memory. If the MPU does not block it, the task falls through

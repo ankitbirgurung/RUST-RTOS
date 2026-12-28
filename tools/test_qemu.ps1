@@ -118,6 +118,7 @@ $images = @(
     @{ Name = 'qemu-events-timeouts'; Marker = 'QEMU-EVENTS-TIMEOUTS RESULT: PASS' },
     @{ Name = 'qemu-timers-exit'; Marker = 'QEMU-TIMERS-EXIT RESULT: PASS' },
     @{ Name = 'qemu-mpu-guard'; Marker = 'QEMU-MPU-GUARD RESULT: PASS' },
+    @{ Name = 'qemu-mpu-recursion'; Marker = 'QEMU-MPU-RECURSION RESULT: PASS' },
     @{ Name = 'qemu-watchdog'; Marker = 'QEMU-WATCHDOG RESULT: PASS' },
     @{ Name = 'robot_motor'; Marker = 'ROBOT-MOTOR RESULT: PASS' }
 )

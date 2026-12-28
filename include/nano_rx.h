@@ -13,18 +13,24 @@
  * in static or otherwise permanently valid storage:
  *
  *   - A task stack passed to nano_rx_task_create() must be writable, at least
- *     NANO_RX_MIN_STACK_WORDS (88) 32-bit words (352 bytes), and aligned to
- *     NANO_RX_STACK_ALIGNMENT (32) bytes. The first 8 words (32 bytes) are
+ *     NANO_RX_MIN_STACK_WORDS (112) 32-bit words (448 bytes), and aligned to
+ *     NANO_RX_STACK_ALIGNMENT (128) bytes. The first 32 words (128 bytes) are
  *     reserved as a no-access MPU guard region below the stack canary; the
  *     scheduler programs the guard for the running task so a downward overflow
- *     faults in MemManage before corrupting memory below the stack. The canary
- *     is at word 8 and the usable stack is words 8..stack_words. The initial
- *     frame is placed at the highest 8-byte-aligned address at or below the end
- *     of the stack, so an odd-word stack leaves its top word unused while
- *     keeping the frame aligned. The scheduler takes ownership of the stack
- *     forever: it must remain valid and must not be reused, freed, overlaid,
- *     or modified by C code after nano_rx_task_create() succeeds. A 1024-word
- *     (4096-byte) stack is recommended for application tasks.
+ *     faults in MemManage before corrupting memory below the stack. The guard
+ *     is large enough to contain a worst-case hardware exception frame (up to
+ *     108 bytes including alignment padding) when an interrupt stacks near the
+ *     bottom of the usable stack. The canary is at word 32 and the usable stack
+ *     is words 32..stack_words. The initial frame is placed at the highest
+ *     8-byte-aligned address at or below the end of the stack, so an odd-word
+ *     stack leaves its top word unused while keeping the frame aligned. A very
+ *     large local frame can still jump over the 128-byte guard in one stack
+ *     pointer adjustment and write below it without touching the guard; the
+ *     switch-time canary and stack-pointer checks remain the after-the-fact
+ *     fallback. The scheduler takes ownership of the stack forever: it must
+ *     remain valid and must not be reused, freed, overlaid, or modified by C
+ *     code after nano_rx_task_create() succeeds. A 1024-word (4096-byte) stack
+ *     is recommended for application tasks.
  *   - A nano_rx_mutex_t, nano_rx_queue_t, nano_rx_event_t, or nano_rx_timer_t
  *     must be in writable memory and remain valid for the lifetime of the
  *     program. Call the matching _init function before first use, do not
@@ -127,8 +133,8 @@ extern "C" {
 
 #define NANO_RX_ABI_VERSION 4u
 #define NANO_RX_MAX_TASKS 8u
-#define NANO_RX_MIN_STACK_WORDS 88u
-#define NANO_RX_STACK_ALIGNMENT 32u
+#define NANO_RX_MIN_STACK_WORDS 112u
+#define NANO_RX_STACK_ALIGNMENT 128u
 #define NANO_RX_QUEUE_CAPACITY 8u
 #define NANO_RX_MUTEX_STORAGE_WORDS 2u
 #define NANO_RX_QUEUE_STORAGE_WORDS 13u
@@ -296,10 +302,10 @@ uint32_t nano_rx_abi_version(void);
  * Creates a preemptive task from a caller-owned static stack.
  *
  * `entry` must be non-NULL and a valid Thumb function address (bit 0 set).
- * `stack` must be non-NULL, 32-byte aligned, and point to at least
- * `stack_words` writable 32-bit words including the 8-word MPU guard; it must
+ * `stack` must be non-NULL, 128-byte aligned, and point to at least
+ * `stack_words` writable 32-bit words including the 32-word MPU guard; it must
  * remain valid and unused by C forever after success (see the lifetime rules
- * above). `stack_words` must be at least NANO_RX_MIN_STACK_WORDS (88), the
+ * above). `stack_words` must be at least NANO_RX_MIN_STACK_WORDS (112), the
  * byte count must not exceed INT32_MAX, and the byte range must not wrap. Odd
  * word counts are accepted: the top of the stack is rounded down to an 8-byte
  * boundary for the initial frame.

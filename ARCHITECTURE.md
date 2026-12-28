@@ -4,7 +4,7 @@
 
 NANO-RX is a minimal `#![no_std]` RTOS. The repository contains one firmware
 target built for the QEMU **MPS2 AN386** machine (an Arm Cortex-M4 board model,
-not an x86 386), with eighteen images from the `firmware` package:
+not an x86 386), with nineteen images from the `firmware` package:
 `nano-rx` (product image: interrupt-driven UART shell, task/CPU diagnostics,
 producer/consumer demo, reboot, and shutdown),
 `qemu-preempt-priority` (fixed-priority preemption test),
@@ -21,6 +21,8 @@ wake-ups), `qemu-events-timeouts` (event flags and bounded event/queue/mutex
 waits with Timer0 event set/clear), `qemu-timers-exit` (one-shot/periodic
 software timers and task exit with safe slot reuse), `qemu-mpu-guard` (per-task
 MPU stack-guard switching and `MemManage` fault before corruption),
+`qemu-mpu-recursion` (real recursive stack growth, `MSTKERR` exception-stacking
+fault, and unchanged memory below the guard),
 `qemu-watchdog` (critical-task watchdog timeout report and system reset),
 `robot_motor` (simulated encoder, fixed-rate control loop, and urgent latched
 emergency stop), and the cooperative compatibility image `qemu-m3`.
@@ -49,14 +51,21 @@ The kernel, UART shell, C ABI, and v0.2.0 product stages provide:
    round-robin, idle below every task), `PendSV` context switching, FPU context
    preservation, SysTick time slicing, tick-based sleep, and a built-in idle
    task that runs `WFI` when no task is ready. Every task stack and the idle
-   stack starts with a 32-byte no-access MPU guard region, followed by a canary
-   word and the usable stack; `PendSV` reprograms the active guard for the
-   incoming task (or idle) on every switch, and the MPU is enabled before the
-   first task starts. A downward overflow into the guard faults in `MemManage`
+   stack starts with a 128-byte no-access MPU guard region, followed by a canary
+   word and the usable stack; the 128-byte guard is large enough to contain a
+   worst-case hardware exception frame (up to 108 bytes including alignment
+   padding). `PendSV` reprograms the active guard for the incoming task (or
+   idle) on every switch, and the MPU is enabled before the first task starts.
+   A downward overflow into the guard faults in `MemManage`
    (`DACCVIOL`/`MMARVALID`, `MMFAR` at the guard base) before it can corrupt
-   memory below the stack. The switch-time canary/bounds check remains as an
-   after-the-fact detector for deliberate canary damage or an out-of-bounds
-   saved PSP and reports `FaultCode::StackOverflow` with the task ID.
+   memory below the stack. Exception stacking that reaches the guard sets
+   `CFSR.MSTKERR` and is reported as `MemManage` without reading the failed
+   stacked frame; the fault trampolines pass a raw frame pointer so no invalid
+   frame reference is formed. The switch-time canary/bounds check remains as an
+   after-the-fact detector for deliberate canary damage, an out-of-bounds saved
+   PSP, or a very large local frame that skips over the guard in one
+   stack-pointer adjustment, and reports `FaultCode::StackOverflow` with the
+   task ID.
 6. A blocking preemptive mutex with priority inheritance: owner-only unlock,
    highest-priority waiter handoff, nested locking of up to four distinct
    mutexes per task with transitive priority inheritance through the ownership
@@ -100,8 +109,8 @@ The kernel, UART shell, C ABI, and v0.2.0 product stages provide:
     kernel-aware `NANO_RX_ERR_INTERRUPT_CONTEXT` from urgent
     `NANO_RX_ERR_URGENT_CONTEXT`), and never lets a Rust panic cross into C. A
     C11 `_Static_assert` probe checks C object layouts against Rust at build
-    time. `qemu-capi` runs five tasks (including one on the 88-word minimum
-    stack: an 8-word MPU guard plus 80 usable words, one short-lived task that
+    time. `qemu-capi` runs five tasks (including one on the 112-word minimum
+    stack: an 32-word MPU guard plus 80 usable words, one short-lived task that
     exits through `nano_rx_task_exit`, and one mutex holder) plus kernel-aware
     Timer0 and urgent Timer1 hooks written in C that call every ABI function
     and check that yield and sleep are rejected before the scheduler starts.
@@ -141,13 +150,13 @@ v0.2.0 does **not** include priority aging, recursive mutex ownership,
 notification-based preemptive blocking, SMP, dynamic allocation, filesystems,
 networking, a bootloader, or a general-purpose motor-control framework beyond
 the small `robot_motor` demonstration. MPU protection is limited to one
-32-byte stack-guard region per running task; tasks are not otherwise isolated
+128-byte stack-guard region per running task; tasks are not otherwise isolated
 from each other or from kernel memory.
 
 **Verification status:** host tests (142: 100 kernel unit + 42 integration),
 formatting, host clippy, target clippy, target compilation, host-side image
 verification, the C ABI layout checks, packaging checks, and the final static
-flash/RAM/stack measurements for all 18 images pass. The v0.2.0 images have
+flash/RAM/stack measurements for all 19 images pass. The v0.2.0 images have
 **not** been executed in QEMU in this environment because
 `qemu-system-arm` is not installed. The measurement tables in `MEMORY.md` and
 `BENCHMARKS.md` are static ELF measurements and make no runtime or real-time
@@ -168,8 +177,8 @@ current v0.2.0 images are **NOT RUN** here or externally.
 | Kernel core | `kernel::{preempt, mutex, queue, event, timer, stack, shell, context, task, time, platform, notification, scheduler, executor, async_exec, watchdog, motor, diag, selftest}` | Yes | Main preemptive scheduler state (`PreemptScheduler`) with fixed priorities, blocking mutex handoff/priority inheritance, fixed-size queue blocking/wakeups, latched event groups, and fixed-slot software timers; `ExecutionContext::Urgent` rejection for mutex/queue/event operations; read-only task snapshots with per-task CPU ticks and fill-pattern stack high-water marks; stack bounds/canary checks, MPU guard geometry, and initial frame layout; fixed-buffer shell line editor/parser for all product commands; compatibility cooperative executor with round-robin scheduling, notifications, sleep/wake; no-heap fixed-capacity async executor (`AsyncExecutor`, `WakeSet`, `PollOutcome`) that polls only newly registered or woken tasks; fixed-capacity critical-task watchdog registry with wraparound-safe deadlines; simulated motor/encoder plant, saturating controller with latched emergency stop, and fixed-rate loop helper; diagnostics; self-tests. |
 | Cortex-M architecture | `cortex_m_arch::{boot, interrupt, idle, context, mpu, preempt, waker, fault}` in `arch/cortex-m` | No (bare-metal ARM only) | VTOR setup, explicit core exception priorities, kernel-aware `BASEPRI` critical sections (`0x80`), urgent-context detection via IPSR and active exception priority, `WFI`, `PendSV`/`SVCall` switching, main preemptive task runtime (`spawn`/`start`/`sleep`/`yield_now`/`on_tick`, `Mutex`, `Queue`, task snapshots, per-task/idle CPU tick accounting, idle task, stack checks), MPU region-0 stack-guard configuration/enable on task start and every switch, critical-task watchdog registration/check-in and tick-hook polling with `[WATCHDOG]` reporting and system reset, heap-free static `Waker` descriptors (`AsyncWakerData`) and the one-message async wake channel (`signal_async_wake`/`wait_async_wake`), urgent-context errors and neutral read-only accessors, system reset, fault/panic capture, panic handler, trampolines. |
 | MPS2 platform | `mps2_an386::{uart, timer, timer0, timer1, semihosting, selftest, ...}` in `platforms/mps2-an386` | No | Linker map, vector table, explicit external interrupt priorities (`UART0RX`/`UART0TX`/`Timer0` `0x80`, `Timer1` `0x40`), UART0 (polled TX plus RX interrupt primitives, kernel-aware console masking), SysTick (whose `init` also resets the preemptive kernel tick baseline), Timer0 and Timer1 drivers, semihosting, platform self-tests. |
-| C ABI | `capi` (`nano_rx_capi`; `src/lib.rs`, `src/layout.rs`, `build.rs`), public header `include/nano_rx.h` | No (bare-metal ARM only) | Thirty `extern "C"` functions for task create/start/exit, sleep/yield, mutex/queue operations and bounded timeouts, events, software timers, and watchdog registration, with status codes, pointer/stack/entry validation (32-byte stack alignment and 88-word minimum including the 8-word MPU guard), kernel-aware and urgent interrupt-context rejection, compile-time layout asserts for mutex/queue/event/timer storage and watchdog snapshots, and a build-time Arm GCC C11 layout probe. ABI version 4 adds timeout, event, timer, task-exit, and watchdog functions and the `NANO_RX_ERR_*` statuses `-15..-19`. |
-| Firmware | `firmware/` (`qemu_m3`; binaries `nano-rx`, `robot_motor`, `qemu-preempt-priority`, `qemu-preempt-mutex`, `qemu-preempt-queue`, `qemu-preempt-isr-sleep`, `qemu-preempt-sleep`, `qemu-preempt-slice`, `qemu-preempt-yield`, `qemu-preempt-overflow`, `qemu-capi`, `qemu-irq-priority`, `qemu-async-exec`, `qemu-events-timeouts`, `qemu-timers-exit`, `qemu-mpu-guard`, `qemu-watchdog`, and compatibility image `qemu-m3`) | No | Boot preparation, compact product boot and silent self-test path, full self-test reporting for regression/demo images, interrupt-driven UART0 RX queue and counters, product shell with CPU accounting, producer/consumer queue+mutex demo, event/timer/watchdog commands, reboot, and shutdown, preemptive fixed-priority/mutex/queue/ISR-sleep/sleep/time-slice/yield/overflow scenarios, C ABI demo tasks with kernel-aware Timer0 and urgent Timer1 hooks in `firmware/csrc/qemu_capi_demo.c`, urgent/kernel-aware Timer1/Timer0 priority scenario, no-heap async executor scenario with Timer0 interrupt wake-ups, event/timeout scenario with Timer0 event set/clear, software-timer/task-exit slot-reuse scenario, MPU stack-guard switching and `MemManage` fault scenario, critical-task watchdog timeout/report/system-reset scenario, simulated-encoder fixed-rate motor-control demo with urgent latched emergency stop, register probes, final checks and exit; cooperative compatibility scenario in `qemu-m3`. |
+| C ABI | `capi` (`nano_rx_capi`; `src/lib.rs`, `src/layout.rs`, `build.rs`), public header `include/nano_rx.h` | No (bare-metal ARM only) | Thirty `extern "C"` functions for task create/start/exit, sleep/yield, mutex/queue operations and bounded timeouts, events, software timers, and watchdog registration, with status codes, pointer/stack/entry validation (128-byte stack alignment and 112-word minimum including the 32-word MPU guard), kernel-aware and urgent interrupt-context rejection, compile-time layout asserts for mutex/queue/event/timer storage and watchdog snapshots, and a build-time Arm GCC C11 layout probe. ABI version 4 adds timeout, event, timer, task-exit, and watchdog functions and the `NANO_RX_ERR_*` statuses `-15..-19`. |
+| Firmware | `firmware/` (`qemu_m3`; binaries `nano-rx`, `robot_motor`, `qemu-preempt-priority`, `qemu-preempt-mutex`, `qemu-preempt-queue`, `qemu-preempt-isr-sleep`, `qemu-preempt-sleep`, `qemu-preempt-slice`, `qemu-preempt-yield`, `qemu-preempt-overflow`, `qemu-capi`, `qemu-irq-priority`, `qemu-async-exec`, `qemu-events-timeouts`, `qemu-timers-exit`, `qemu-mpu-guard`, `qemu-mpu-recursion`, `qemu-watchdog`, and compatibility image `qemu-m3`) | No | Boot preparation, compact product boot and silent self-test path, full self-test reporting for regression/demo images, interrupt-driven UART0 RX queue and counters, product shell with CPU accounting, producer/consumer queue+mutex demo, event/timer/watchdog commands, reboot, and shutdown, preemptive fixed-priority/mutex/queue/ISR-sleep/sleep/time-slice/yield/overflow scenarios, C ABI demo tasks with kernel-aware Timer0 and urgent Timer1 hooks in `firmware/csrc/qemu_capi_demo.c`, urgent/kernel-aware Timer1/Timer0 priority scenario, no-heap async executor scenario with Timer0 interrupt wake-ups, event/timeout scenario with Timer0 event set/clear, software-timer/task-exit slot-reuse scenario, MPU stack-guard switching and `MemManage` fault scenario, real-recursion `MSTKERR` exception-stacking guard scenario with below-guard sentinel checks, critical-task watchdog timeout/report/system-reset scenario, simulated-encoder fixed-rate motor-control demo with urgent latched emergency stop, register probes, final checks and exit; cooperative compatibility scenario in `qemu-m3`. |
 
 Separation rules:
 
@@ -186,7 +195,7 @@ Separation rules:
   addresses. `kernel` remains `#![forbid(unsafe_code)]`; all `unsafe` in the ABI
   boundary is in `capi` and is confined to validated pointer conversions and
   `extern "C"` calls.
-- `firmware` contains only the eighteen QEMU images described here. There are no
+- `firmware` contains only the nineteen QEMU images described here. There are no
   other firmware binaries. `firmware/build.rs` compiles `csrc/
   qemu_capi_demo.c` with the Arm GNU Toolchain using the same Cortex-M4
   hard-float ABI as Rust and archives it; without `--whole-archive` the linker
@@ -201,7 +210,7 @@ tasks as plain `extern "C" fn(u32) -> !` functions with static stacks and uses
 ```rust
 use cortex_m_arch::preempt;
 
-#[repr(align(32))]
+#[repr(align(128))]
 struct Stack([u32; 1024]);
 static mut WORKER: Stack = Stack([0; 1024]);
 
@@ -220,7 +229,7 @@ preempt::start();
 
 | API | Purpose |
 | --- | --- |
-| `preempt::spawn(stack, entry, arg, priority)` | Reserve the first 8 words of the stack as a no-access MPU guard, fill the remaining usable stack with `STACK_FILL_PATTERN`, write the canary at word 8 and build the initial frame, and register a task on a `&'static mut [u32]` stack (at least 88 words, base 32-byte aligned) with a fixed `u8` priority; the usable stack top is rounded down to 8 bytes before the frame is written, so odd-word stacks leave at most one alignment word unused at the top. Larger priorities run first, equal priorities rotate round-robin, priority 0 still runs ahead of idle. Returns `SpawnError::UrgentContext` from an urgent handler before touching the stack. |
+| `preempt::spawn(stack, entry, arg, priority)` | Reserve the first 32 words of the stack as a no-access MPU guard, fill the remaining usable stack with `STACK_FILL_PATTERN`, write the canary at word 32 and build the initial frame, and register a task on a `&'static mut [u32]` stack (at least 112 words, base 128-byte aligned) with a fixed `u8` priority; the usable stack top is rounded down to 8 bytes before the frame is written, so odd-word stacks leave at most one alignment word unused at the top. Larger priorities run first, equal priorities rotate round-robin, priority 0 still runs ahead of idle. Returns `SpawnError::UrgentContext` from an urgent handler before touching the stack. |
 | `preempt::start()` / `preempt::try_start()` | Initialize the idle stack (with its own MPU guard), select the highest-priority ready task, enable the MPU with that task's guard, and enter it through `SVCall`; `start` panics on failure, while `try_start` returns `StartError::NoReadyTask`, `StartError::InvalidIdleStack`, or `StartError::UrgentContext` without entering a task. `try_start` holds the kernel-aware `BASEPRI` critical section (`0x80`, or a stronger pre-existing mask) across selection and the start-first-task assembly; the assembly never raises `PRIMASK`, ensures `BASEPRI >= 0x80`, clears `PRIMASK` with `cpsie i` (required because `svc 0` with `PRIMASK` set escalates to `HardFault`), and executes `svc 0`. `SVCall` clears `BASEPRI` before returning to the first task, while urgent interrupts remain enabled throughout. |
 | `preempt::yield_now()` / `preempt::sleep(ticks)` | Return `Result<(), TaskContextError>`. With a running task, pend `PendSV` to yield or sleep for `ticks` (clamped to `MAX_SLEEP_TICKS`; zero acts as yield). Before the scheduler has selected a task (including all calls before `start`/`try_start`), return `Err(TaskContextError::NoRunningTask)` without pending `PendSV` or changing the pending action. From urgent context return `Err(TaskContextError::UrgentContext)` without touching kernel state. |
 | `preempt::on_tick(now)` | Single SysTick hook: record the tick for deadlines/`preempt::now()` and pend `PendSV`; ticks before the first task starts only record the tick. Returns `Result<(), TaskContextError>`; from urgent context returns `Err(TaskContextError::UrgentContext)` without recording the tick or pending `PendSV`. |
@@ -286,7 +295,7 @@ watchdog registration; it returns `NANO_RX_ERR_TIMEOUT` (`-15`),
 | ABI symbol | Behavior |
 | --- | --- |
 | `uint32_t nano_rx_abi_version(void)` | Returns `NANO_RX_ABI_VERSION`; callable from Thread or Handler mode, including urgent interrupts. |
-| `nano_rx_status_t nano_rx_task_create(entry, stack, stack_words, arg, priority, out_id)` | Thread mode only. Rejects urgent/kernel-aware interrupt context. Validates non-NULL entry/stack/out_id, 32-byte stack alignment, 4-byte `out_id` alignment, at least `NANO_RX_MIN_STACK_WORDS` (88) words, byte count `<= INT32_MAX`, no address wrap, and an odd (Thumb) entry address; maps `SpawnError` to `NANO_RX_ERR_FULL`/`INVALID_STACK`/`URGENT_CONTEXT`. |
+| `nano_rx_status_t nano_rx_task_create(entry, stack, stack_words, arg, priority, out_id)` | Thread mode only. Rejects urgent/kernel-aware interrupt context. Validates non-NULL entry/stack/out_id, 128-byte stack alignment, 4-byte `out_id` alignment, at least `NANO_RX_MIN_STACK_WORDS` (112) words, byte count `<= INT32_MAX`, no address wrap, and an odd (Thumb) entry address; maps `SpawnError` to `NANO_RX_ERR_FULL`/`INVALID_STACK`/`URGENT_CONTEXT`. |
 | `nano_rx_status_t nano_rx_start(void)` | Thread mode only. Calls `preempt::try_start()`; returns `NANO_RX_ERR_NO_READY_TASK` when no task exists, `NANO_RX_ERR_INTERNAL` for an invalid idle stack, and does not return on success. |
 | `nano_rx_status_t nano_rx_task_exit(void)` | Task context only. On success never returns and releases the scheduler slot for reuse; returns `NANO_RX_ERR_HOLDS_MUTEX` if the task still owns a mutex, `INVALID_TASK` with no running task, or the interrupt/urgent context error. |
 | `nano_rx_status_t nano_rx_sleep(uint32_t ticks)` / `nano_rx_yield(void)` | Thread mode only; reject interrupt context and return `NANO_RX_ERR_INVALID_TASK` before the scheduler has selected a running task (without pending PendSV). Otherwise record the action and pend `PendSV`, returning `NANO_RX_OK`. |
@@ -326,7 +335,7 @@ Storage and layout:
   it as `libnano_rx_capi_demo.a`. The archive is linked without
   `--whole-archive`, so only `qemu-capi` (which references
   `qemu_capi_demo_run`/`qemu_capi_timer0_isr`/`qemu_capi_timer1_isr`) pulls in
-  the C object; the other seventeen images contain no `qemu_capi_*` or C ABI
+  the C object; the other eighteen images contain no `qemu_capi_*` or C ABI
   `nano_rx_*` symbols (only the architecture's assembly `nano_rx_*` symbols).
 
 ### `qemu-capi` scenario
@@ -349,9 +358,9 @@ the public ABI:
   `INT32_MAX`), an even (non-Thumb) entry address, and NULL timer callbacks.
 - Calls `nano_rx_start()` with no tasks and requires
   `NANO_RX_ERR_NO_READY_TASK`; then creates LOW (priority 1), HIGH
-  (priority 3), MIN (priority 0, minimum 88-word stack), EPHEMERAL
+  (priority 3), MIN (priority 0, minimum 112-word stack), EPHEMERAL
   (priority 2, exits through `nano_rx_task_exit`), and HOLDER (priority 1,
-  holds the timeout-probe mutex for 500 ticks) on static 32-byte-aligned
+  holds the timeout-probe mutex for 500 ticks) on static 128-byte-aligned
   stacks and starts them.
 - HIGH sleeps, blocks on a mutex held by LOW, yields, and drains the queue.
   LOW locks the mutex, verifies recursive locking is rejected, nests a second
@@ -409,21 +418,25 @@ saved PSP is at top `-0xD0`.
 `cortex_m_arch::preempt` holds a fixed-capacity `PreemptScheduler<8>` runtime.
 `spawn(stack, entry, arg, priority)` takes a `&'static mut [u32]` stack (so the
 stack cannot be dropped or reused while the task may run), requires a
-32-byte-aligned base and rejects stacks shorter than
-`kernel::stack::MIN_STACK_WORDS` (88 words = 8-word MPU guard + 80 usable words:
+128-byte-aligned base and rejects stacks shorter than
+`kernel::stack::MIN_STACK_WORDS` (112 words = 32-word MPU guard + 80 usable words:
 52-word initial frame + 26-word full `PendSV` save + 1 canary word + 1
-alignment-slack word). The first 8 words (32 bytes) are the no-access MPU guard
-region; the usable stack begins at word 8, where `STACK_CANARY` (`0xDEAD_BEEF`)
-is written. `spawn` records the usable bounds (excluding the guard) and fixed
+alignment-slack word). The first 32 words (128 bytes) are the no-access MPU
+guard region, large enough to contain a worst-case hardware exception frame (up
+to 108 bytes including alignment padding); the usable stack begins at word 32,
+where `STACK_CANARY` (`0xDEAD_BEEF`) is written. A very large local frame can
+still subtract more than 128 bytes from the stack pointer in one step and write
+below the guard without touching it; the switch-time canary/bounds check remains
+the after-the-fact fallback for that case. `spawn` records the usable bounds (excluding the guard) and fixed
 priority, fills the usable stack with `STACK_FILL_PATTERN`, builds the frame,
 and registers the task. `kernel::context::write_initial_frame` rounds the
 usable stack top down to an 8-byte boundary before computing the frame start,
-so an odd-word stack (such as 89 or 1031 total words) leaves one word unused at
+so an odd-word stack (such as 113 or 1031 total words) leaves one word unused at
 the top; it rejects any frame whose start would fall below the canary plus one
 full PendSV save.
 
-`cortex_m_arch::mpu` programs MPU region 0 as a 32-byte no-access,
-execute-never guard. `try_start` (used by `start` and the C ABI) initializes
+`cortex_m_arch::mpu` programs MPU region 0 as a 128-byte no-access,
+execute-never guard (`RASR.SIZE = 6`). `try_start` (used by `start` and the C ABI) initializes
 the built-in idle stack's guard, canary, bounds, and initial frame before
 checking for a ready task; it returns `StartError::NoReadyTask` if none exists
 without entering any task, and a later call reuses the initialized idle stack.
@@ -459,7 +472,7 @@ highest-priority ready task.
 When `PreemptScheduler::switch` finds no ready task it returns `None` and
 clears the current task; `nano_rx_pendsv_switch` then switches to the built-in
 idle task, whose entry loops on `WFI` on its own 1 KiB usable static stack (plus
-its 32-byte MPU guard). The idle task runs in Thread mode with `BASEPRI == 0`
+its 128-byte MPU guard, 288 words / 1,152 bytes total, 128-byte aligned). The idle task runs in Thread mode with `BASEPRI == 0`
 (the context return path holds no critical section), so SysTick and any enabled
 interrupt wake it; it does not rely on `PRIMASK`. Each tick SysTick updates the
 tick and pends `PendSV`; when `PendSV` runs from idle, `switch_from_idle(now)`
@@ -477,7 +490,7 @@ On every `PendSV` switch, before any scheduling state is changed,
 `nano_rx_pendsv_switch` checks the outgoing context's stack. For a task it uses
 the running task's ID and recorded usable bounds; for idle it uses
 `IDLE_TASK_ID` (`u32::MAX`) and the idle stack bounds. The check performs a
-volatile read of the canary word at usable `low` (word 8 of the stack storage)
+volatile read of the canary word at usable `low` (word 32 of the stack storage)
 and verifies the saved PSP is inside `[low + 4, high)`. A modified canary or
 out-of-bounds PSP calls `fault::report_stack_overflow`, which records
 `KernelError::new(ErrorCode::FaultStackOverflow, task_id)` in `DIAGNOSTICS`
@@ -487,14 +500,19 @@ restoring the corrupted context. `kernel::stack::StackBounds::check`,
 `StackGuard` geometry, and `PreemptScheduler::check_stack` are host-tested in
 safe code.
 
-The MPU guard **prevents** a write into the 32-byte region immediately below
+The MPU guard **prevents** a write into the 128-byte region immediately below
 the running stack's canary: it raises `MemManage` with `DACCVIOL` and
 `MMARVALID` set and `MMFAR` equal to the guard base before the store takes
-effect. The switch-time canary/PSP check remains **after-the-fact detection**
-for deliberate canary damage (which is in accessible usable-stack memory), an
-out-of-bounds saved PSP, or a context that otherwise bypassed the guard; it
-reports and halts but cannot undo an already-performed write. The guard
-protects only that 32-byte region, not memory beyond it.
+effect. Because the guard holds a worst-case hardware exception frame (up to
+108 bytes including alignment padding), an interrupt taken near the bottom of
+the usable stack causes exception stacking to fail inside the guard with
+`CFSR.MSTKERR` rather than writing below it. The fault path reports that case as
+`MemManage` without reading the missing stacked frame. The switch-time
+canary/PSP check remains **after-the-fact detection** for deliberate canary
+damage (which is in accessible usable-stack memory), an out-of-bounds saved PSP,
+or a very large local frame that skips over the guard in one stack-pointer
+adjustment; it reports and halts but cannot undo an already-performed write.
+The guard protects only that 128-byte region, not memory beyond it.
 
 ### Blocking mutex and priority inheritance
 
@@ -612,7 +630,7 @@ Cortex-M context switching lives in `arch/cortex-m/src/context.rs`:
 
 `qemu-preempt-yield` boots through the same shared preparation and 12
 self-tests as `qemu-m3`, then spawns two tasks with separate static,
-32-byte-aligned 4 KiB stacks (`AlignedStack([u32; 1024])`). Task A is registered
+128-byte-aligned 4 KiB stacks (`AlignedStack([u32; 1024])`). Task A is registered
 first, so it runs first. Each task records its ID, calls `probe_yield` (which
 loads known patterns into `r4`..`r11` and `s16`..`s31`, yields once through
 PendSV, and checks every register), and repeats 8 times. The last task to finish
@@ -636,7 +654,7 @@ image has not been run here or externally.
 ## Preemptive QEMU image: `qemu-preempt-slice` (Stage 4)
 
 `qemu-preempt-slice` also boots through the shared preparation and 12
-self-tests, then spawns two tasks on static, 32-byte-aligned 4 KiB stacks. The
+self-tests, then spawns two tasks on static, 128-byte-aligned 4 KiB stacks. The
 tasks never call yield:
 
 - SysTick still runs every 1 ms. Its handler calls `preempt::on_tick(now)`,
@@ -671,7 +689,7 @@ image has not been run here or externally.
 ## Preemptive QEMU image: `qemu-preempt-sleep`
 
 `qemu-preempt-sleep` boots through the shared preparation and 12 self-tests,
-then spawns two tasks on static, 32-byte-aligned 4 KiB stacks. Its SysTick
+then spawns two tasks on static, 128-byte-aligned 4 KiB stacks. Its SysTick
 handler calls `preempt::on_tick(now)` every tick, which records the tick and
 pends `PendSV` so expired sleepers wake and idle can leave `WFI`.
 
@@ -700,12 +718,12 @@ image has not been run here or externally.
 ## Preemptive QEMU image: `qemu-preempt-overflow`
 
 `qemu-preempt-overflow` boots through the shared preparation and 12 self-tests,
-then spawns two tasks on static, 32-byte-aligned 4 KiB stacks. It tests the
+then spawns two tasks on static, 128-byte-aligned 4 KiB stacks. It tests the
 after-the-fact stack-overflow detection path:
 
 - Before moving `STACK_A` into `preempt::spawn`, `main` records the raw address
-  of the canary word (word 8, the first usable word immediately above the
-  32-byte MPU guard). Task A writes `0xDEAD_BEE0` over that canary (simulating
+  of the canary word (word 32, the first usable word immediately above the
+  128-byte MPU guard). Task A writes `0xDEAD_BEE0` over that canary (simulating
   a write to the low end of its usable stack that did not enter the guard) and
   then calls `preempt::yield_now()`.
 - The next `PendSV` saves task A's context, then checks the outgoing stack's
@@ -738,9 +756,9 @@ image has not been run here or externally.
 ## Preemptive QEMU image: `qemu-mpu-guard`
 
 `qemu-mpu-guard` boots through the shared preparation and 12 self-tests, then
-spawns two tasks on static, 32-byte-aligned 4 KiB stacks. Task B has the higher
+spawns two tasks on static, 128-byte-aligned 4 KiB stacks. Task B has the higher
 priority and runs first; both tasks check `cortex_m_arch::mpu::is_enabled()` and
-that `mpu::guard_region()` equals their own stack's 32-byte guard region.
+that `mpu::guard_region()` equals their own stack's 128-byte guard region.
 
 - Task B verifies its own guard is active and yields. Task A then runs and
   verifies that `PendSV` reprogrammed MPU region 0 to task A's guard.
@@ -758,10 +776,40 @@ that `mpu::guard_region()` equals their own stack's 32-byte guard region.
 (`qemu-system-arm` is not installed).** This image has not been run here or
 externally.
 
+## Preemptive QEMU image: `qemu-mpu-recursion`
+
+`qemu-mpu-recursion` boots through the shared preparation and 12 self-tests,
+then spawns one task on a 128-byte-aligned static 4 KiB stack. A static
+`below` sentinel region immediately precedes the stack storage, so the 128-byte
+guard occupies the low 128 bytes of the stack slice and the sentinel region
+lies strictly below the guard.
+
+- Before moving the stack into `preempt::spawn`, `main` fills the sentinel
+  region with `0xA5A5_5A5A` and records the guard base and the first usable
+  stack address.
+- The task verifies that the MPU is enabled and region 0 equals its own
+  128-byte guard, then recurses with a small local frame (no large single
+  stack-pointer adjustment). The recursion stops once the task PSP is within
+  64 bytes above the guard; the task then places PSP 16 bytes above the guard
+  (a small final adjustment, not a jump over the guard) and waits for SysTick.
+- The SysTick exception frame (32 bytes) overlaps the guard, so hardware
+  exception stacking must fail with `MemManage`/`MSTKERR`. The fault path must
+  not read the missing stacked frame; it reports `MemManage` with
+  `ErrorCode::FaultMemManage`, zero stacked-register fields, and the
+  `DIAGNOSTICS` record.
+- The custom fault reporter validates the active guard, the `MSTKERR` bit, the
+  `MemManage` report, diagnostics, the boot self-tests, and that every sentinel
+  word below the guard is unchanged. It prints
+  `QEMU-MPU-RECURSION RESULT: PASS` and exits 0 only if every check passes.
+
+**QEMU execution status: NOT RUN for the v0.2.0 stage in this environment
+(`qemu-system-arm` is not installed).** This image has not been run here or
+externally.
+
 ## Preemptive QEMU image: `qemu-preempt-priority`
 
 `qemu-preempt-priority` boots through the shared preparation and 12 self-tests,
-then spawns four tasks on static, 32-byte-aligned 4 KiB stacks with fixed
+then spawns four tasks on static, 128-byte-aligned 4 KiB stacks with fixed
 priorities:
 
 - `HIGH` has priority 2 and is registered last; `MID_A` and `MID_B` share
@@ -799,7 +847,7 @@ image has not been run here or externally.
 ## Preemptive QEMU image: `qemu-preempt-mutex`
 
 `qemu-preempt-mutex` boots through the shared preparation and 12 self-tests,
-then spawns four tasks on static 32-byte-aligned 4 KiB stacks with fixed
+then spawns four tasks on static 128-byte-aligned 4 KiB stacks with fixed
 priorities: `LOW` (0), `MID` (1), `NOISE` (2), and `HIGH` (3).
 
 - Phase 1: `HIGH` runs first, records an event, and sleeps for 4 ticks. `MID`
@@ -1028,8 +1076,8 @@ through `include/nano_rx.h` (ABI version 4) as described in the
 [C ABI section](#c-abi-capi-and-includenano_rxh): pointer and argument
 validation, an empty `nano_rx_start` check, pre-start yield/sleep rejection
 (`NANO_RX_ERR_INVALID_TASK` without pending PendSV, both before any task exists
-and after tasks are created), two C tasks on static 32-byte-aligned 1024-word
-stacks, a minimum-stack task on 88 words (8 MPU guard words + 80 usable words),
+and after tasks are created), two C tasks on static 128-byte-aligned 1024-word
+stacks, a minimum-stack task on 112 words (32 MPU guard words + 80 usable words),
 a short-lived task that exits through `nano_rx_task_exit`, and a mutex holder on
 256-word stacks, mutex priority-inheritance and bounded-timeout checks, a
 blocking 8-entry queue with bounded variants, latched event waits with Any/All
@@ -1042,7 +1090,7 @@ returns `NANO_RX_ERR_URGENT_CONTEXT`. The minimum-stack task stores a volatile
 flag and spins; its disassembly in `qemu-capi.elf` is a load, store, and branch
 loop with no stack frame, so periodic SysTick/PendSV switches exercise the
 full context save/restore on the 80 usable words without touching the canary,
-while its 32-byte guard is active. The Rust `TIMER0` and `TIMER1` handlers
+while its 128-byte guard is active. The Rust `TIMER0` and `TIMER1` handlers
 clear their timers and call the C hooks `qemu_capi_timer0_isr()` and
 `qemu_capi_timer1_isr()`; the hooks use only the allowed ABI for their context
 and write volatile flags. The C `qemu_capi_finish` and `qemu_capi_fail` calls
@@ -1051,8 +1099,8 @@ return to Rust, which prints the check summary and `QEMU-CAPI RESULT: PASS`/
 minimum-stack task's flag, the urgent-context check flag, the Timer0 event-set
 and timer-callback flags, the ephemeral-task flag, and `urgent_phase == 0`. A
 300-tick SysTick watchdog fails a hang. `capi/build.rs` and
-`firmware/build.rs` check the C layout at build time (including the 88-word
-minimum, 32-byte alignment, event/timer storage, watchdog snapshot, and ABI
+`firmware/build.rs` check the C layout at build time (including the 112-word
+minimum, 128-byte alignment, event/timer storage, watchdog snapshot, and ABI
 version 4) and compile the C demo with the Arm GNU Toolchain for the same
 Cortex-M4 hard-float ABI as Rust; only `qemu-capi` pulls in the C object.
 
@@ -1244,7 +1292,7 @@ an emergency stop that forces zero output until explicitly cleared;
 `FixedRateLoop` returns wraparound-safe tick waits aligned to a fixed period
 and resynchronizes after a missed deadline.
 
-`robot_motor` runs one 32-byte-aligned 4 KiB task at the default priority.
+`robot_motor` runs one 128-byte-aligned 4 KiB task at the default priority.
 Each iteration samples the plant, updates the controller, advances the plant,
 and sleeps for the fixed-rate loop's wait (5 ticks by default). On iteration 6
 the task enters a kernel-aware `BASEPRI` critical section and pends urgent
@@ -1435,15 +1483,15 @@ running the suite does not touch the application scheduler.
 | `timer.systick` | SysTick ENABLE/TICKINT/CLKSOURCE are set, reload matches, and a real SysTick interrupt advances time by at least 3 ticks. |
 | `interrupt.timer0_nvic` | Timer0 IRQ 8 stays pending while PRIMASK is set, is delivered exactly once after unmasking, and the handler clears the source. |
 
-All eighteen images (`qemu-m3`, `qemu-preempt-yield`, `qemu-preempt-slice`,
+All nineteen images (`qemu-m3`, `qemu-preempt-yield`, `qemu-preempt-slice`,
 `qemu-preempt-sleep`, `qemu-preempt-overflow`, `qemu-preempt-priority`,
 `qemu-preempt-mutex`, `qemu-preempt-queue`, `qemu-preempt-isr-sleep`,
 `nano-rx`, `qemu-capi`, `qemu-irq-priority`, `qemu-async-exec`,
 `qemu-events-timeouts`, `qemu-timers-exit`, `qemu-mpu-guard`,
-`qemu-watchdog`, and `robot_motor`) run all 12 cases (6 kernel + 6 MPS2) at
-boot and require 12 passed, 0 failed, 0 skipped before starting their scenario.
-The seventeen regression/demo images print the full banner, per-case lines,
-and final report;
+`qemu-mpu-recursion`, `qemu-watchdog`, and `robot_motor`) run all 12 cases
+(6 kernel + 6 MPS2) at boot and require 12 passed, 0 failed, 0 skipped before
+starting their scenario. The eighteen regression/demo images print the full
+banner, per-case lines, and final report;
 `nano-rx` runs the same cases through a silent writer and prints only the
 compact identification and `Boot self-tests: 12 passed, 0 failed` summary.
 
@@ -1455,8 +1503,11 @@ so `MemManage`, `BusFault`, and `UsageFault` report their own exception names
 instead of escalating to `HardFault`.
 
 Each fatal exception handler captures `CFSR`, `HFSR`, `MMFAR`, `BFAR`, `SHCSR`,
-and the stacked exception frame (`R0`, `R1`, `R2`, `R3`, `R12`, `LR`, `PC`,
-`xPSR`). `FaultInfo::write_to` prints:
+and, when exception stacking succeeded, the stacked exception frame (`R0`,
+`R1`, `R2`, `R3`, `R12`, `LR`, `PC`, `xPSR`). When `CFSR.MSTKERR` is set, the
+hardware failed to write the exception frame, so the handler does not read it
+and reports `Exception : MemManage`, `Code : FaultMemManage`, with the stacked
+register fields zeroed. `FaultInfo::write_to` prints:
 
 ```text
 [FAULT]
@@ -1499,10 +1550,12 @@ Reason         : <CanaryCorrupted|StackPointerOutOfBounds>
 After the reporter returns, the fatal-exit hook runs with status 1 (or the
 core parks in `WFI` if none is installed).
 
-`cortex-m-rt` only allows the stacked-frame argument on `HardFault`. The
-`MemManage`, `BusFault`, and `UsageFault` vectors are therefore `global_asm!`
-trampolines that select MSP or PSP from `EXC_RETURN`, pass the stacked frame to
-Rust handlers, and report. `HardFault` uses `cortex-m-rt`'s `trampoline = true`.
+All four fault vectors (`HardFault`, `MemManage`, `BusFault`, `UsageFault`) are
+`global_asm!` trampolines that select MSP or PSP from `EXC_RETURN` and pass the
+stacked-frame address as a raw pointer to the Rust handler. The handler checks
+`CFSR.MSTKERR` before forming a frame reference, so a failed exception stacking
+never dereferences an invalid frame and is reported as `MemManage` instead of
+escalating to `HardFault`.
 
 Firmware installs five hooks in `cortex_m_arch::fault`:
 
@@ -1546,7 +1599,7 @@ Detected at    : <ticks> ticks
 | 4. Timebase and self-tests | SysTick starts at 1 ms; the 6 kernel + 6 MPS2 platform cases run. |
 | 5. Readiness gate | `report.ready()` must be true. Otherwise the report has printed `System Status: FAULT` or `DEGRADED`; `BOOT FAILED` is printed and QEMU exits 1 without starting the scheduler. |
 | 6. Diagnostics reset | `DIAGNOSTICS.reset_runtime_counters()` clears activity counters and task states while keeping the self-test summary. |
-| 7. Scenario | SysTick restarts at tick 0. `qemu-m3` runs the six-task cooperative scenario; `nano-rx` enables the UART0 RX interrupt, spawns five tasks (shell, heartbeat, worker, demo producer, demo consumer), prints `NANO-RX READY` and the prompt, and runs interactively until `shutdown` exits QEMU with status 0 or `reboot` resets the chip; the other preemptive images spawn two tasks (four in `qemu-preempt-priority`, four in `qemu-preempt-mutex`, two in `qemu-preempt-queue`, two in `qemu-preempt-isr-sleep`, one executor task running two async futures in `qemu-async-exec`, two C tasks on static 1024-word C stacks plus one C task on the 88-word minimum stack and an 88-word validation stack in `qemu-capi`, two initial tasks plus replacement tasks in `qemu-timers-exit`, two tasks that switch the active MPU guard and fault on a guard write in `qemu-mpu-guard`, a keeper task plus a critical task whose missed check-in triggers the watchdog reset path in `qemu-watchdog`, and one fixed-rate motor-control task with an urgent Timer1 emergency stop in `robot_motor`) and enter the first through `SVCall`/`PendSV` (yield, 1 ms slicing, sleep/wake with idle `WFI`, intentional canary damage, MPU guard switching and `MemManage` fault, fixed-priority preemption with idle `WFI`, mutex priority inheritance with nested locks, blocking queue/ISR send, ISR send preserving a recorded sleep, Timer0-woken async futures, event/timeout waits, software-timer callbacks with task exit/slot reuse, watchdog timeout with report and reset, robot motor control with urgent latched emergency stop, or C ABI tasks exercising every ABI function). Each exit-based image prints its checks, its `RESULT: PASS`/`FAIL` marker, and exits 0/1 (the overflow image's custom reporter exits 0 only after validating the overflow report; `qemu-watchdog` validates the timeout in its reporter and exits 0 on the second boot after the reset; `qemu-capi` also requires zero kernel errors). |
+| 7. Scenario | SysTick restarts at tick 0. `qemu-m3` runs the six-task cooperative scenario; `nano-rx` enables the UART0 RX interrupt, spawns five tasks (shell, heartbeat, worker, demo producer, demo consumer), prints `NANO-RX READY` and the prompt, and runs interactively until `shutdown` exits QEMU with status 0 or `reboot` resets the chip; the other preemptive images spawn two tasks (four in `qemu-preempt-priority`, four in `qemu-preempt-mutex`, two in `qemu-preempt-queue`, two in `qemu-preempt-isr-sleep`, one executor task running two async futures in `qemu-async-exec`, two C tasks on static 1024-word C stacks plus one C task on the 112-word minimum stack and a 112-word validation stack in `qemu-capi`, two initial tasks plus replacement tasks in `qemu-timers-exit`, two tasks that switch the active MPU guard and fault on a guard write in `qemu-mpu-guard`, one task that recurses to the bottom of its stack and triggers a `MemManage`/`MSTKERR` exception-stacking fault in `qemu-mpu-recursion`, a keeper task plus a critical task whose missed check-in triggers the watchdog reset path in `qemu-watchdog`, and one fixed-rate motor-control task with an urgent Timer1 emergency stop in `robot_motor`) and enter the first through `SVCall`/`PendSV` (yield, 1 ms slicing, sleep/wake with idle `WFI`, intentional canary damage, MPU guard switching and `MemManage` fault, real-recursion exception-stacking guard fault, fixed-priority preemption with idle `WFI`, mutex priority inheritance with nested locks, blocking queue/ISR send, ISR send preserving a recorded sleep, Timer0-woken async futures, event/timeout waits, software-timer callbacks with task exit/slot reuse, watchdog timeout with report and reset, robot motor control with urgent latched emergency stop, or C ABI tasks exercising every ABI function). Each exit-based image prints its checks, its `RESULT: PASS`/`FAIL` marker, and exits 0/1 (the overflow image's custom reporter exits 0 only after validating the overflow report; `qemu-watchdog` validates the timeout in its reporter and exits 0 on the second boot after the reset; `qemu-capi` also requires zero kernel errors). |
 | 8. Fatal error | Structured `[FAULT]`/`[STACK OVERFLOW]`/`[PANIC]` report, diagnostics record, then semihosting nonzero exit (or park in `WFI`). Never returns. A watchdog timeout instead records `[WATCHDOG]` and requests `SYSRESETREQ` after the reporter returns. |
 
 ## MPS2 AN386 platform details
@@ -1625,14 +1678,14 @@ safety comment.
 | `arch/cortex-m/src/lib.rs` | `unsafe fn set_vector_table` writing `SCB.VTOR` | Single architecture boundary for VTOR. Caller passes a valid, 128-byte-aligned, persistent vector table before interrupts are enabled. |
 | `arch/cortex-m/src/boot.rs` | `Peripherals::steal()`; calling `set_vector_table` with `&__vector_table`; `FPCCR` read-modify-write; `SCB::set_priority` for configurable faults/DebugMonitor/SVCall (`0x00`), SysTick (`0x80`), and PendSV (`0xFF`) | `boot::init` runs once at startup before any other code takes core peripherals; `__vector_table` is supplied by `link.x` at the platform code base, aligned, and persistent. `FPCCR` write changes only ASPEN/LSPEN; each priority write changes only that exception's priority field. |
 | `arch/cortex-m/src/context.rs` | `global_asm!` PendSV/SVCall/start-first-task context switch and BASEPRI/PRIMASK register writes | Assembly only saves/restores the documented task frame on PSP/MSP, reads/writes PSP/BASEPRI/PRIMASK, and calls the Rust scheduler with a saved PSP; `PendSV` has lowest priority, `SVCall` clears `BASEPRI`, and the start transition never raises `PRIMASK`. |
-| `arch/cortex-m/src/preempt.rs` | `UnsafeCell` runtime cell with `unsafe impl Sync`; static scheduler/pending-action/idle-context access; calling `nano_rx_start_first_task`; volatile canary read at the low end of a recorded usable stack; inline `mrs xpsr`/`mrs basepri` in `interrupt.rs` helpers | Single-core Cortex-M: every runtime access goes through `with_runtime`, which holds a kernel-aware `BASEPRI` critical section (`0x80`), including PendSV and kernel-aware interrupt-context queue sends; the non-reentrant PendSV handler also enters through that critical section. Urgent handlers are rejected before borrowing the runtime or receive neutral read-only values. The idle frame is built by `kernel::context` on the runtime's 32-byte-aligned static 1 KiB usable stack (plus 8-word guard). The start assembly is called once with a frame built on a persistent task stack. Stack bounds and guards come from a `&'static mut [u32]` moved into `spawn` or the runtime's static idle stack, so the canary word and 32-byte guard remain valid and owned for the life of the program. `mrs xpsr`/`mrs basepri` only read status registers to inspect IPSR and the active mask. |
-| `arch/cortex-m/src/mpu.rs` | Fixed memory-mapped `MPU::PTR` access; volatile writes/reads of `CTRL`, `RNR`, `RBAR`, and `RASR` | Cortex-M4 core peripheral on a single-core target. Only MPU region 0 is used for the active stack guard; writes occur at task start with interrupts masked or in `PendSV` with no task running on PSP. The guard base comes from a validated `StackGuard` (32-byte aligned) and attributes are the fixed 32-byte no-access/XN encoding; `PRIVDEFENA` keeps the privileged default map for all other memory. |
+| `arch/cortex-m/src/preempt.rs` | `UnsafeCell` runtime cell with `unsafe impl Sync`; static scheduler/pending-action/idle-context access; calling `nano_rx_start_first_task`; volatile canary read at the low end of a recorded usable stack; inline `mrs xpsr`/`mrs basepri` in `interrupt.rs` helpers | Single-core Cortex-M: every runtime access goes through `with_runtime`, which holds a kernel-aware `BASEPRI` critical section (`0x80`), including PendSV and kernel-aware interrupt-context queue sends; the non-reentrant PendSV handler also enters through that critical section. Urgent handlers are rejected before borrowing the runtime or receive neutral read-only values. The idle frame is built by `kernel::context` on the runtime's 128-byte-aligned static 1 KiB usable stack (plus 32-word guard). The start assembly is called once with a frame built on a persistent task stack. Stack bounds and guards come from a `&'static mut [u32]` moved into `spawn` or the runtime's static idle stack, so the canary word and 128-byte guard remain valid and owned for the life of the program. `mrs xpsr`/`mrs basepri` only read status registers to inspect IPSR and the active mask. |
+| `arch/cortex-m/src/mpu.rs` | Fixed memory-mapped `MPU::PTR` access; volatile writes/reads of `CTRL`, `RNR`, `RBAR`, and `RASR` | Cortex-M4 core peripheral on a single-core target. Only MPU region 0 is used for the active stack guard; writes occur at task start with interrupts masked or in `PendSV` with no task running on PSP. The guard base comes from a validated `StackGuard` (128-byte aligned) and attributes are the fixed 128-byte no-access/XN encoding; `PRIVDEFENA` keeps the privileged default map for all other memory. |
 | `firmware/src/preempt_test.rs` | `global_asm!` register probes and calls into them | Assembly loads/checks `r4`..`r11` and `s16`..`s31`, reads 16 words from the static `FP_PATTERN`, preserves all callee-saved registers it uses, keeps the stack 8-byte aligned, and calls only `nano_rx_yield_now` (or spins while preemptible). |
 | `arch/cortex-m/src/waker.rs` | `Waker::from_raw` with a static `RawWakerVTable`; raw pointer-to-`AsyncWakerData` casts in the vtable wake functions | `AsyncWakerData::waker` requires `&'static self` and the descriptor is stored in a `static`, so the data pointer remains valid for every clone and use. Clone only copies the pointer and drop is a no-op, so there is no allocation or deallocation. Wake functions only read the static descriptor, reject urgent interrupt context before marking anything, otherwise set a bit in its `WakeSet` and call `preempt::signal_async_wake()`. An urgent wake is rejected completely (no `WakeSet` bit and no runtime signal), and the queue also returns `QueueError::UrgentContext` without touching scheduler state. `qemu-irq-priority` exercises this rejection from its urgent Timer1 handler. |
-| `firmware/src/bin/qemu-preempt-yield.rs`, `qemu-preempt-slice.rs`, `qemu-preempt-sleep.rs`, `qemu-preempt-overflow.rs`, `qemu-preempt-priority.rs`, `qemu-preempt-mutex.rs`, `qemu-preempt-queue.rs`, `qemu-preempt-isr-sleep.rs`, `qemu-async-exec.rs`, `qemu-events-timeouts.rs`, `qemu-timers-exit.rs`, `qemu-mpu-guard.rs`, `qemu-watchdog.rs`, `robot_motor.rs`, `nano-rx.rs`, `qemu-irq-priority.rs` | `static mut` task stacks borrowed with `addr_of_mut!` as `&'static mut [u32]` (four in `qemu-preempt-mutex`); in the overflow image, a raw pointer to the canary word (word 8, above the guard) of `STACK_A` is written once by task A; in `qemu-mpu-guard`, task A deliberately writes the first word of its own no-access guard; in `qemu-watchdog`, volatile reads/writes of a 4-byte `.uninit` reset-observation marker observe RAM preserved across `SYSRESETREQ`; the queue, ISR-sleep, async-exec, and IRQ-priority images call `NVIC::unmask` for Timer0 after the platform self-test masked it; `qemu-irq-priority` also unmasks urgent Timer1; `robot_motor` unmasks urgent Timer1 and pends it synchronously from inside a kernel critical section; `nano-rx` calls `NVIC::unmask` for UART0RX (IRQ 0) | Each image runs once; each static 32-byte-aligned 4 KiB stack is borrowed exactly once and moved into `preempt::spawn`, which requires a `'static` borrow and owns it for the rest of the program (in `qemu-timers-exit`, the two replacement stacks are borrowed inside the single-run controller task when spawning replacement tasks). The overflow image's pointer is recorded before the move and is used only by task A to overwrite its own canary deliberately after `spawn` has returned; the guard image's raw guard base is recorded before the move and written only by task A to verify that the MPU faults before the store completes. The watchdog image's `.uninit` marker is a dedicated static word outside `.data`/`.bss`, accessed only through volatile reads/writes to record the validated timeout and second boot. The queue, ISR-sleep, async-exec, and IRQ-priority images' `NVIC::unmask` enables only the Timer0/Timer1 lines each owns, and the handlers clear their timers and never unmask other interrupts. `qemu-async-exec`'s Timer0 handler only stops/clears the timer, sets a static event flag, and calls a static `AsyncWakerData` waker, which marks a wake bit and signals the async wake queue. `qemu-events-timeouts`'s Timer0 handler stops the one-shot timer, sets/clears static event bits, and checks interrupt-context rejection. `qemu-timers-exit` borrows each of its four static stacks once, exits the initial LOW task, and reuses its slot for two replacement tasks with the other two static stacks. `qemu-irq-priority`'s second 4 KiB static stack is passed only to `spawn` from the urgent Timer1 handler to verify `SpawnError::UrgentContext` before any stack access. `qemu-mpu-guard`'s Timer0 handler only forwards SysTick ticks; its fault reporter validates the MemManage fault fields and guard state. `qemu-watchdog`'s SysTick handler forwards ticks to the kernel and its custom watchdog reporter validates timeout fields, diagnostics, the healthy keeper entry, and self-tests before returning to the `SYSRESETREQ` path. `robot_motor`'s urgent Timer1 handler calls no kernel code: it stops/clears Timer1, reads `BASEPRI`, and sets static atomic stop-latch values; the control task verifies urgent execution inside its kernel critical section and then latches zero motor output. `nano-rx` defines the `UART0RX` handler, owns IRQ 0, and enables `CTRL.RX_INTEN` only after boot self-tests; the handler only drains UART0 into the static RX queue and counts loss. |
-| `capi/src/lib.rs` | Raw-pointer validation and conversion to references/slices for C-owned mutex, queue, stack, and out-parameter storage; `ptr::write` into C storage; transmute of a validated odd Thumb entry address to `extern "C" fn(u32) -> !` | C callers cannot use Rust's `unsafe` marker, so exported functions validate NULL, 32-byte stack alignment, 88-word minimum stack size, `INT32_MAX` byte bound, address wrap, and Thumb bit before any dereference. The header requires C objects and stacks to be valid, writable, exclusively owned, and permanent for the program lifetime; Rust const asserts verify C storage size/alignment matches `Mutex`/`Queue<8>` and the stack constants match `kernel::stack`. No reference outlives one ABI call, no mutable reference to the C object is created, and every failure returns a status before touching memory. |
+| `firmware/src/bin/qemu-preempt-yield.rs`, `qemu-preempt-slice.rs`, `qemu-preempt-sleep.rs`, `qemu-preempt-overflow.rs`, `qemu-preempt-priority.rs`, `qemu-preempt-mutex.rs`, `qemu-preempt-queue.rs`, `qemu-preempt-isr-sleep.rs`, `qemu-async-exec.rs`, `qemu-events-timeouts.rs`, `qemu-timers-exit.rs`, `qemu-mpu-guard.rs`, `qemu-mpu-recursion.rs`, `qemu-watchdog.rs`, `robot_motor.rs`, `nano-rx.rs`, `qemu-irq-priority.rs` | `static mut` task stacks borrowed with `addr_of_mut!` as `&'static mut [u32]` (four in `qemu-preempt-mutex`); in the overflow image, a raw pointer to the canary word (word 32, above the guard) of `STACK_A` is written once by task A; in `qemu-mpu-guard`, task A deliberately writes the first word of its own no-access guard; in `qemu-mpu-recursion`, a static sentinel array below the guarded stack is filled/read with volatile accesses and inline asm sets PSP 16 bytes above the guard before `WFI`; in `qemu-watchdog`, volatile reads/writes of a 4-byte `.uninit` reset-observation marker observe RAM preserved across `SYSRESETREQ`; the queue, ISR-sleep, async-exec, and IRQ-priority images call `NVIC::unmask` for Timer0 after the platform self-test masked it; `qemu-irq-priority` also unmasks urgent Timer1; `robot_motor` unmasks urgent Timer1 and pends it synchronously from inside a kernel critical section; `nano-rx` calls `NVIC::unmask` for UART0RX (IRQ 0) | Each image runs once; each static 128-byte-aligned 4 KiB stack is borrowed exactly once and moved into `preempt::spawn`, which requires a `'static` borrow and owns it for the rest of the program (in `qemu-timers-exit`, the two replacement stacks are borrowed inside the single-run controller task when spawning replacement tasks). The overflow image's pointer is recorded before the move and is used only by task A to overwrite its own canary deliberately after `spawn` has returned; the guard image's raw guard base is recorded before the move and written only by task A to verify that the MPU faults before the store completes. The recursion image's sentinel region is disjoint from the moved stack slice and is read only by the fatal fault reporter; its raw stack base is recorded before the move, and the recursive task parks PSP 16 bytes above the guard without returning. The watchdog image's `.uninit` marker is a dedicated static word outside `.data`/`.bss`, accessed only through volatile reads/writes to record the validated timeout and second boot. The queue, ISR-sleep, async-exec, and IRQ-priority images' `NVIC::unmask` enables only the Timer0/Timer1 lines each owns, and the handlers clear their timers and never unmask other interrupts. `qemu-async-exec`'s Timer0 handler only stops/clears the timer, sets a static event flag, and calls a static `AsyncWakerData` waker, which marks a wake bit and signals the async wake queue. `qemu-events-timeouts`'s Timer0 handler stops the one-shot timer, sets/clears static event bits, and checks interrupt-context rejection. `qemu-timers-exit` borrows each of its four static stacks once, exits the initial LOW task, and reuses its slot for two replacement tasks with the other two static stacks. `qemu-irq-priority`'s second 4 KiB static stack is passed only to `spawn` from the urgent Timer1 handler to verify `SpawnError::UrgentContext` before any stack access. `qemu-mpu-guard`'s Timer0 handler only forwards SysTick ticks; its fault reporter validates the MemManage fault fields and guard state. `qemu-mpu-recursion`'s fault reporter validates the `MSTKERR`/`MemManage` report, active guard, diagnostics, self-tests, and unchanged below-guard sentinel. `qemu-watchdog`'s SysTick handler forwards ticks to the kernel and its custom watchdog reporter validates timeout fields, diagnostics, the healthy keeper entry, and self-tests before returning to the `SYSRESETREQ` path. `robot_motor`'s urgent Timer1 handler calls no kernel code: it stops/clears Timer1, reads `BASEPRI`, and sets static atomic stop-latch values; the control task verifies urgent execution inside its kernel critical section and then latches zero motor output. `nano-rx` defines the `UART0RX` handler, owns IRQ 0, and enables `CTRL.RX_INTEN` only after boot self-tests; the handler only drains UART0 into the static RX queue and counts loss. |
+| `capi/src/lib.rs` | Raw-pointer validation and conversion to references/slices for C-owned mutex, queue, stack, and out-parameter storage; `ptr::write` into C storage; transmute of a validated odd Thumb entry address to `extern "C" fn(u32) -> !` | C callers cannot use Rust's `unsafe` marker, so exported functions validate NULL, 128-byte stack alignment, 112-word minimum stack size, `INT32_MAX` byte bound, address wrap, and Thumb bit before any dereference. The header requires C objects and stacks to be valid, writable, exclusively owned, and permanent for the program lifetime; Rust const asserts verify C storage size/alignment matches `Mutex`/`Queue<8>` and the stack constants match `kernel::stack`. No reference outlives one ABI call, no mutable reference to the C object is created, and every failure returns a status before touching memory. |
 | `firmware/src/bin/qemu-capi.rs` | `NVIC::unmask` for `Interrupt::Timer0` and `Interrupt::Timer1`; calls to C functions `qemu_capi_demo_run`, `qemu_capi_timer0_isr`, and `qemu_capi_timer1_isr` | The platform self-test masked Timer0 before returning and no earlier code enabled Timer1; this image owns both lines, pends them only synchronously from C tasks, and its handlers clear their timers and call the C hooks. The Timer0 hook uses only kernel-aware interrupt-safe ABI; the urgent Timer1 hook checks urgent-context rejection and writes volatile flags. The C functions are linked from the C demo object compiled for the same Cortex-M4 hard-float ABI; `qemu_capi_demo_run` never returns and the hooks do not panic or re-enter the Rust handlers. |
-| `arch/cortex-m/src/fault.rs` | `SHCSR` write in `enable_configurable_faults`; `transmute` of stored reporter/exit hook pointers; `&*SCB::PTR` reads; `HardFault` `unsafe fn`; `global_asm!` trampolines | Called once at boot before interrupts; only the three enable bits are set. Hooks are stored only as valid function pointers and read with acquire ordering. SCB is a fixed core peripheral and only status registers are read. Trampolines only pass the stacked frame to Rust. |
+| `arch/cortex-m/src/fault.rs` | `SHCSR` write in `enable_configurable_faults`; `transmute` of stored reporter/exit hook pointers; `&*SCB::PTR` reads; raw-pointer `&*frame` read only when `CFSR.MSTKERR` is clear; `global_asm!` fault trampolines | Called once at boot before interrupts; only the three enable bits are set. Hooks are stored only as valid function pointers and read with acquire ordering. SCB is a fixed core peripheral and only status registers are read. Trampolines only pass the stacked-frame address; the handler checks `MSTKERR` and a null pointer before forming a frame reference, so a failed exception stacking never dereferences the invalid frame. |
 | `platforms/mps2-an386/src/lib.rs` | `unsafe impl InterruptNumber for Interrupt` | `Interrupt` is a fieldless enum of distinct MPS2 external interrupt numbers; `UART0RX = 0`, `UART0TX = 1`, `Timer0 = 8`, and `Timer1 = 9` match QEMU's wiring. |
 | `platforms/mps2-an386/src/uart.rs` | Volatile MMIO reads/writes to UART0 (TX, RX, control, interrupt status, overrun clear) | Fixed MPS2 AN386 peripheral at documented offsets; TX writes only after `TXFULL` clears; RX reads only drain `DATA`/`STATE`/`INTSTATUS`, and W1C writes clear only the selected interrupt/overrun bits. |
 | `platforms/mps2-an386/src/timer.rs` | Volatile reads of `SYST_CSR`/`SYST_RVR`/`SYST_CVR` for self-tests | Fixed core peripheral registers, read-only. |
@@ -1650,7 +1703,7 @@ safety comment.
 | `cortex-m-arch` | local | Cortex-M architecture support, compiled only for bare-metal ARM. Depends on `kernel`, `cortex-m`, and `cortex-m-rt`; `kernel` does not. |
 | `mps2-an386` | local | MPS2 AN386 platform drivers and self-tests, compiled only for bare-metal ARM. Depends on `kernel`, `cortex-m`, and `cortex-m-arch` (the timer driver resets the kernel tick baseline through `cortex_m_arch::preempt::reset_tick`). |
 | `capi` | local | C ABI (`nano_rx_capi`) over the Cortex-M preemptive runtime, compiled only for bare-metal ARM; header in `include/nano_rx.h`, build-time C11 layout probe via `arm-none-eabi-gcc`. |
-| `qemu-m3` | local | The single firmware package in `firmware/`; binaries `qemu-m3`, `qemu-preempt-yield`, `qemu-preempt-slice`, `qemu-preempt-sleep`, `qemu-preempt-overflow`, `qemu-preempt-priority`, `qemu-preempt-mutex`, `qemu-preempt-queue`, `qemu-preempt-isr-sleep`, `nano-rx`, `robot_motor`, `qemu-capi`, `qemu-irq-priority`, `qemu-async-exec`, `qemu-events-timeouts`, `qemu-timers-exit`, `qemu-mpu-guard`, and `qemu-watchdog`. |
+| `qemu-m3` | local | The single firmware package in `firmware/`; binaries `qemu-m3`, `qemu-preempt-yield`, `qemu-preempt-slice`, `qemu-preempt-sleep`, `qemu-preempt-overflow`, `qemu-preempt-priority`, `qemu-preempt-mutex`, `qemu-preempt-queue`, `qemu-preempt-isr-sleep`, `nano-rx`, `robot_motor`, `qemu-capi`, `qemu-irq-priority`, `qemu-async-exec`, `qemu-events-timeouts`, `qemu-timers-exit`, `qemu-mpu-guard`, `qemu-mpu-recursion`, and `qemu-watchdog`. |
 | Arm GNU Toolchain | 16.2.Rel1 (`arm-none-eabi-gcc 16.2.1`) | Build-time C compiler/archiver for the C ABI layout probe and `firmware/csrc/qemu_capi_demo.c`; located by `tools/build.ps1` or `ARM_NONE_EABI_GCC`/`ARM_NONE_EABI_AR`. |
 | `cortex-m` | 0.7.10 | Core peripherals (`SCB`, `SYST`, `NVIC`), barriers, `interrupt::free`, `WFI`. |
 | `cortex-m-rt` | 0.7.7 | Vector table, reset handler, `.data`/`.bss` initialization, FPU enable, `#[entry]`, `#[exception]`, `link.x`. The `device` feature includes `device.x`. |
@@ -1690,17 +1743,21 @@ safety comment.
 - The cooperative compatibility executor (`qemu-m3`) remains round-robin: a
   task that loops forever in `poll` hangs the system, and cooperative tasks
   have no priorities, mutexes, or queues.
-- Preemptive tasks have fixed static 4 KiB stacks (8 words of 32-byte MPU guard
-  plus 1016 usable words) with a canary at word 8 and recorded usable bounds;
-  the built-in idle task has a 1 KiB usable stack plus its own 32-byte guard.
-  `PendSV` reprograms MPU region 0 for the running task and checks the outgoing
-  canary/bounds. A write into the guard faults in `MemManage` before the write
-  completes, but the guard protects only that 32-byte region; a write elsewhere
-  outside the stack is not isolated by this scheme, and the canary/PSP check
-  remains after-the-fact detection for canary damage. Fill-pattern peak stack
-  use is available through `preempt::task_info` and shown by `nano-rx`
-  `tasks`, but cross-image runtime stack measurements have not been collected.
-  Cooperative tasks share the main stack.
+- Preemptive tasks have fixed static 4 KiB stacks (32 words of 128-byte MPU
+  guard plus 992 usable words) with a canary at word 32 and recorded usable
+  bounds; the built-in idle task has a 1 KiB usable stack plus its own 128-byte
+  guard (288 words / 1,152 bytes total). `PendSV` reprograms MPU region 0 for
+  the running task and checks the outgoing canary/bounds. A write into the guard
+  faults in `MemManage` before the write completes, and exception stacking that
+  reaches the guard faults with `MSTKERR` reported as `MemManage` without
+  reading the missing frame; the guard protects only that 128-byte region, so a
+  write elsewhere outside the stack is not isolated by this scheme, and a very
+  large local frame can skip over the guard in one stack-pointer adjustment.
+  The canary/PSP check remains after-the-fact detection for canary damage,
+  out-of-bounds PSP, or such a skipped guard. Fill-pattern peak stack use is
+  available through `preempt::task_info` and shown by `nano-rx` `tasks`, but
+  cross-image runtime stack measurements have not been collected. Cooperative
+  tasks share the main stack.
 - Urgent interrupts (`0x40`) are never masked by kernel critical sections, so
   urgent handlers must be short and self-contained: no kernel calls, no
   scheduler or console access, and no reliance on kernel state. The kernel
@@ -1717,8 +1774,8 @@ safety comment.
   at compile time (`PreemptScheduler` supports up to 8 tasks). The C ABI uses
   the same static model: C mutex/queue/event/timer objects and task stacks must
   remain valid for the program lifetime, and `qemu-capi` reserves two 4 KiB C
-  task stacks, two 256-word stacks (ephemeral and holder tasks), an 88-word
-  minimum-stack task, and an 88-word validation stack in `.bss`.
+  task stacks, two 256-word stacks (ephemeral and holder tasks), a 112-word
+  minimum-stack task, and a 112-word validation stack in `.bss`.
 - The async executor has fixed compile-time capacity (`N <= 32`), borrows
   pinned futures for the lifetime of the executor, never reclaims completed
   slots, and only runs inside one preemptive task; it is not a replacement for
@@ -1739,10 +1796,12 @@ safety comment.
 - Periodic SysTick wakes `WFI` every millisecond while idle; no tickless or
   one-shot low-power mode.
 - Faults are fatal and reported only; there is no recovery. The MPU guard
-  prevents a write into the 32-byte region below the running stack and faults
-  in `MemManage`; the `PendSV` canary/PSP checks still detect deliberate canary
-  damage or an out-of-bounds saved PSP after the fact. Neither mechanism
-  prevents writes to other memory outside the stack.
+  prevents a write into the 128-byte region below the running stack and faults
+  in `MemManage`; exception stacking into the guard sets `MSTKERR` and is
+  reported as `MemManage` without reading the failed frame. The `PendSV`
+  canary/PSP checks still detect deliberate canary damage, an out-of-bounds
+  saved PSP, or a very large local frame that skips over the guard after the
+  fact. Neither mechanism prevents writes to other memory outside the stack.
 - MPS2 AN386 is a QEMU model; it does not verify any physical board's GPIO,
   wiring, oscillator accuracy, or interrupt timing.
 - **No QEMU execution has been performed in this environment.**
