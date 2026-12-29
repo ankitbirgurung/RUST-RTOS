@@ -1,5 +1,9 @@
 # NANO-RX
 
+[Robot and black-box replay demo](https://ankitbirgurung.github.io/RUST-RTOS/demo/)
+
+> Screenshot placeholder: robot playground demo screenshot
+
 NANO-RX is a small `#![no_std]` Rust RTOS for the Arm Cortex-M4F, with a
 complete runnable product image for QEMU's `mps2-an386` machine. It is built
 around a preemptive fixed-priority scheduler, has no heap, and keeps the
