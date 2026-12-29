@@ -1,6 +1,7 @@
 # NANO-RX
 
-[Robot and black-box replay demo](https://ankitbirgurung.github.io/RUST-RTOS/demo/)
+[Robot and black-box replay demo](https://ankitbirgurung.github.io/RUST-RTOS/docs/demo/)
+
 
 > ![NANO-RX robot playground](docs/demo/screenshot.png)
 
