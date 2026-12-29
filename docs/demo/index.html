@@ -277,6 +277,7 @@
   let replayDiffIndex = -1;
   let selectedStep = 0;
   let failurePanelOpen = false;
+  const STEP_MS = 400; // screen time for one control step, live and in replay
   let replayTimer = null;
   let replayPlaying = false;
 
@@ -626,6 +627,7 @@
     stopReplayAnimation();
     setSelectedStep(0);
     replayPlaying = true;
+    $("scene").scrollIntoView({ behavior: "smooth", block: "start" });
     $("play-replay").textContent = "Stop replay";
     replayTimer = setInterval(() => {
       if (selectedStep >= records.length - 1) {
@@ -633,7 +635,7 @@
         return;
       }
       setSelectedStep(selectedStep + 1);
-    }, 100);
+    }, STEP_MS);
   }
 
   function openFailurePanel(st) {
@@ -773,7 +775,7 @@
         } catch (err) {
           if (!errorShown) showError(err);
         }
-      }, 100);
+      }, STEP_MS);
     } catch (err) {
       showError(err);
     }
