@@ -1,7 +1,7 @@
 # Tests and Verification
 
 The project has three host-side verification layers, a build-time C ABI layout
-check, one emulator harness that is written but not yet executed for v1.1.0,
+check, one emulator harness that is written but not yet executed for v1.2.0,
 and one firmware package built as twenty-three images:
 
 1. **Host runtime/unit tests** in `tests/runtime/` and `kernel` exercise the
@@ -531,7 +531,7 @@ with failure if any image timed out, exited non-zero, or missed its marker.
 | `qemu-safe-state.elf` | Exit 0 | Same boot checks plus `QEMU-SAFE-STATE RESULT: PASS` after verifying boot-safe zero output and safe-state latching after emergency stop, command timeout, UsageFault, panic, watchdog expiry, and reset across four boots. |
 | `qemu-robot.elf` | Exit 0 | Same boot checks plus `QEMU-ROBOT RESULT: PASS` after verifying the deterministic 30-step checksum (`0x3A67_8A06`), distance 505 mm, left position 295, non-zero outputs, and sensor-fault `Fault` with zero outputs. |
 | `qemu-blackbox.elf` | Exit 0 | Same boot checks plus `QEMU-BLACKBOX RESULT: PASS` after verifying `.uninit` reset preservation, recorded pre-step safety state, frozen-record rejection, exact replay, changed-gain first difference at index 0, and dump formatting. |
-| `nano-rx.elf` | Product run; exits 0 on `shutdown` | Short boot checks (`NANO-RX 1.1.0 (2026)`, `Boot self-tests: 12 passed, 0 failed`, `NANO-RX READY`, prompt, no per-test `[PASS]` lines), then `tasks` immediately after boot and after reboot followed by `uptime`; fail if any of the seven percentages exceeds 100% or task plus idle ticks exceed uptime. Serial-driven replies for backspace-edited `help`, `version`, `errors` (0 kernel errors, 0 dropped/overrun), `demo` usage, `events`/`event set|clear|wait` (including a timeout), `timers`/`timer start` one-shot and periodic/`timer stop`, `watchdog register|status|kick|unregister`, `blackbox` dump, `blackbox clear`, `bogus` (unknown), and an 80-character line (too long). A long run wraps the 64-record ring, saves `target\qemu-long-run-dump.txt`, and must replay with all 64 records matching. `demo start` must be acknowledged; polling `demo status` must show running, nonzero produced/consumed, and a checksum; `demo stop` then status must show stopped with nonzero counters. `reboot` must return to a fresh banner and prompt with the black box still unfrozen; `shutdown` must exit QEMU with status 0. Echo stops at 64 bytes; excess characters are not echoed. After the product run the harness executes `tools/blackbox_demo.ps1` (saving `target\qemu-demo-dump.txt`), replays that real dump requiring every record to match, and requires `BLACKBOX DEMO: PASS`. |
+| `nano-rx.elf` | Product run; exits 0 on `shutdown` | Short boot checks (`NANO-RX 1.2.0 (2026)`, `Boot self-tests: 12 passed, 0 failed`, `NANO-RX READY`, prompt, no per-test `[PASS]` lines), then `tasks` immediately after boot and after reboot followed by `uptime`; fail if any of the seven percentages exceeds 100% or task plus idle ticks exceed uptime. Serial-driven replies for backspace-edited `help`, `version`, `errors` (0 kernel errors, 0 dropped/overrun), `demo` usage, `events`/`event set|clear|wait` (including a timeout), `timers`/`timer start` one-shot and periodic/`timer stop`, `watchdog register|status|kick|unregister`, `blackbox` dump, `blackbox clear`, `bogus` (unknown), and an 80-character line (too long). A long run wraps the 64-record ring, saves `target\qemu-long-run-dump.txt`, and must replay with all 64 records matching. `demo start` must be acknowledged; polling `demo status` must show running, nonzero produced/consumed, and a checksum; `demo stop` then status must show stopped with nonzero counters. `reboot` must return to a fresh banner and prompt with the black box still unfrozen; `shutdown` must exit QEMU with status 0. Echo stops at 64 bytes; excess characters are not echoed. After the product run the harness executes `tools/blackbox_demo.ps1` (saving `target\qemu-demo-dump.txt`), replays that real dump requiring every record to match, and requires `BLACKBOX DEMO: PASS`. |
 
 The harness starts `nano-rx` with stdin/stdout pipes, sends commands one
 byte at a time with a short delay (QEMU's Windows stdio backend can drop input
@@ -555,10 +555,10 @@ previous stage (commit `d4fe6db`) passed all ten exit-based images then present
 (`qemu-m3`, `qemu-preempt-yield`, `qemu-preempt-slice`, `qemu-preempt-sleep`,
 `qemu-preempt-overflow`, `qemu-preempt-priority`, `qemu-preempt-mutex`,
 `qemu-preempt-queue`, `qemu-preempt-isr-sleep`, and `qemu-capi`) three runs
-each. That run predates v0.1.0, v0.2.0, v1.0.0, and v1.1.0, including the
+each. That run predates v0.1.0, v0.2.0, v1.0.0, and v1.2.0, including the
 BASEPRI priority model, ABI v2/v3/v4/v5, events/timeouts, software timers/task
 exit, MPU guards, watchdog reset, robot motor demo, safe state, simulated robot,
-black box, async executor, and shell commands. The current v1.1.0 images are
+black box, async executor, and shell commands. The current v1.2.0 images are
 **NOT RUN** here or externally. See
 [DEVELOPMENT.md](../DEVELOPMENT.md#qemu-regression) for the exact command, flags,
 and expected output.

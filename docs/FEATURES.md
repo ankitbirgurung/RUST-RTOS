@@ -1,4 +1,4 @@
-# NANO-RX v1.2 feature split
+# NANO-RX v1.2.0 feature split
 
 The v1.2 firmware is a small core plus optional Cargo features. The kernel and
 platform crates forward feature flags to the firmware, so disabled features
@@ -114,6 +114,10 @@ results section of [BENCHMARKS.md](../BENCHMARKS.md) and
   fixed-size request/response protocol. All FAT work runs in that task; clients
   wait on kernel events. The task is spawned only when `usb-storage` is
   enabled.
+
+QEMU measurement: the USB storage task peak stack use is 7.6 KB. The task
+reserves a 16 KiB stack including the 512-byte MPU guard. Real USB hardware is
+not implemented; the QEMU backend is the fixed semihosting image file above.
 
 Create the simulated stick image on the host with the workspace tool (default
 1 MiB, range 64 KiB..1 GiB):

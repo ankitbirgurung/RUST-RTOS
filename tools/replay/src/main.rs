@@ -884,7 +884,7 @@ mod tests {
     fn accepts_a_full_terminal_transcript_containing_a_dump() {
         let dump = sample_dump().replace('\n', "\r\n");
         let transcript = format!(
-            "NANO-RX 1.1.0 (2026) - Ankit Bir Gurung\r\n\
+            "NANO-RX 1.2.0 (2026) - Ankit Bir Gurung\r\n\
              Platform: MPS2 AN386\r\n\
              Boot self-tests: 12 passed, 0 failed (8 kernel + 4 platform)\r\n\
              NANO-RX READY\r\n\

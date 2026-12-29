@@ -5,7 +5,7 @@ complete runnable product image for QEMU's `mps2-an386` machine. It is built
 around a preemptive fixed-priority scheduler, has no heap, and keeps the
 hardware-independent kernel free of `unsafe` code.
 
-The v1.1.0 product image is **`nano-rx.elf`**. It boots to a short banner and
+The v1.2.0 product image is **`nano-rx.elf`**. It boots to a short banner and
 the `nano-rx> ` prompt, then stays running until you type `shutdown` or stop
 QEMU. The same firmware package also builds twenty-two regression and demo
 images that test the scheduler, mutex, queue, events and timeouts, software
@@ -162,7 +162,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\tools\package.ps1
 
 This builds the product ELF with `--remap-path-prefix`, strips debug
 information, verifies the ELF contains no local `C:\Users` or repository path,
-and writes `target\dist\nano-rx-v1.1.0.zip` containing:
+and writes `target\dist\nano-rx-v1.2.0.zip` containing:
 
 - `nano-rx.elf`
 - `LICENSE-MIT`
@@ -254,7 +254,8 @@ The `usb` and file commands are compiled only when both `shell` and
 `usb-storage` are enabled. All FAT work runs in a dedicated lowest-priority
 storage task with its filesystem state on that task's stack, never in the
 shell, robot, or interrupt handlers; the robot task keeps its shared safe-stop
-path in every build with the robot feature. On QEMU the
+path in every build with the robot feature. The USB storage task peak stack use
+is 7.6 KB in QEMU measurement (16 KiB reserved). On QEMU the
 stick is a single fixed host file, `nano-rx-usb.img`, accessed through
 semihosting; real USB hardware is not implemented. Create the image with
 `cargo run --locked -p usb-image -- .\nano-rx-usb.img 1024` and run QEMU with
@@ -387,5 +388,5 @@ Copyright 2026 Ankit Bir Gurung.
 - [BENCHMARKS.md](BENCHMARKS.md): measured image sizes, hashes, and timing
   notes.
 - [docs/learning.md](docs/learning.md): plain-language notes, key code lines,
-  and one exercise for each stage, v1.0.0 feature, and v1.1.0 black-box/robot
+  and one exercise for each stage, v1.0.0 feature, and v1.2.0 black-box/robot
   feature.

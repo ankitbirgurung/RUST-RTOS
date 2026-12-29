@@ -215,7 +215,7 @@ try {
             $checks = @(
                 @{ Name = 'demo request'; Pattern = 'Blackbox demo:\s+injecting sensor failure' },
                 @{ Name = 'demo crash'; Pattern = 'blackbox demo crash after sensor failure' },
-                @{ Name = 'reboot banner'; Pattern = 'NANO-RX 1\.1\.0 \(2026\)' },
+                @{ Name = 'reboot banner'; Pattern = 'NANO-RX 1\.2\.0 \(2026\)' },
                 @{ Name = 'demo dump'; Pattern = '(?s)BLACKBOX DEMO DUMP BEGIN.*BLACKBOX v2.*freeze_reason=SensorFailure.*BLACKBOX END.*BLACKBOX DEMO DUMP END' }
             )
             foreach ($check in $checks) {

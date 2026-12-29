@@ -38,7 +38,7 @@ if (-not (Test-Path -LiteralPath $elf)) {
     throw "Missing firmware image: $elf. Run tools\build.ps1 first (or omit -SkipBuild)."
 }
 
-Write-Host "Starting NANO-RX v1.1.0 on QEMU MPS2 AN386"
+Write-Host "Starting NANO-RX v1.2.0 on QEMU MPS2 AN386"
 Write-Host "Image   : $elf"
 Write-Host "Commands: help, version, uptime, tasks, errors, demo start|stop|status, reboot, shutdown"
 Write-Host "Quit    : type shutdown (or press Ctrl-A, then X)"

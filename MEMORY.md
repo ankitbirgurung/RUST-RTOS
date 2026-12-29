@@ -1,4 +1,4 @@
-# NANO-RX Memory Map (v1.1.0)
+# NANO-RX Memory Map (v1.2.0)
 
 ## QEMU MPS2 AN386 memory
 
@@ -276,7 +276,7 @@ The runtime adds no heap:
 
 Measured from the final release images (all twenty-three) built on `rustc 1.101.0`
 on 2026-12-28; see [BENCHMARKS.md](BENCHMARKS.md) for exact commands, file
-sizes, and SHA-256 hashes. QEMU was **not** run for v1.1.0 in this environment.
+sizes, and SHA-256 hashes. QEMU was **not** run for v1.2.0 in this environment.
 Every number below is a static host-side ELF measurement, not a runtime or
 real-time measurement.
 
@@ -465,7 +465,7 @@ grows down from `0x2040_0000` toward `__ebss`.
   for stack use; it is simply the space above static data.
 - The incremental item logs (`target/build-item3.log` through
   `target/build-item8.log`) are historical; the tables in this section are the
-  final v1.1.0 refresh.
+  final v1.2.0 refresh.
 
 ## Vector table
 

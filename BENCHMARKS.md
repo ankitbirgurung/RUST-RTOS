@@ -1,4 +1,4 @@
-# NANO-RX Size and Performance Measurements (v1.1.0)
+# NANO-RX Size and Performance Measurements (v1.2.0)
 
 ## Measurement environment
 
@@ -13,7 +13,7 @@
 | Profile | `release` with `opt-level = "z"`, `lto = true`, `codegen-units = 1`, `panic = "abort"`, `debug = true` |
 | Measurement date | 2026-12-28 |
 
-**No QEMU run was performed for v1.1.0 in this environment.** All numbers
+**No QEMU run was performed for v1.2.0 in this environment.** All numbers
 below are static image measurements made on the host. Runtime timing figures
 are nominal calculations, not observations. The user reported that an external
 QEMU 8.2.2 run on commit `d4fe6db` (the prior stage) passed all ten exit-based
@@ -21,10 +21,10 @@ images then present (`qemu-m3`, `qemu-preempt-yield`, `qemu-preempt-slice`,
 `qemu-preempt-sleep`, `qemu-preempt-overflow`, `qemu-preempt-priority`,
 `qemu-preempt-mutex`, `qemu-preempt-queue`, `qemu-preempt-isr-sleep`, and
 `qemu-capi`) three runs each. That run predates v0.1.0, v0.2.0, v1.0.0, and
-v1.1.0, including the BASEPRI priority model, ABI v2/v3/v4/v5,
+v1.2.0, including the BASEPRI priority model, ABI v2/v3/v4/v5,
 events/timeouts, software timers/task exit, MPU guards, watchdog reset, robot
 motor demo, safe state, simulated robot, persistent black box, async executor,
-the product shell commands, and the new images. The current v1.1.0 images are
+the product shell commands, and the new images. The current v1.2.0 images are
 **NOT RUN** here or externally. In particular, the per-task CPU
 ticks/percentages and fill-pattern stack peaks that `nano-rx` `tasks` prints
 have not been observed here, and no interrupt-latency or real-time figure is
@@ -69,9 +69,9 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\tools\build.ps1
 of the required release profile. Debug sections are stored in the ELF on the
 host and are not part of the flat binary.
 
-## Final v1.1.0 static measurements (all 23 images, QEMU NOT RUN)
+## Final v1.2.0 static measurements (all 23 images, QEMU NOT RUN)
 
-These are the final static measurements after all v1.1.0 items and the version
+These are the final static measurements after all v1.2.0 items and the version
 bump, built from the release tree on 2026-12-28. They are host-side static
 image measurements only; no runtime or real-time claim is made.
 
@@ -290,7 +290,7 @@ The hashes identify the binaries built for this report; they will change
 whenever source, linker inputs, or toolchain versions change. QEMU runs the
 `.elf` files, not these `.bin` files. The incremental item logs
 (`target/build-item3.log` through `target/build-item8.log`) are historical;
-the tables above are the final v1.1.0 refresh.
+the tables above are the final v1.2.0 refresh.
 
 ### Black-box memory and CPU cost
 

@@ -1,7 +1,7 @@
 #![no_std]
 #![no_main]
 
-//! NANO-RX v1.2 product image for QEMU MPS2 AN386.
+//! NANO-RX v1.2.0 product image for QEMU MPS2 AN386.
 //!
 //! The image is built as a small core plus optional Cargo features:
 //! `shell` (interactive UART shell, demo tasks, and shell commands),
@@ -51,8 +51,8 @@ const WORKER_SLEEP_TICKS: u32 = 40;
 #[repr(align(512))]
 struct AlignedStack([u32; 1024]);
 
-// FAT operations need far more stack than other tasks. QEMU testing measured a
-// storage-task peak of about 5.8 KiB, so reserve 16 KiB (16,384 bytes) with the
+// FAT operations need far more stack than other tasks. The QEMU-measured
+// storage-task peak is 7.6 KB, so reserve 16 KiB (16,384 bytes) with the
 // usual 512-byte MPU guard at the low end.
 #[cfg(feature = "usb-storage")]
 const STORAGE_STACK_WORDS: usize = 4096;
