@@ -77,6 +77,39 @@
   .pill.bad { border-color: #991b1b; color: #fca5a5; }
   .pill.warn { border-color: #92400e; color: #fcd34d; }
   .error { color: #fca5a5; margin-top: 10px; white-space: pre-wrap; }
+  input[type="range"] { width: 100%; accent-color: var(--accent); }
+  select, input[type="number"] {
+    background: var(--panel-2);
+    color: var(--text);
+    border: 1px solid #475569;
+    border-radius: 6px;
+    padding: 6px 8px;
+    font: inherit;
+  }
+  .field { display: block; margin: 10px 0; }
+  .field > span { color: var(--muted); }
+  .timeline { display: flex; flex-wrap: wrap; gap: 4px; margin: 10px 0 14px; }
+  .step-chip {
+    border: 1px solid var(--line);
+    border-radius: 5px;
+    background: var(--panel-2);
+    color: var(--muted);
+    padding: 3px 6px;
+    font: 11px/1.2 ui-monospace, monospace;
+    cursor: pointer;
+  }
+  .step-chip.selected { border-color: var(--accent); color: var(--text); outline: 1px solid var(--accent); }
+  .step-chip.diff { border-color: var(--bad); color: #fca5a5; background: #3b1218; }
+  .step-chip.diff.selected { outline: 2px solid var(--bad); }
+  .record-box { border: 1px solid var(--line); border-radius: 8px; padding: 10px; margin: 10px 0; }
+  .record-box.diff { border-color: var(--bad); box-shadow: 0 0 0 1px var(--bad); }
+  .whatif { border-top: 1px solid var(--line); margin-top: 14px; padding-top: 10px; }
+  .whatif h3 { margin: 0 0 8px; font-size: 15px; }
+  .whatif-controls { display: flex; flex-wrap: wrap; gap: 12px; align-items: end; }
+  .whatif-controls label { display: flex; flex-direction: column; gap: 4px; color: var(--muted); }
+  .whatif-controls input[type="range"] { width: 190px; }
+  .result { margin-top: 10px; padding: 9px; border: 1px solid var(--line); border-radius: 7px; background: var(--panel-2); }
+  .result.diff { border-color: var(--bad); color: #fecaca; }
   .hidden { display: none !important; }
 </style>
 </head>
@@ -129,6 +162,54 @@
       </dl>
     </section>
   </div>
+
+  <section class="card hidden" id="replay-panel">
+    <h2>Failure replay</h2>
+    <p class="subtitle" id="replay-summary"></p>
+    <label class="field">
+      <span>Step <strong id="step-label"></strong></span>
+      <input type="range" id="step-slider" min="0" max="0" value="0">
+    </label>
+    <div class="timeline" id="timeline" aria-label="Recorded steps"></div>
+    <div class="record-box" id="record-box">
+      <dl class="values">
+        <dt>Record</dt><dd id="record-id">-</dd>
+        <dt>Distance / sensor valid</dt><dd id="record-distance">-</dd>
+        <dt>Left encoder / velocity</dt><dd id="record-left">-</dd>
+        <dt>Right encoder / velocity</dt><dd id="record-right">-</dd>
+        <dt>Recorded command L / R</dt><dd id="record-command">-</dd>
+        <dt>Recorded output L / R</dt><dd id="record-output">-</dd>
+        <dt>Safe state / pre-step state</dt><dd id="record-safe">-</dd>
+        <dt>Flags</dt><dd id="record-flags">-</dd>
+      </dl>
+    </div>
+    <div class="whatif">
+      <h3>What-if replay</h3>
+      <div class="whatif-controls">
+        <label>
+          <span>Setting</span>
+          <select id="whatif-setting">
+            <option value="0">Gain</option>
+            <option value="1">Damping gain</option>
+            <option value="2">Balance gain</option>
+            <option value="3">Target distance (mm)</option>
+            <option value="4">Max command</option>
+            <option value="5">Command timeout (ticks)</option>
+          </select>
+        </label>
+        <label>
+          <span>Value: <strong id="whatif-value-label">-</strong></span>
+          <input type="range" id="whatif-value" min="0" max="6" step="1" value="3">
+        </label>
+        <button id="whatif-baseline">Replay recorded settings</button>
+      </div>
+      <div class="result" id="whatif-result">-</div>
+      <p class="subtitle">
+        What-if replay reuses the recorded sensor inputs and highlights the first
+        decision that differs; it does not predict how later motion would change.
+      </p>
+    </div>
+  </section>
 </main>
 <script src="robot_demo.js"></script>
 <script>
@@ -142,8 +223,25 @@
     GAIN: 20, DAMPING: 21, BALANCE: 22, MAX_COMMAND: 23, TIMEOUT: 24,
     NEXT_SEQUENCE: 25
   };
+  const R = {
+    SEQUENCE: 0, TICK: 1, LEFT_POSITION: 2, LEFT_DELTA: 3, LEFT_VELOCITY: 4,
+    RIGHT_POSITION: 5, RIGHT_DELTA: 6, RIGHT_VELOCITY: 7, DISTANCE_MM: 8,
+    FLAGS: 9, COMMAND_LEFT: 10, COMMAND_RIGHT: 11, OUTPUT_LEFT: 12,
+    OUTPUT_RIGHT: 13, SAFE_STATE: 14, PRE_SAFE_STATE: 15, PRE_ARMED: 16,
+    PRE_LAST_TICK: 17, ARM_REQUESTED: 18, DISTANCE_VALID: 19
+  };
+  const RECORD_FIELDS = 20;
+  const REPLAY_FIELDS = 16;
   const SAFE_NAMES = ["Boot", "EmergencyStop", "Fault", "Panic", "WatchdogExpiry", "Reset", "CommandTimeout"];
   const FREEZE_NAMES = ["None", "EmergencyStop", "Fault", "Panic", "WatchdogExpiry", "Reset", "CommandTimeout", "SensorFailure", "Crash", "Manual"];
+  const WHATIF_SETTINGS = [
+    { name: "Gain", min: 0, max: 8, step: 1, delta: 1, stateIndex: S.GAIN },
+    { name: "Damping gain", min: 0, max: 8, step: 1, delta: 1, stateIndex: S.DAMPING },
+    { name: "Balance gain", min: 0, max: 8, step: 1, delta: 1, stateIndex: S.BALANCE },
+    { name: "Target distance", min: 200, max: 900, step: 25, delta: 50, stateIndex: S.TARGET_MM },
+    { name: "Max command", min: 200, max: 1000, step: 50, delta: -200, stateIndex: S.MAX_COMMAND },
+    { name: "Command timeout", min: 5, max: 60, step: 5, delta: -10, stateIndex: S.TIMEOUT }
+  ];
   const safeName = (code) => code === 255 ? "None" : (SAFE_NAMES[code] || `Unknown(${code})`);
   const freezeName = (code) => FREEZE_NAMES[code] || `Unknown(${code})`;
   const $ = (id) => document.getElementById(id);
@@ -152,6 +250,10 @@
   let stateView = null;
   let lastUiState = null;
   let errorShown = false;
+  let records = [];
+  let replayDiffIndex = -1;
+  let selectedStep = 0;
+  let failurePanelOpen = false;
 
   function setText(id, value) { $(id).textContent = String(value); }
 
@@ -162,7 +264,7 @@
     return stateView;
   }
 
-  function drawScene(st) {
+  function drawScene(st, record) {
     const canvas = $("scene");
     const ctx = canvas.getContext("2d");
     const w = canvas.width;
@@ -185,9 +287,9 @@
     const robotX = 72;
     const robotY = h / 2 - 34;
     const targetMm = st[S.TARGET_MM];
-    const distance = st[S.DISTANCE_MM];
-    const valid = st[S.DISTANCE_VALID] !== 0;
-    const blocked = st[S.BLOCK_PATH] !== 0;
+    const distance = record ? record[R.DISTANCE_MM] : st[S.DISTANCE_MM];
+    const valid = record ? record[R.DISTANCE_VALID] !== 0 : st[S.DISTANCE_VALID] !== 0;
+    const blocked = st[S.BLOCK_PATH] !== 0 || (record && (record[R.FLAGS] & 4) !== 0);
     const obstacleX = Math.max(robotX + 176, Math.min(w - 62, robotX + 118 + Math.max(0, distance) * scale));
     const targetX = Math.max(robotX + 176, Math.min(w - 62, robotX + 118 + Math.max(0, targetMm) * scale));
 
@@ -234,8 +336,8 @@
     }
 
     // Motor bars on the robot.
-    const leftOut = st[S.OUTPUT_LEFT];
-    const rightOut = st[S.OUTPUT_RIGHT];
+    const leftOut = record ? record[R.OUTPUT_LEFT] : st[S.OUTPUT_LEFT];
+    const rightOut = record ? record[R.OUTPUT_RIGHT] : st[S.OUTPUT_RIGHT];
     const bar = (value, x) => {
       const clamped = Math.max(-1000, Math.min(1000, value));
       ctx.fillStyle = "#0f172a";
@@ -290,6 +392,203 @@
         : (safe === 255 ? "armed / running" : `safe state: ${safeName(safe)}`),
       18, 24
     );
+    if (failurePanelOpen && replayDiffIndex >= 0) {
+      ctx.fillStyle = "#fca5a5";
+      ctx.textAlign = "right";
+      ctx.fillText(`what-if first differs at step ${replayDiffIndex} (tick ${records[replayDiffIndex] ? records[replayDiffIndex][R.TICK] : "?"})`, w - 18, 24);
+      ctx.textAlign = "left";
+    }
+    if (record) {
+      ctx.fillStyle = "#fcd34d";
+      ctx.textAlign = "right";
+      ctx.fillText(`viewing step ${selectedStep} (tick ${record[R.TICK]})`, w - 18, h - 16);
+      ctx.textAlign = "left";
+    }
+  }
+
+  function readRecordsNow() {
+    const count = wasm.exports.records_len();
+    const ptr = wasm.exports.records_ptr();
+    const view = new Int32Array(wasm.exports.memory.buffer, ptr, count * RECORD_FIELDS);
+    const list = [];
+    for (let index = 0; index < count; index++) {
+      const base = index * RECORD_FIELDS;
+      list.push(Array.from(view.slice(base, base + RECORD_FIELDS)));
+    }
+    return list;
+  }
+
+  function readReplay() {
+    const ptr = wasm.exports.replay_ptr();
+    const len = wasm.exports.replay_len();
+    return Array.from(new Int32Array(wasm.exports.memory.buffer, ptr, len));
+  }
+
+  function selectedRecord() {
+    if (!failurePanelOpen || records.length === 0) return null;
+    return records[Math.max(0, Math.min(selectedStep, records.length - 1))];
+  }
+
+  function redrawScene() {
+    if (lastUiState) drawScene(lastUiState, selectedRecord());
+  }
+
+  function renderTimeline() {
+    const timeline = $("timeline");
+    timeline.textContent = "";
+    records.forEach((record, index) => {
+      const chip = document.createElement("button");
+      chip.type = "button";
+      chip.className = "step-chip";
+      if (index === selectedStep) chip.classList.add("selected");
+      if (index === replayDiffIndex) chip.classList.add("diff");
+      chip.textContent = `${index}:t${record[R.TICK]}`;
+      chip.title = `step ${index}, seq ${record[R.SEQUENCE]}, tick ${record[R.TICK]}`;
+      chip.addEventListener("click", () => {
+        selectedStep = index;
+        $("step-slider").value = String(index);
+        renderTimeline();
+        renderSelectedRecord();
+        redrawScene();
+      });
+      timeline.appendChild(chip);
+    });
+  }
+
+  function flagSummary(flags) {
+    const names = [];
+    if (flags & 1) names.push("distance-valid");
+    if (flags & 2) names.push("emergency-stop");
+    if (flags & 4) names.push("fault-request");
+    if (flags & 8) names.push("sensor-fault");
+    if (flags & 16) names.push("arm-request");
+    if (flags & 32) names.push("pre-armed");
+    if (flags & 64) names.push("pre-last-cmd");
+    return names.length ? names.join(", ") : "none";
+  }
+
+  function renderSelectedRecord() {
+    const record = selectedRecord();
+    const box = $("record-box");
+    if (!record) {
+      $("step-label").textContent = "-";
+      box.classList.remove("diff");
+      return;
+    }
+    $("step-label").textContent = `${selectedStep} / ${Math.max(0, records.length - 1)} (seq ${record[R.SEQUENCE]}, tick ${record[R.TICK]})`;
+    setText("record-id", `#${selectedStep} seq ${record[R.SEQUENCE]} tick ${record[R.TICK]}`);
+    setText("record-distance", `${record[R.DISTANCE_MM]} mm / ${record[R.DISTANCE_VALID] ? "yes" : "NO - fault"}`);
+    setText("record-left", `${record[R.LEFT_POSITION]} counts / ${record[R.LEFT_VELOCITY]}/tick`);
+    setText("record-right", `${record[R.RIGHT_POSITION]} counts / ${record[R.RIGHT_VELOCITY]}/tick`);
+    setText("record-command", `${record[R.COMMAND_LEFT]} / ${record[R.COMMAND_RIGHT]}`);
+    setText("record-output", `${record[R.OUTPUT_LEFT]} / ${record[R.OUTPUT_RIGHT]}`);
+    setText("record-safe", `${safeName(record[R.SAFE_STATE])} / ${safeName(record[R.PRE_SAFE_STATE])}`);
+    setText("record-flags", flagSummary(record[R.FLAGS]));
+    box.classList.toggle("diff", selectedStep === replayDiffIndex);
+  }
+
+  function configureWhatIfRange(useDelta) {
+    const id = Number($("whatif-setting").value);
+    const cfg = WHATIF_SETTINGS[id];
+    const input = $("whatif-value");
+    input.min = String(cfg.min);
+    input.max = String(cfg.max);
+    input.step = String(cfg.step);
+    const base = lastUiState ? lastUiState[cfg.stateIndex] : cfg.min;
+    let value = useDelta ? base + cfg.delta : Number(input.value);
+    if (useDelta && value === base) {
+      value = base + (cfg.delta >= 0 ? cfg.step : -cfg.step);
+    }
+    input.value = String(Math.max(cfg.min, Math.min(cfg.max, value)));
+    updateWhatIfLabel();
+  }
+
+  function updateWhatIfLabel() {
+    const id = Number($("whatif-setting").value);
+    const cfg = WHATIF_SETTINGS[id];
+    const base = lastUiState ? lastUiState[cfg.stateIndex] : "-";
+    $("whatif-value-label").textContent = `${$("whatif-value").value} (recorded ${base})`;
+  }
+
+  function renderWhatIfResult(rp, cfg, value) {
+    const result = $("whatif-result");
+    if (rp[0] === 0) {
+      result.classList.remove("diff");
+      result.textContent = "No records to replay.";
+      return;
+    }
+    if (rp[2] >= 0) {
+      result.classList.add("diff");
+      result.textContent =
+        `First difference at step ${rp[2]} (seq ${rp[3]}, tick ${rp[4]}): ` +
+        `recorded cmd ${rp[5]}/${rp[6]} out ${rp[7]}/${rp[8]} safe ${safeName(rp[9])}; ` +
+        `what-if ${cfg.name}=${value} cmd ${rp[10]}/${rp[11]} out ${rp[12]}/${rp[13]} safe ${safeName(rp[14])}. ` +
+        `${rp[1]}/${rp[0]} leading records matched.`;
+    } else {
+      result.classList.remove("diff");
+      result.textContent = `All ${rp[0]} recorded decisions match with ${cfg.name} = ${value}.`;
+    }
+  }
+
+  function applyWhatIf() {
+    if (!wasm || records.length === 0) return;
+    const id = Number($("whatif-setting").value);
+    const cfg = WHATIF_SETTINGS[id];
+    const value = Number($("whatif-value").value);
+    updateWhatIfLabel();
+    replayDiffIndex = wasm.exports.replay_what_if(id, value);
+    const rp = readReplay();
+    renderWhatIfResult(rp, cfg, value);
+    renderTimeline();
+    renderSelectedRecord();
+    redrawScene();
+  }
+
+  function replayBaseline() {
+    if (!wasm || records.length === 0) return;
+    replayDiffIndex = wasm.exports.replay_baseline();
+    const rp = readReplay();
+    const result = $("whatif-result");
+    if (replayDiffIndex >= 0) {
+      result.classList.add("diff");
+      result.textContent = `Recorded replay differs at step ${replayDiffIndex} (${rp[1]}/${rp[0]} matched).`;
+    } else {
+      result.classList.remove("diff");
+      result.textContent = `Replay with recorded settings matched all ${rp[0]} records.`;
+    }
+    renderTimeline();
+    renderSelectedRecord();
+    redrawScene();
+  }
+
+  function openFailurePanel(st) {
+    failurePanelOpen = true;
+    records = readRecordsNow();
+    $("replay-panel").classList.remove("hidden");
+    $("replay-summary").textContent =
+      `Black box froze with ${freezeName(st[S.FREEZE_REASON])}; ` +
+      `${records.length} recorded step${records.length === 1 ? "" : "s"} retained (last 64 max). ` +
+      "Inspect the recorded steps and run a what-if replay below.";
+    selectedStep = Math.max(0, records.length - 1);
+    const slider = $("step-slider");
+    slider.min = "0";
+    slider.max = String(Math.max(0, records.length - 1));
+    slider.value = String(selectedStep);
+    $("whatif-setting").value = "0";
+    renderTimeline();
+    renderSelectedRecord();
+    configureWhatIfRange(true);
+    applyWhatIf();
+  }
+
+  function closeFailurePanel() {
+    failurePanelOpen = false;
+    records = [];
+    replayDiffIndex = -1;
+    selectedStep = 0;
+    $("replay-panel").classList.add("hidden");
+    $("timeline").textContent = "";
+    $("record-box").classList.remove("diff");
   }
 
   function update() {
@@ -301,6 +600,12 @@
     const armed = st[S.ARMED] !== 0;
     const safe = st[S.SAFE_STATE];
     const reason = st[S.FREEZE_REASON];
+
+    if (frozen && !failurePanelOpen) {
+      openFailurePanel(st);
+    } else if (!frozen && failurePanelOpen) {
+      closeFailurePanel();
+    }
 
     const runningPill = $("running-pill");
     runningPill.textContent = frozen ? "frozen" : (running ? "running" : "idle");
@@ -329,7 +634,7 @@
     setText("output", `${st[S.OUTPUT_LEFT]} / ${st[S.OUTPUT_RIGHT]}`);
     setText("tick", st[S.TICK]);
     setText("target", `${st[S.TARGET_MM]} mm`);
-    drawScene(st);
+    drawScene(st, selectedRecord());
   }
 
   function invoke(name) {
@@ -353,6 +658,18 @@
   $("break-sensor").addEventListener("click", () => invoke("break_sensor"));
   $("block-path").addEventListener("click", () => invoke("block_path"));
   $("reset").addEventListener("click", () => invoke("reset"));
+  $("step-slider").addEventListener("input", () => {
+    selectedStep = Number($("step-slider").value);
+    renderTimeline();
+    renderSelectedRecord();
+    redrawScene();
+  });
+  $("whatif-setting").addEventListener("change", () => {
+    configureWhatIfRange(true);
+    applyWhatIf();
+  });
+  $("whatif-value").addEventListener("input", applyWhatIf);
+  $("whatif-baseline").addEventListener("click", replayBaseline);
 
   async function main() {
     try {
