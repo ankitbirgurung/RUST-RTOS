@@ -110,6 +110,21 @@
   .whatif-controls input[type="range"] { width: 190px; }
   .result { margin-top: 10px; padding: 9px; border: 1px solid var(--line); border-radius: 7px; background: var(--panel-2); }
   .result.diff { border-color: var(--bad); color: #fecaca; }
+  .hint { margin: 10px 0 0; color: #bae6fd; }
+  .failure-message {
+    margin-top: 12px;
+    padding: 10px 12px;
+    border: 1px solid #991b1b;
+    border-radius: 8px;
+    background: #3b1218;
+    color: #fecaca;
+    display: flex;
+    flex-wrap: wrap;
+    gap: 4px 12px;
+    align-items: baseline;
+  }
+  .failure-message strong { font-size: 16px; }
+  .replay-controls { margin: 4px 0 8px; }
   .hidden { display: none !important; }
 </style>
 </head>
@@ -136,6 +151,11 @@
       <button id="break-sensor" class="warn">Break sensor</button>
       <button id="block-path" class="warn">Block path</button>
       <button id="reset">Reset</button>
+    </div>
+    <p class="hint">Press Start, then Break sensor while it moves</p>
+    <div class="failure-message hidden" id="failure-message">
+      <strong id="failure-title">-</strong>
+      <span id="failure-next">-</span>
     </div>
     <div class="error hidden" id="error"></div>
   </section>
@@ -170,6 +190,9 @@
       <span>Step <strong id="step-label"></strong></span>
       <input type="range" id="step-slider" min="0" max="0" value="0">
     </label>
+    <div class="replay-controls">
+      <button id="play-replay" class="primary">Play replay</button>
+    </div>
     <div class="timeline" id="timeline" aria-label="Recorded steps"></div>
     <div class="record-box" id="record-box">
       <dl class="values">
@@ -254,6 +277,23 @@
   let replayDiffIndex = -1;
   let selectedStep = 0;
   let failurePanelOpen = false;
+  let replayTimer = null;
+  let replayPlaying = false;
+
+  function describeFailure(st) {
+    if (st[S.FROZEN] === 0) return null;
+    const reason = st[S.FREEZE_REASON];
+    if (reason === 1 || st[S.SAFE_STATE] === 1) {
+      return { title: "Emergency stop", next: "Press Reset, then Start to try again." };
+    }
+    if (reason === 7 || st[S.SENSOR_BROKEN] !== 0 || st[S.DISTANCE_VALID] === 0) {
+      return { title: "Sensor failed", next: "Press Reset, then Start to try again." };
+    }
+    if (st[S.BLOCK_PATH] !== 0) {
+      return { title: "Obstacle too close", next: "Press Reset, then clear the path before starting again." };
+    }
+    return { title: freezeName(reason), next: "Press Reset to try again." };
+  }
 
   function setText(id, value) { $(id).textContent = String(value); }
 
@@ -284,14 +324,16 @@
     }
 
     const scale = 0.62;
-    const robotX = 72;
+    const bodyW = 124;
+    const bodyH = 62;
+    const obstacleX = w - 106;
     const robotY = h / 2 - 34;
     const targetMm = st[S.TARGET_MM];
     const distance = record ? record[R.DISTANCE_MM] : st[S.DISTANCE_MM];
     const valid = record ? record[R.DISTANCE_VALID] !== 0 : st[S.DISTANCE_VALID] !== 0;
     const blocked = st[S.BLOCK_PATH] !== 0 || (record && (record[R.FLAGS] & 4) !== 0);
-    const obstacleX = Math.max(robotX + 176, Math.min(w - 62, robotX + 118 + Math.max(0, distance) * scale));
-    const targetX = Math.max(robotX + 176, Math.min(w - 62, robotX + 118 + Math.max(0, targetMm) * scale));
+    const robotX = Math.max(18, obstacleX - Math.max(0, distance) * scale - bodyW);
+    const targetX = obstacleX - Math.max(0, targetMm) * scale;
 
     // Target marker.
     ctx.strokeStyle = "#38bdf8";
@@ -310,13 +352,11 @@
     ctx.strokeStyle = valid ? "#22c55e" : "#ef4444";
     ctx.lineWidth = 2;
     ctx.beginPath();
-    ctx.moveTo(robotX + 144, h / 2);
+    ctx.moveTo(robotX + bodyW + 20, h / 2);
     ctx.lineTo(obstacleX, h / 2);
     ctx.stroke();
 
     // Robot body.
-    const bodyW = 124;
-    const bodyH = 62;
     ctx.fillStyle = "#1d4ed8";
     ctx.strokeStyle = "#93c5fd";
     ctx.lineWidth = 2;
@@ -379,16 +419,17 @@
     // Gap annotation.
     ctx.fillStyle = valid ? "#cbd5e1" : "#fca5a5";
     ctx.font = "12px ui-monospace, monospace";
-    ctx.fillText(valid ? `gap ${distance} mm` : "sensor fault", robotX + 150, h / 2 - 14);
+    ctx.fillText(valid ? `gap ${distance} mm` : "Sensor failed", robotX + bodyW + 26, h / 2 - 14);
 
     // State banner inside the scene.
     const frozen = st[S.FROZEN] !== 0;
     const safe = st[S.SAFE_STATE];
+    const failure = describeFailure(st);
     ctx.fillStyle = frozen ? "#fca5a5" : (safe === 255 ? "#86efac" : "#fcd34d");
     ctx.font = "13px ui-monospace, monospace";
     ctx.fillText(
-      frozen
-        ? `FAILURE FROZEN: ${freezeName(st[S.FREEZE_REASON])}`
+      frozen && failure
+        ? failure.title
         : (safe === 255 ? "armed / running" : `safe state: ${safeName(safe)}`),
       18, 24
     );
@@ -445,11 +486,8 @@
       chip.textContent = `${index}:t${record[R.TICK]}`;
       chip.title = `step ${index}, seq ${record[R.SEQUENCE]}, tick ${record[R.TICK]}`;
       chip.addEventListener("click", () => {
-        selectedStep = index;
-        $("step-slider").value = String(index);
-        renderTimeline();
-        renderSelectedRecord();
-        redrawScene();
+        stopReplayAnimation();
+        setSelectedStep(index);
       });
       timeline.appendChild(chip);
     });
@@ -546,6 +584,7 @@
 
   function replayBaseline() {
     if (!wasm || records.length === 0) return;
+    stopReplayAnimation();
     replayDiffIndex = wasm.exports.replay_baseline();
     const rp = readReplay();
     const result = $("whatif-result");
@@ -561,14 +600,52 @@
     redrawScene();
   }
 
+  function stopReplayAnimation() {
+    if (replayTimer !== null) {
+      clearInterval(replayTimer);
+      replayTimer = null;
+    }
+    replayPlaying = false;
+    $("play-replay").textContent = "Play replay";
+  }
+
+  function setSelectedStep(index) {
+    selectedStep = Math.max(0, Math.min(records.length - 1, index));
+    $("step-slider").value = String(selectedStep);
+    renderTimeline();
+    renderSelectedRecord();
+    redrawScene();
+  }
+
+  function playReplay() {
+    if (records.length === 0) return;
+    if (replayPlaying) {
+      stopReplayAnimation();
+      return;
+    }
+    stopReplayAnimation();
+    setSelectedStep(0);
+    replayPlaying = true;
+    $("play-replay").textContent = "Stop replay";
+    replayTimer = setInterval(() => {
+      if (selectedStep >= records.length - 1) {
+        stopReplayAnimation();
+        return;
+      }
+      setSelectedStep(selectedStep + 1);
+    }, 100);
+  }
+
   function openFailurePanel(st) {
+    stopReplayAnimation();
     failurePanelOpen = true;
     records = readRecordsNow();
     $("replay-panel").classList.remove("hidden");
+    const failure = describeFailure(st);
     $("replay-summary").textContent =
-      `Black box froze with ${freezeName(st[S.FREEZE_REASON])}; ` +
+      `Black box froze: ${failure ? failure.title : freezeName(st[S.FREEZE_REASON])}. ` +
       `${records.length} recorded step${records.length === 1 ? "" : "s"} retained (last 64 max). ` +
-      "Inspect the recorded steps and run a what-if replay below.";
+      "Use Play replay to watch them, or change a setting below.";
     selectedStep = Math.max(0, records.length - 1);
     const slider = $("step-slider");
     slider.min = "0";
@@ -582,6 +659,7 @@
   }
 
   function closeFailurePanel() {
+    stopReplayAnimation();
     failurePanelOpen = false;
     records = [];
     replayDiffIndex = -1;
@@ -599,12 +677,21 @@
     const frozen = st[S.FROZEN] !== 0;
     const armed = st[S.ARMED] !== 0;
     const safe = st[S.SAFE_STATE];
-    const reason = st[S.FREEZE_REASON];
+    const failure = describeFailure(st);
 
     if (frozen && !failurePanelOpen) {
       openFailurePanel(st);
     } else if (!frozen && failurePanelOpen) {
       closeFailurePanel();
+    }
+
+    const failureBox = $("failure-message");
+    if (frozen && failure) {
+      $("failure-title").textContent = failure.title;
+      $("failure-next").textContent = failure.next;
+      failureBox.classList.remove("hidden");
+    } else {
+      failureBox.classList.add("hidden");
     }
 
     const runningPill = $("running-pill");
@@ -620,7 +707,7 @@
     safePill.className = "pill " + (safe === 255 ? "ok" : "warn");
 
     const freezePill = $("freeze-pill");
-    freezePill.textContent = frozen ? `Black box frozen: ${freezeName(reason)}` : "Black box: open";
+    freezePill.textContent = frozen && failure ? `Black box: ${failure.title}` : "Black box: open";
     freezePill.className = "pill " + (frozen ? "bad" : "ok");
 
     const valid = st[S.DISTANCE_VALID] !== 0;
@@ -659,11 +746,10 @@
   $("block-path").addEventListener("click", () => invoke("block_path"));
   $("reset").addEventListener("click", () => invoke("reset"));
   $("step-slider").addEventListener("input", () => {
-    selectedStep = Number($("step-slider").value);
-    renderTimeline();
-    renderSelectedRecord();
-    redrawScene();
+    stopReplayAnimation();
+    setSelectedStep(Number($("step-slider").value));
   });
+  $("play-replay").addEventListener("click", playReplay);
   $("whatif-setting").addEventListener("change", () => {
     configureWhatIfRange(true);
     applyWhatIf();
@@ -687,7 +773,7 @@
         } catch (err) {
           if (!errorShown) showError(err);
         }
-      }, 50);
+      }, 100);
     } catch (err) {
       showError(err);
     }
