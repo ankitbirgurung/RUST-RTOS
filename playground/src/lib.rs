@@ -310,11 +310,9 @@ pub extern "C" fn block_path() {
     if d.blackbox.is_frozen() {
         return;
     }
-    d.block_path = true;
+    // Only move the robot close to the wall. The controller decides what to do
+    // on its next step, exactly as it would with any other sensor reading.
     d.robot.set_distance_mm(BLOCKED_DISTANCE_MM);
-    d.fault_pending = true;
-    d.running = false;
-    d.step_once();
 }
 
 #[no_mangle]
