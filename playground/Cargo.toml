@@ -1,0 +1,21 @@
+[package]
+name = "nano-robot-playground"
+version = "1.2.0"
+edition = "2021"
+license = "MIT OR Apache-2.0"
+publish = false
+
+[lib]
+crate-type = ["cdylib"]
+
+[workspace]
+
+[dependencies]
+kernel = { path = "../kernel", default-features = false, features = ["robot", "blackbox"] }
+
+[profile.release]
+opt-level = "z"
+lto = true
+codegen-units = 1
+panic = "abort"
+strip = true
