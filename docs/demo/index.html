@@ -1,0 +1,383 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>NANO-RX Robot Playground</title>
+<style>
+  :root {
+    color-scheme: dark;
+    --bg: #0f172a;
+    --panel: #172033;
+    --panel-2: #1f2a44;
+    --line: #334155;
+    --text: #e2e8f0;
+    --muted: #94a3b8;
+    --accent: #38bdf8;
+    --ok: #22c55e;
+    --warn: #f59e0b;
+    --bad: #ef4444;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0;
+    min-height: 100vh;
+    background: var(--bg);
+    color: var(--text);
+    font: 14px/1.45 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  }
+  main { max-width: 980px; margin: 0 auto; padding: 24px 16px 40px; }
+  h1 { margin: 0 0 6px; font-size: 24px; letter-spacing: 0.02em; }
+  .subtitle { margin: 0 0 18px; color: var(--muted); max-width: 780px; }
+  .card {
+    background: var(--panel);
+    border: 1px solid var(--line);
+    border-radius: 10px;
+    padding: 14px;
+    margin-bottom: 14px;
+  }
+  canvas {
+    display: block;
+    width: 100%;
+    height: auto;
+    border-radius: 8px;
+    background: #0b1220;
+    border: 1px solid var(--line);
+  }
+  .controls { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 12px; }
+  button {
+    background: var(--panel-2);
+    color: var(--text);
+    border: 1px solid #475569;
+    border-radius: 7px;
+    padding: 9px 13px;
+    font: inherit;
+    cursor: pointer;
+  }
+  button:hover { border-color: var(--accent); }
+  button:active { transform: translateY(1px); }
+  button.danger { border-color: #7f1d1d; background: #3b1218; }
+  button.warn { border-color: #78350f; background: #3a260c; }
+  button.primary { border-color: #075985; background: #0c2f45; }
+  .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 14px; }
+  .values { display: grid; grid-template-columns: 1fr auto; gap: 4px 12px; }
+  .values dt { color: var(--muted); }
+  .values dd { margin: 0; text-align: right; }
+  .state-row { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 10px; }
+  .pill {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    padding: 3px 9px;
+    border: 1px solid var(--line);
+    border-radius: 999px;
+    background: var(--panel-2);
+  }
+  .pill.ok { border-color: #166534; color: #86efac; }
+  .pill.bad { border-color: #991b1b; color: #fca5a5; }
+  .pill.warn { border-color: #92400e; color: #fcd34d; }
+  .error { color: #fca5a5; margin-top: 10px; white-space: pre-wrap; }
+  .hidden { display: none !important; }
+</style>
+</head>
+<body>
+<main>
+  <h1>NANO-RX robot playground</h1>
+  <p class="subtitle">
+    This page runs the shared robot control, safety, black-box, and replay logic
+    from the kernel crate compiled to WebAssembly &mdash; it does not run the
+    whole RTOS, and real USB hardware is not involved.
+  </p>
+
+  <section class="card">
+    <div class="state-row">
+      <span class="pill" id="running-pill">idle</span>
+      <span class="pill" id="armed-pill">boot-safe</span>
+      <span class="pill" id="safe-pill">Safe state: Boot</span>
+      <span class="pill" id="freeze-pill">Black box: open</span>
+    </div>
+    <canvas id="scene" width="880" height="270" aria-label="Simulated two-wheeled robot and obstacle"></canvas>
+    <div class="controls">
+      <button id="start" class="primary">Start</button>
+      <button id="estop" class="danger">Emergency stop</button>
+      <button id="break-sensor" class="warn">Break sensor</button>
+      <button id="block-path" class="warn">Block path</button>
+      <button id="reset">Reset</button>
+    </div>
+    <div class="error hidden" id="error"></div>
+  </section>
+
+  <div class="grid">
+    <section class="card">
+      <h2>Sensors</h2>
+      <dl class="values">
+        <dt>Distance</dt><dd id="distance">-</dd>
+        <dt>Sensor valid</dt><dd id="distance-valid">-</dd>
+        <dt>Left encoder</dt><dd id="left-encoder">-</dd>
+        <dt>Left velocity</dt><dd id="left-velocity">-</dd>
+        <dt>Right encoder</dt><dd id="right-encoder">-</dd>
+        <dt>Right velocity</dt><dd id="right-velocity">-</dd>
+      </dl>
+    </section>
+    <section class="card">
+      <h2>Motors</h2>
+      <dl class="values">
+        <dt>Command left / right</dt><dd id="command">-</dd>
+        <dt>Output left / right</dt><dd id="output">-</dd>
+        <dt>Controller tick</dt><dd id="tick">-</dd>
+        <dt>Target distance</dt><dd id="target">-</dd>
+      </dl>
+    </section>
+  </div>
+</main>
+<script src="robot_demo.js"></script>
+<script>
+(() => {
+  const S = {
+    RUNNING: 0, FROZEN: 1, FREEZE_REASON: 2, SAFE_STATE: 3, ARMED: 4,
+    TICK: 5, LEFT_POSITION: 6, LEFT_VELOCITY: 7, RIGHT_POSITION: 8,
+    RIGHT_VELOCITY: 9, DISTANCE_MM: 10, DISTANCE_VALID: 11,
+    COMMAND_LEFT: 12, COMMAND_RIGHT: 13, OUTPUT_LEFT: 14, OUTPUT_RIGHT: 15,
+    RECORD_COUNT: 16, BLOCK_PATH: 17, SENSOR_BROKEN: 18, TARGET_MM: 19,
+    GAIN: 20, DAMPING: 21, BALANCE: 22, MAX_COMMAND: 23, TIMEOUT: 24,
+    NEXT_SEQUENCE: 25
+  };
+  const SAFE_NAMES = ["Boot", "EmergencyStop", "Fault", "Panic", "WatchdogExpiry", "Reset", "CommandTimeout"];
+  const FREEZE_NAMES = ["None", "EmergencyStop", "Fault", "Panic", "WatchdogExpiry", "Reset", "CommandTimeout", "SensorFailure", "Crash", "Manual"];
+  const safeName = (code) => code === 255 ? "None" : (SAFE_NAMES[code] || `Unknown(${code})`);
+  const freezeName = (code) => FREEZE_NAMES[code] || `Unknown(${code})`;
+  const $ = (id) => document.getElementById(id);
+
+  let wasm = null;
+  let stateView = null;
+  let lastUiState = null;
+  let errorShown = false;
+
+  function setText(id, value) { $(id).textContent = String(value); }
+
+  function readState() {
+    const ptr = wasm.exports.state_ptr();
+    const len = wasm.exports.state_len();
+    stateView = new Int32Array(wasm.exports.memory.buffer, ptr, len);
+    return stateView;
+  }
+
+  function drawScene(st) {
+    const canvas = $("scene");
+    const ctx = canvas.getContext("2d");
+    const w = canvas.width;
+    const h = canvas.height;
+    ctx.clearRect(0, 0, w, h);
+
+    // Background grid.
+    ctx.fillStyle = "#0b1220";
+    ctx.fillRect(0, 0, w, h);
+    ctx.strokeStyle = "#172033";
+    ctx.lineWidth = 1;
+    for (let x = 0; x < w; x += 40) {
+      ctx.beginPath(); ctx.moveTo(x, 0); ctx.lineTo(x, h); ctx.stroke();
+    }
+    for (let y = 0; y < h; y += 40) {
+      ctx.beginPath(); ctx.moveTo(0, y); ctx.lineTo(w, y); ctx.stroke();
+    }
+
+    const scale = 0.62;
+    const robotX = 72;
+    const robotY = h / 2 - 34;
+    const targetMm = st[S.TARGET_MM];
+    const distance = st[S.DISTANCE_MM];
+    const valid = st[S.DISTANCE_VALID] !== 0;
+    const blocked = st[S.BLOCK_PATH] !== 0;
+    const obstacleX = Math.max(robotX + 176, Math.min(w - 62, robotX + 118 + Math.max(0, distance) * scale));
+    const targetX = Math.max(robotX + 176, Math.min(w - 62, robotX + 118 + Math.max(0, targetMm) * scale));
+
+    // Target marker.
+    ctx.strokeStyle = "#38bdf8";
+    ctx.setLineDash([6, 6]);
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.moveTo(targetX, 24);
+    ctx.lineTo(targetX, h - 24);
+    ctx.stroke();
+    ctx.setLineDash([]);
+    ctx.fillStyle = "#38bdf8";
+    ctx.font = "12px ui-monospace, monospace";
+    ctx.fillText(`target ${targetMm} mm`, targetX + 6, 20);
+
+    // Sensor beam.
+    ctx.strokeStyle = valid ? "#22c55e" : "#ef4444";
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.moveTo(robotX + 144, h / 2);
+    ctx.lineTo(obstacleX, h / 2);
+    ctx.stroke();
+
+    // Robot body.
+    const bodyW = 124;
+    const bodyH = 62;
+    ctx.fillStyle = "#1d4ed8";
+    ctx.strokeStyle = "#93c5fd";
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.roundRect(robotX, robotY, bodyW, bodyH, 12);
+    ctx.fill();
+    ctx.stroke();
+
+    // Wheels.
+    ctx.fillStyle = "#0f172a";
+    ctx.strokeStyle = "#64748b";
+    for (const wheelY of [robotY - 8, robotY + bodyH - 4]) {
+      ctx.beginPath();
+      ctx.roundRect(robotX + 16, wheelY, bodyW - 32, 12, 5);
+      ctx.fill();
+      ctx.stroke();
+    }
+
+    // Motor bars on the robot.
+    const leftOut = st[S.OUTPUT_LEFT];
+    const rightOut = st[S.OUTPUT_RIGHT];
+    const bar = (value, x) => {
+      const clamped = Math.max(-1000, Math.min(1000, value));
+      ctx.fillStyle = "#0f172a";
+      ctx.fillRect(x, h / 2 - 18, 16, 36);
+      ctx.fillStyle = clamped >= 0 ? "#22c55e" : "#f59e0b";
+      const height = Math.abs(clamped) / 1000 * 36;
+      if (clamped >= 0) ctx.fillRect(x, h / 2 + 18 - height, 16, height);
+      else ctx.fillRect(x, h / 2 - 18, 16, height);
+    };
+    bar(leftOut, robotX - 24);
+    bar(rightOut, robotX + bodyW + 8);
+
+    // Robot label.
+    ctx.fillStyle = "#e2e8f0";
+    ctx.font = "13px ui-monospace, monospace";
+    ctx.fillText("robot", robotX + 38, robotY + bodyH / 2 - 4);
+    ctx.fillStyle = "#94a3b8";
+    ctx.font = "11px ui-monospace, monospace";
+    ctx.fillText(`L ${leftOut}  R ${rightOut}`, robotX + 17, robotY + bodyH / 2 + 13);
+
+    // Obstacle.
+    ctx.fillStyle = blocked ? "#7f1d1d" : "#78350f";
+    ctx.strokeStyle = blocked ? "#f87171" : "#fbbf24";
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.roundRect(obstacleX, h / 2 - 52, 46, 104, 8);
+    ctx.fill();
+    ctx.stroke();
+    ctx.fillStyle = "#fde68a";
+    ctx.font = "12px ui-monospace, monospace";
+    ctx.save();
+    ctx.translate(obstacleX + 32, h / 2);
+    ctx.rotate(Math.PI / 2);
+    ctx.textAlign = "center";
+    ctx.fillText(blocked ? "BLOCKED" : "obstacle", 0, 0);
+    ctx.restore();
+    ctx.textAlign = "left";
+
+    // Gap annotation.
+    ctx.fillStyle = valid ? "#cbd5e1" : "#fca5a5";
+    ctx.font = "12px ui-monospace, monospace";
+    ctx.fillText(valid ? `gap ${distance} mm` : "sensor fault", robotX + 150, h / 2 - 14);
+
+    // State banner inside the scene.
+    const frozen = st[S.FROZEN] !== 0;
+    const safe = st[S.SAFE_STATE];
+    ctx.fillStyle = frozen ? "#fca5a5" : (safe === 255 ? "#86efac" : "#fcd34d");
+    ctx.font = "13px ui-monospace, monospace";
+    ctx.fillText(
+      frozen
+        ? `FAILURE FROZEN: ${freezeName(st[S.FREEZE_REASON])}`
+        : (safe === 255 ? "armed / running" : `safe state: ${safeName(safe)}`),
+      18, 24
+    );
+  }
+
+  function update() {
+    if (!wasm) return;
+    const st = readState();
+    lastUiState = st;
+    const running = st[S.RUNNING] !== 0;
+    const frozen = st[S.FROZEN] !== 0;
+    const armed = st[S.ARMED] !== 0;
+    const safe = st[S.SAFE_STATE];
+    const reason = st[S.FREEZE_REASON];
+
+    const runningPill = $("running-pill");
+    runningPill.textContent = frozen ? "frozen" : (running ? "running" : "idle");
+    runningPill.className = "pill " + (frozen ? "bad" : (running ? "ok" : ""));
+
+    const armedPill = $("armed-pill");
+    armedPill.textContent = armed ? "armed" : "boot-safe";
+    armedPill.className = "pill " + (armed ? "ok" : "warn");
+
+    const safePill = $("safe-pill");
+    safePill.textContent = `Safe state: ${safeName(safe)}`;
+    safePill.className = "pill " + (safe === 255 ? "ok" : "warn");
+
+    const freezePill = $("freeze-pill");
+    freezePill.textContent = frozen ? `Black box frozen: ${freezeName(reason)}` : "Black box: open";
+    freezePill.className = "pill " + (frozen ? "bad" : "ok");
+
+    const valid = st[S.DISTANCE_VALID] !== 0;
+    setText("distance", `${st[S.DISTANCE_MM]} mm`);
+    setText("distance-valid", valid ? "yes" : "NO - fault");
+    setText("left-encoder", `${st[S.LEFT_POSITION]} counts`);
+    setText("left-velocity", `${st[S.LEFT_VELOCITY]} counts/tick`);
+    setText("right-encoder", `${st[S.RIGHT_POSITION]} counts`);
+    setText("right-velocity", `${st[S.RIGHT_VELOCITY]} counts/tick`);
+    setText("command", `${st[S.COMMAND_LEFT]} / ${st[S.COMMAND_RIGHT]}`);
+    setText("output", `${st[S.OUTPUT_LEFT]} / ${st[S.OUTPUT_RIGHT]}`);
+    setText("tick", st[S.TICK]);
+    setText("target", `${st[S.TARGET_MM]} mm`);
+    drawScene(st);
+  }
+
+  function invoke(name) {
+    try {
+      wasm.exports[name]();
+      update();
+    } catch (err) {
+      showError(err);
+    }
+  }
+
+  function showError(err) {
+    errorShown = true;
+    const box = $("error");
+    box.textContent = String(err && err.stack ? err.stack : err);
+    box.classList.remove("hidden");
+  }
+
+  $("start").addEventListener("click", () => invoke("start"));
+  $("estop").addEventListener("click", () => invoke("emergency_stop"));
+  $("break-sensor").addEventListener("click", () => invoke("break_sensor"));
+  $("block-path").addEventListener("click", () => invoke("block_path"));
+  $("reset").addEventListener("click", () => invoke("reset"));
+
+  async function main() {
+    try {
+      if (!window.NanoRobotDemoReady) {
+        throw new Error("robot_demo.js was not loaded; run the demo build script to generate the embedded WebAssembly.");
+      }
+      wasm = await window.NanoRobotDemoReady;
+      wasm.exports.reset();
+      update();
+      setInterval(() => {
+        if (!wasm) return;
+        try {
+          wasm.exports.step();
+          update();
+        } catch (err) {
+          if (!errorShown) showError(err);
+        }
+      }, 50);
+    } catch (err) {
+      showError(err);
+    }
+  }
+
+  main();
+})();
+</script>
+</body>
+</html>
